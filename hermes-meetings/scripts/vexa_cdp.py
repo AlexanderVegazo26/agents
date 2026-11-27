@@ -60,8 +60,11 @@ def run_driver(args: list[str], container: str = CONTAINER) -> tuple[int, str, s
 
 def main() -> int:
     ap = argparse.ArgumentParser(prog="vexa_cdp", description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=["chat", "discover", "pages"])
+    ap.add_argument("command", choices=["chat", "join", "mic", "discover", "pages"])
     ap.add_argument("--text", default="", help="the message to post (chat)")
+    ap.add_argument("--name", default="", help="the display name to enter (join)")
+    ap.add_argument("--url", default="", help="the meeting URL to navigate back to (join)")
+    ap.add_argument("--state", default="on", help="mic: on | off (unmute / mute)")
     ap.add_argument("--container", default=CONTAINER)
     args = ap.parse_args()
 
@@ -86,6 +89,12 @@ def main() -> int:
     argv = [args.command]
     if args.command == "chat":
         argv += ["--text", args.text]
+    if args.command == "mic":
+        argv += ["--state", args.state]
+    if args.command == "join":
+        argv += ["--name", args.name]
+        if args.url:
+            argv += ["--url", args.url]
     code, out, err = run_driver(argv, args.container)
     if out.strip():
         try:

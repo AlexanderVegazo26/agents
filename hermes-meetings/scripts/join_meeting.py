@@ -34,6 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vexa_mcp import Mcp, McpError  # noqa: E402
+import vexa_cdp  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 LOG_DIR = Path.home() / ".local/state/vexa-agent"
@@ -126,6 +127,7 @@ def main() -> int:
     # ── 4. wait until it is in the room ───────────────────────────────────
     deadline = time.time() + args.admit_timeout
     active = False
+    walks = 0
     while time.time() < deadline:
         try:
             with Mcp() as m:
@@ -137,13 +139,31 @@ def main() -> int:
         mine = [b for b in bots if b.get("native_meeting_id") == native_id]
         if mine:
             state = mine[0].get("status", "")
-            if state not in ("awaiting_admission", "requested", "starting"):
+            # "active" is the only state that means the bot is IN the room. "joining" means
+            # its browser is still working through the pre-join screens.
+            if state == "active":
                 active = True
                 log(f"bot is in the room ({state})")
                 break
-            log(f"bot is {state} — waiting for the host to admit it")
+            log(f"bot is {state} — walking it through the pre-join screen")
         else:
             log("waiting for the bot to appear in the room…")
+        # Meet (signed out) parks the bot on a "Continue as guest" screen its own join
+        # brick does not know about. Drive the bot's browser over CDP to get it in.
+        # Retry a few times: the browser may not have launched yet on the first pass.
+        if walks < 15:
+            walks += 1
+            try:
+                code, out, err = vexa_cdp.run_driver(
+                    ["join", "--name", args.bot_name, "--url", args.meeting_url]
+                )
+                if code == 0:
+                    log("bot browser: pre-join screen handled")
+                elif walks == 1:
+                    log("bot browser: not on a pre-join screen yet (waiting for it)")
+            except Exception as exc:
+                if walks == 1:
+                    log(f"bot browser: not up yet ({exc})")
         time.sleep(10)
 
     if not active:
