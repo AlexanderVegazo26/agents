@@ -1,0 +1,10 @@
+[Unit]
+Description=Reap expired `res` leases (on-demand containers)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

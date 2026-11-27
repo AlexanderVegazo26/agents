@@ -1,0 +1,138 @@
+# Profiles for `res` — what a task needs, loaded together and released together.
+#
+# A profile is a named bundle of the two kinds of resource this box loads on demand:
+#   models:  llm-combo combos (GPU). These unload themselves ~2 min after their last
+#            request (llamastash-idle-reaper.timer); `res` only holds them open so a
+#            task does not reload the 35B between steps.
+#   docker:  `svc` service groups (on-demand containers). These do NOT self-unload,
+#            so `res` takes a lease on them and the res-reaper stops them when the
+#            lease expires.
+#
+# The combo names come from ~/.config/llamastash/combos.yaml (`llm-combo list`).
+# The docker group names come from `svc list`.
+#
+# Keep the sets small: a combo that does not fit next to the always-on 9B is refused
+# by llm-combo, and a wide set of containers eats RAM the models also want.
+
+profiles:
+  meeting:
+    description: >
+      Bot joins a call, transcribes it, speaks into it and answers. The 35B thinks,
+      whisper transcribes, VoiceStudio speaks in the cloned voice; the Vexa stack
+      runs the bot and the MCP server. Best brain, no screen reading.
+    models: [meeting-speak]
+    docker: [vexa]
+    lease_minutes: 60
+    ready_urls:
+      - http://127.0.0.1:8056/health
+
+  meeting-live:
+    description: >
+      Full participation: hears the call, SEES the shared screen (Qwen3-VL reads
+      the bot's own display), thinks (Qwen3.8-27B) and speaks (VoiceStudio). The
+      27B instead of the 35B is what makes it fit: 35B + vision + voice is
+      93.4 GiB against a 90 GiB budget.
+    models: [meeting-live]
+    docker: [vexa]
+    lease_minutes: 90
+    ready_urls:
+      - http://127.0.0.1:8056/health
+
+  meeting-notes:
+    description: >
+      A call that already happened: transcribe, read frames, write structured notes.
+      Heavier than `meeting` (adds the vision model and the embedder).
+    models: [media]
+    docker: [vexa]
+    lease_minutes: 45
+    ready_urls:
+      - http://127.0.0.1:8056/health
+
+  voice:
+    description: Speech in, speech out with no meeting running (notes, replies, TTS).
+    models: [voice]
+    docker: []
+    lease_minutes: 30
+
+  media:
+    description: >
+      Transcribe audio, caption frames, read screenshots. The combo for anything
+      media-shaped that is not a live meeting.
+    models: [media]
+    docker: []
+    lease_minutes: 45
+
+  code:
+    description: >
+      Write code with Qwen3-Coder, review it with Qwen3.8-27B. No containers.
+    models: [code]
+    docker: []
+    lease_minutes: 45
+
+  code-ui:
+    description: Frontend work that has to look at screenshots.
+    models: [code-ui]
+    docker: []
+    lease_minutes: 45
+
+  review:
+    description: >
+      Slow careful second reading: a diff, an architecture question, a security
+      review, with images and memory.
+    models: [deep]
+    docker: []
+    lease_minutes: 45
+
+  chat:
+    description: >
+      The local chat UI over the local models. Starts the open-webui container.
+    models: [agent]
+    docker: [open-webui]
+    lease_minutes: 60
+    ready_urls:
+      - http://127.0.0.1:3000
+
+  workflows:
+    description: n8n automation with a model available to the workflow.
+    models: [agent]
+    docker: [n8n]
+    lease_minutes: 60
+    ready_urls:
+      - http://127.0.0.1:5678
+
+  pipeline:
+    description: >
+      The Sancai publishing pipeline (Supabase plus the workers). Heavy in RAM and
+      slow to come up — load it only when the pipeline itself is the task.
+    models: [agent]
+    docker: [sancai]
+    lease_minutes: 90
+
+  grammar:
+    description: Grammar-check server for the prototypes repo. No model needed.
+    models: []
+    docker: [languagetool]
+    lease_minutes: 20
+    ready_urls:
+      - http://127.0.0.1:8011
+
+  cloud-judge:
+    description: >
+      The hard judgment goes to a cloud model, the bulk reading stays local. Costs
+      money, not VRAM: the local column and the cloud column are independent, so the
+      35B can read while deepseek-v4-pro decides.
+    models: [cloud-review]
+    docker: []
+    lease_minutes: 30
+
+  jitsi:
+    description: >
+      Local Jitsi for the meeting-bot test rig. The lobby is OFF, so the first
+      participant is the moderator and a conference starts unattended — meet.jit.si
+      would wait forever for a signed-in moderator. Use it with the `meeting` or
+      `meeting-live` profile to test a call end to end without a human.
+    models: []
+    docker: [jitsi]
+    lease_minutes: 60
+    ready_urls:
+      - http://127.0.0.1:8443

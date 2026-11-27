@@ -1,0 +1,8 @@
+[Unit]
+Description=Stop the containers `res` leased once the lease expires
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/res-reaper
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin

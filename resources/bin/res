@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""res — load the resources a task needs, and unload them when the task is done.
+
+This box loads heavy things on demand: GPU models through LlamaStash, containers
+through `svc`. Each half already knows how to start and stop itself, but they did
+not know about each other, and neither had a way to give back what it took when
+the task ended — especially when the agent died before it could say so.
+
+`res` bundles the two halves behind named profiles and takes a lease on what it
+starts:
+
+  res load <profile> [--lease MIN] [--hold MIN]   load the models + containers
+  res release <profile|all>                       give them back
+  res renew <profile> [--lease MIN]               extend a lease in flight
+  res status [--json]                             what is loaded, and until when
+  res profiles                                    the profile list
+
+Models unload themselves ~2 min after their last request (llamastash-idle-reaper).
+Containers do not: `res` writes a lease file and the res-reaper timer stops the
+groups whose lease expired, so a crashed agent leaves nothing running.
+
+Exit codes: 0 ok, 1 something failed, 2 bad usage.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - yaml is present on this host
+    print("res: PyYAML is missing (pip install pyyaml)", file=sys.stderr)
+    raise SystemExit(1)
+
+HOME = Path(os.path.expanduser("~"))
+BIN = Path(__file__).resolve().parent
+PROFILES_PATH = Path(os.environ.get("RES_PROFILES", BIN.parent / "profiles.yaml"))
+STATE_DIR = Path(os.environ.get("RES_STATE", HOME / ".local/state/res"))
+LEASE_DIR = STATE_DIR / "leases"
+MAX_HOLD_MIN = 60  # llm-combo caps its own hold at 60 minutes
+DEFAULT_LEASE_MIN = 30
+
+
+def log(msg: str) -> None:
+    print(f"res: {msg}", flush=True)
+
+
+def run(cmd: list[str], timeout: int = 600) -> tuple[int, str, str]:
+    """Run a command, capture it, and never raise on a non-zero exit."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return 127, "", f"{cmd[0]}: not found on PATH"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{' '.join(cmd)}: timed out after {timeout}s"
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+
+def need(tool: str) -> str:
+    path = shutil_which(tool)
+    if not path:
+        print(f"res: {tool} is not on PATH (it lives in ~/.local/bin)", file=sys.stderr)
+        raise SystemExit(1)
+    return path
+
+
+def shutil_which(name: str) -> str | None:
+    from shutil import which
+
+    return which(name)
+
+
+def load_profiles() -> dict:
+    if not PROFILES_PATH.exists():
+        print(f"res: no profile file at {PROFILES_PATH}", file=sys.stderr)
+        raise SystemExit(1)
+    data = yaml.safe_load(PROFILES_PATH.read_text()) or {}
+    profiles = data.get("profiles") or {}
+    if not profiles:
+        print(f"res: {PROFILES_PATH} has no profiles", file=sys.stderr)
+        raise SystemExit(1)
+    return profiles
+
+
+def profile_spec(profiles: dict, name: str) -> dict:
+    if name not in profiles:
+        known = ", ".join(sorted(profiles))
+        print(f"res: unknown profile '{name}' (known: {known})", file=sys.stderr)
+        raise SystemExit(2)
+    spec = dict(profiles[name] or {})
+    spec.setdefault("models", [])
+    spec.setdefault("docker", [])
+    spec.setdefault("lease_minutes", DEFAULT_LEASE_MIN)
+    spec.setdefault("ready_urls", [])
+    return spec
+
+
+def lease_path(name: str) -> Path:
+    return LEASE_DIR / f"{name}.json"
+
+
+def read_leases() -> dict[str, dict]:
+    if not LEASE_DIR.exists():
+        return {}
+    out = {}
+    for p in sorted(LEASE_DIR.glob("*.json")):
+        try:
+            out[p.stem] = json.loads(p.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue
+    return out
+
+
+def write_lease(name: str, spec: dict, lease_minutes: int) -> dict:
+    LEASE_DIR.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    lease = {
+        "profile": name,
+        "models": spec.get("models", []),
+        "docker": spec.get("docker", []),
+        "created_at": now,
+        "expires_at": now + lease_minutes * 60,
+        "lease_minutes": lease_minutes,
+    }
+    lease_path(name).write_text(json.dumps(lease, indent=2) + "\n")
+    return lease
+
+
+def drop_lease(name: str) -> None:
+    p = lease_path(name)
+    if p.exists():
+        p.unlink()
+
+
+def wait_for(urls: list[str], timeout: int = 120) -> list[str]:
+    """Return the URLs that never came up. Best effort: a slow app is a warning."""
+    import urllib.error
+    import urllib.request
+
+    deadline = time.time() + timeout
+    pending = list(urls)
+    while pending and time.time() < deadline:
+        still = []
+        for url in pending:
+            try:
+                with urllib.request.urlopen(url, timeout=5) as r:
+                    if r.status < 500:
+                        continue
+            except urllib.error.HTTPError as e:
+                if e.code < 500:
+                    continue
+            except Exception:
+                pass
+            still.append(url)
+        pending = still
+        if pending:
+            time.sleep(3)
+    return pending
+
+
+def cmd_load(args, profiles: dict) -> int:
+    spec = profile_spec(profiles, args.profile)
+    lease_min = args.lease if args.lease is not None else int(spec["lease_minutes"])
+    hold_min = args.hold if args.hold is not None else min(lease_min, MAX_HOLD_MIN)
+
+    if spec["models"]:
+        need("llm-combo")
+    if spec["docker"]:
+        need("svc")
+
+    # Models first: a combo that does not fit must fail before anything is started.
+    for combo in spec["models"]:
+        log(f"loading model combo '{combo}' (hold {hold_min} min)")
+        rc, out, err = run(["llm-combo", "load", combo, "--hold", str(hold_min)])
+        if rc != 0:
+            log(f"model combo '{combo}' FAILED")
+            if out:
+                print(out, file=sys.stderr)
+            if err:
+                print(err, file=sys.stderr)
+            return 1
+        if out:
+            print(out)
+
+    for group in spec["docker"]:
+        log(f"starting container group '{group}'")
+        rc, out, err = run(["svc", "up", group])
+        if rc != 0:
+            log(f"group '{group}' FAILED")
+            if err:
+                print(err, file=sys.stderr)
+            return 1
+
+    if spec["ready_urls"]:
+        log("waiting for services to answer")
+        late = wait_for(spec["ready_urls"])
+        for url in late:
+            log(f"warning: {url} did not answer within the wait window")
+
+    lease = write_lease(args.profile, spec, lease_min)
+    log(
+        f"'{args.profile}' is up: models={spec['models'] or 'none'} "
+        f"docker={spec['docker'] or 'none'} "
+        f"lease expires in {lease_min} min (res renew {args.profile} to extend)"
+    )
+    if args.json:
+        print(json.dumps(lease, indent=2))
+    return 0
+
+
+def cmd_release(args, profiles: dict) -> int:
+    leases = read_leases()
+    if not leases:
+        log("nothing is leased — nothing to release")
+        return 0
+
+    names = sorted(leases) if args.profile == "all" else [args.profile]
+    if args.profile != "all" and args.profile not in leases:
+        print(
+            f"res: no lease for '{args.profile}' "
+            f"(held: {', '.join(sorted(leases)) or 'none'})",
+            file=sys.stderr,
+        )
+        return 2
+
+    # Only give back what no other live lease still needs.
+    others = {n: l for n, l in leases.items() if n not in names}
+    keep_docker: set[str] = set()
+    keep_models: set[str] = set()
+    for l in others.values():
+        if l.get("expires_at", 0) > time.time():
+            keep_docker |= set(l.get("docker", []))
+            keep_models |= set(l.get("models", []))
+
+    rc_all = 0
+    for name in names:
+        lease = leases[name]
+        for group in lease.get("docker", []):
+            if group in keep_docker:
+                log(f"'{name}': group '{group}' still needed by another lease — leaving it up")
+                continue
+            log(f"stopping container group '{group}'")
+            rc, _out, err = run(["svc", "down", group])
+            if rc != 0:
+                rc_all = 1
+                if err:
+                    print(err, file=sys.stderr)
+        for combo in lease.get("models", []):
+            if combo in keep_models:
+                log(f"'{name}': model combo '{combo}' still needed by another lease — leaving the hold")
+                continue
+            log(f"releasing model combo '{combo}' (unloads ~2 min after its last request)")
+            run(["llm-combo", "release", combo])
+        drop_lease(name)
+        log(f"'{name}' released")
+
+    return rc_all
+
+
+def cmd_renew(args, profiles: dict) -> int:
+    leases = read_leases()
+    if args.profile not in leases:
+        print(f"res: no lease for '{args.profile}'", file=sys.stderr)
+        return 2
+    spec = profile_spec(profiles, args.profile)
+    lease_min = args.lease if args.lease is not None else int(spec["lease_minutes"])
+    lease = write_lease(args.profile, spec, lease_min)
+    log(f"'{args.profile}' lease extended by {lease_min} min")
+    if args.json:
+        print(json.dumps(lease, indent=2))
+    return 0
+
+
+def cmd_status(args, profiles: dict) -> int:
+    leases = read_leases()
+    now = time.time()
+    print("leases:")
+    if not leases:
+        print("  (none)")
+    for name, l in sorted(leases.items()):
+        left = int(l.get("expires_at", 0) - now)
+        state = "EXPIRED" if left <= 0 else f"{left // 60} min left"
+        print(
+            f"  {name:<16} {state:<14} models={','.join(l.get('models', [])) or 'none':<28} "
+            f"docker={','.join(l.get('docker', [])) or 'none'}"
+        )
+    print("\nmodels:")
+    rc, out, err = run(["llm-combo", "status", "--json"], timeout=60)
+    if rc == 0 and out:
+        try:
+            st = json.loads(out)
+            for m in st.get("loaded", []):
+                print(f"  {m.get('model')} ({m.get('gib')} GiB, {m.get('state')})")
+            if not st.get("loaded"):
+                print("  (none)")
+            if st.get("holds"):
+                print(f"  holds: {json.dumps(st['holds'])}")
+            if st.get("vram_free_gib") is not None:
+                print(f"  VRAM free: {st['vram_free_gib']} GiB")
+        except json.JSONDecodeError:
+            print(out)
+    else:
+        print("  (llm-combo unavailable)")
+        if err:
+            print(f"  {err}", file=sys.stderr)
+    print("\ncontainers:")
+    rc, out, err = run(["svc", "status"], timeout=60)
+    print(out if out else "  (svc unavailable)")
+    if args.json:
+        print(json.dumps({"leases": leases}, indent=2))
+    return 0
+
+
+def cmd_profiles(args, profiles: dict) -> int:
+    if args.json:
+        print(json.dumps(profiles, indent=2))
+        return 0
+    print(f"{'PROFILE':<16} {'MODELS':<34} DOCKER")
+    for name, spec in sorted(profiles.items()):
+        spec = spec or {}
+        models = ",".join(spec.get("models", [])) or "-"
+        docker = ",".join(spec.get("docker", [])) or "-"
+        print(f"{name:<16} {models:<34} {docker}")
+        desc = " ".join((spec.get("description") or "").split())
+        if desc:
+            print(f"{'':<16} {desc}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        prog="res",
+        description="Load the models and containers a task needs, and unload them when it is done.",
+    )
+    ap.add_argument("--json", action="store_true", help="machine-readable output")
+    sub = ap.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("load", help="load a profile")
+    p.add_argument("profile")
+    p.add_argument("--lease", type=int, help="minutes the lease lasts (default: the profile's own)")
+    p.add_argument("--hold", type=int, help="minutes to hold the model combo loaded")
+    p.set_defaults(func=cmd_load)
+
+    p = sub.add_parser("release", help="release a profile (or all)")
+    p.add_argument("profile", help="profile name, or 'all'")
+    p.set_defaults(func=cmd_release)
+
+    p = sub.add_parser("renew", help="extend a lease")
+    p.add_argument("profile")
+    p.add_argument("--lease", type=int, help="new lease length in minutes")
+    p.set_defaults(func=cmd_renew)
+
+    p = sub.add_parser("status", help="what is loaded, and until when")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("profiles", help="list the profiles")
+    p.set_defaults(func=cmd_profiles)
+
+    args = ap.parse_args()
+    if not getattr(args, "cmd", None):
+        args = ap.parse_args(["--help"])
+    profiles = load_profiles()
+    return args.func(args, profiles)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
