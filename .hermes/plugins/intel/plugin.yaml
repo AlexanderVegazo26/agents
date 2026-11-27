@@ -1,0 +1,6 @@
+name: intel
+version: "0.1.0"
+description: "Hermes Intelligence: research radar over news, blogs, subreddits, YouTube talks, Hacker News, GitHub, arXiv and (optionally) the owner's X timeline. Collect, local-model triage, bounded exploration with claim verification, versioned knowledge artifacts, idea mixing. `intel` tool and the `intel` skill. Read-only on every source; X is pay-per-use with a monthly cap."
+author: "sdlc-suite"
+provides_tools:
+  - intel
