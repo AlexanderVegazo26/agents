@@ -9,6 +9,13 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ## [Unreleased]
 
+### Added
+
+- **`session-distiller/`**, a standalone skill outside the generated trees. It
+  records the shell commands of six agents, classifies sessions and turns
+  repeated commands and workflows into bash scripts with no model in the loop.
+  A script is offered to agents only after the user approves its exact text.
+
 ### Changed
 
 - **The mutation score says what it was measured over.** The test stage

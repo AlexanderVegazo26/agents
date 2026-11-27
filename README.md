@@ -90,6 +90,7 @@ The scripts in `sdlc-suite/workflows/` carry the run record, retry and learning 
 | `CLAUDE.md` | Hand-maintained | This repository's instance configuration for Claude Code: which tree to edit and the line-ending hazard |
 | `kflow` | Hand-maintained | Bash wrapper that runs a `.kimi-code/workflows/*.py` script against the current directory |
 | `scripts/` | Hand-maintained | `test-agent`, the single runner for every check; its own tests; the gitleaks rule tests |
+| `session-distiller/` | Hand-maintained | Extra: cross-agent command log and script distiller (see [Extras](#extras)) |
 | `hermes-meetings/` | Hand-maintained | Extra: meeting bot integration for Hermes (see [Extras](#extras)) |
 | `hermes-proactive/` | Hand-maintained | Extra: monitors, triggers, scans and goals for Hermes |
 | `redaction/` | Hand-maintained | Extra: example denylist for the learning redactor |
@@ -137,6 +138,7 @@ CI is `.github/workflows/ci.yml`. It runs on `pull_request`, on a push to `main`
 These directories are independent of the generated trees. Each needs software that is not in this repository.
 
 - [`hermes-meetings/`](hermes-meetings/README.md): three Hermes skills and setup notes for a meeting bot that joins, transcribes and takes notes. Needs Docker, a clone of the Vexa project built as its README describes, Hermes Agent, and Telegram for delivery. Its README marks the webhook routes and the cron poller as still in progress.
+- [`session-distiller/`](session-distiller/README.md): a skill that records the shell commands run by Claude Code, Command Code, Pi, Kimi Code, Hermes Agent and OpenCode, classifies sessions, and turns repeated commands into bash scripts that need the user's approval before agents are offered them. Needs Python 3 and bash. `python3 session-distiller/install.py install` copies it into `~/.claude/skills/`.
 - [`hermes-proactive/`](hermes-proactive/README.md): condition monitors, webhook triggers, a suggestion scan and goal tracking for Hermes. `./install.sh` copies the scripts and links the skills into `~/.hermes`. Needs Hermes Agent, your own `~/.hermes/scripts/tg_send.py` for Telegram delivery, and systemd for the optional trigger service.
 - `redaction/`: holds `denylist.example.txt`. Copy it to `redaction/denylist.txt` (gitignored) and list the names that must never appear in a published learning. It has no README; [`learnings/README.md`](learnings/README.md) and [`SECURITY.md`](SECURITY.md) describe how the denylist is used.
 - [`learnings/`](learnings/README.md): short cross-project notes that the Claude Code workflows prefix to the agents they name. A learning gets here only when a person merges a pull request. No learning has been ratified yet: the directory holds its README, a `.gitignore` and an empty `retired/`.
