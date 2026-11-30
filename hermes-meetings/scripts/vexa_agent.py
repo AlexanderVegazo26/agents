@@ -296,6 +296,25 @@ def looks_like_echo(text: str, said: str) -> bool:
 
 
 
+def wait_for_quiet(live, mark: float, hold: float, max_wait: float = 8.0, step: float = 0.1) -> bool:
+    """Silent-draft release gate: True once the room has been quiet for `hold` seconds.
+
+    `mark` is live.last_seen when the utterance being answered arrived. Any segment
+    (partial or final) newer than that means someone is still talking, so the drafted
+    answer is withdrawn (False) instead of being spoken over them. Partials count: the
+    transcript API only shows finalized words, which is too late to avoid barging in.
+    """
+    deadline = time.time() + max_wait
+    while time.time() < deadline:
+        seen = live.last_seen
+        if seen > mark:
+            return False
+        if time.time() - max(seen, mark) >= hold:
+            return True
+        time.sleep(step)
+    return True
+
+
 def ask_model(
     system: str,
     transcript: str,
@@ -460,6 +479,9 @@ def main() -> int:
                     help="mute the bot again after it speaks (it then stops hearing itself)")
     ap.add_argument("--wait-for-bot", type=int, default=600,
                     help="seconds to wait for the bot to appear in the call before giving up")
+    ap.add_argument("--hold", type=float, default=1.0,
+                    help="seconds the room must stay quiet before a drafted answer is spoken; "
+                         "if anyone speaks meanwhile the draft is withdrawn and redrafted (0 = off)")
     ap.add_argument("--dry-run", action="store_true", help="decide, but never speak")
     ap.add_argument("--once", action="store_true", help="one beat and exit")
     ap.add_argument("--json", action="store_true")
@@ -488,6 +510,7 @@ def main() -> int:
     announced = False
     said_text = ""
     seen_bot = False
+    carry: list[dict] = []   # utterances withdrawn or skipped, redrafted with the next one
     started = time.time()
 
     # Open the live transcript stream (event-driven). If it cannot be opened we fall
@@ -587,7 +610,8 @@ def main() -> int:
             new = [u for u in closed if u["end"] > last_spoken_end]
             utterance = new[-1] if new else None
         elif utterance is not None:
-            new = [utterance]
+            new = carry + [utterance]
+            carry = []
             if utterance["end"] <= last_spoken_end:
                 utterance = None
         if utterance is None:
@@ -599,6 +623,8 @@ def main() -> int:
             continue
         # Do not think twice in a row: one decision per beat.
         if time.time() - last_decision < args.beat:
+            if live is not None:
+                carry = new   # the stream already handed it over; keep it for the next beat
             time.sleep(min(args.poll, 1.0))
             continue
 
@@ -630,7 +656,7 @@ def main() -> int:
         questions = [u for u in new if is_question(u["text"])]
         # Ignore our own voice: the bot is unmuted while it talks, so its own TTS comes
         # back through the room mix. Never answer yourself.
-        if said_text and looks_like_echo(u["text"], said_text):
+        if said_text and looks_like_echo(" ".join(x["text"] for x in new), said_text):
             log_line(log_path, "ignored our own voice coming back")
             last_spoken_end = max(u["end"] for u in new)
             continue
@@ -642,6 +668,7 @@ def main() -> int:
                 "do — answer it out loud, briefly. If it was addressed to Alexander "
                 "rather than to you, put it in QUESTION_FOR_ALEXANDER."
             )
+        mark = live.last_seen if live is not None else 0.0   # for the --hold quiet check
         try:
             raw = ask_model(system, transcript + hint, screen_text, args.tier)
         except VexaError as e:
@@ -672,6 +699,14 @@ def main() -> int:
             else:
                 # Barge-in prevention: if someone started talking while the model was
                 # thinking, do NOT talk over them — leave it for the next beat.
+                if live is not None and args.hold > 0:
+                    # Silent draft: the answer exists but is only released if the room stays
+                    # quiet. Partials count, so this fires before the words are transcribed.
+                    if not wait_for_quiet(live, mark, args.hold):
+                        log_line(log_path, f"withdrawn: someone kept talking (draft: {decision['text'][:80]})")
+                        carry = new
+                        last_decision = 0.0   # redraft on the next utterance, not 25s later
+                        continue
                 try:
                     now_segments = vexa.transcript(args.platform, args.meeting_id)
                     latest = max((float(s.get("end") or 0) for s in now_segments), default=0)

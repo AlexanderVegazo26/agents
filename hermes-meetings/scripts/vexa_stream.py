@@ -46,6 +46,14 @@ class LiveTranscript:
         self._error: str | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._last_seen = 0.0   # wall-clock arrival of the newest segment, partial or final
+
+    @property
+    def last_seen(self) -> float:
+        """When the newest segment (partial OR final) arrived. Unlike segments(), reading
+        this consumes nothing, so the agent can ask "is anyone still talking?" without
+        stealing segments from the utterance pump."""
+        return self._last_seen
 
     # ── the container side ────────────────────────────────────────────────
     def _spawn(self) -> None:
@@ -79,6 +87,7 @@ class LiveTranscript:
                     for seg in event.get("segments") or []:
                         with self._lock:
                             self._queue.append(seg)
+                            self._last_seen = time.time()
             except Exception as exc:  # the stream died; the caller falls back to polling
                 self._error = str(exc)
             finally:
