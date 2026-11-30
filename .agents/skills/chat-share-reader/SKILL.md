@@ -1,17 +1,19 @@
 ---
 name: chat-share-reader
-version: 1.0.0
-description: Read shared chat transcripts and render a clean transcript or summary. Loads when the user pastes a chat share link or asks to "open/read/summarize" a shared chat. Supports chatgpt.com/share (public, unauthenticated — full extraction) and claude.ai/share (authenticated — requires a locally exported HTML/JSON, since Claude content is Cloudflare-gated and never embedded server-side). Do NOT use for plain chat windows, non-share URLs, or any authenticated chat the user cannot already access.
+version: 1.1.0
+description: Read shared chat transcripts and render a clean transcript or summary. Loads when the user pastes a chat share link or asks to "open/read/summarize" a shared chat. Supports chatgpt.com/share and grok.com/share (public, unauthenticated — full extraction), gemini.google.com/share and share.gemini.google (public, read by rendering the page in headless Chromium), and claude.ai/share (authenticated — requires a locally exported HTML/JSON, since Claude content is Cloudflare-gated and never embedded server-side). Do NOT use for plain chat windows, non-share URLs, or any authenticated chat the user cannot already access.
 ---
 
 # Chat Share Reader
 
 Read the contents of a **shared** chat link and render a transcript or summary.
-One skill, two providers with very different access models.
+One skill, four providers with different access models.
 
 | Provider | Example | Access |
 |---|---|---|
 | ChatGPT | `chatgpt.com/share/<id>` | Public, unauthenticated. Full transcript via a JSON API. |
+| Grok | `grok.com/share/<label>_<uuid>` | Public, unauthenticated. Full transcript via a JSON API. |
+| Gemini | `gemini.google.com/share/<id>`, `share.gemini.google/<id>` | Public, but the page is an empty shell: the conversation loads client-side, so it is read by rendering the page in headless Chromium (`gemini_render.mjs`). Needs Node and a global `playwright`. |
 | Claude | `claude.ai/share/<id>` | **Authenticated only.** Content is not server-embedded and the API is Cloudflare-blocked. Must run against a local HTML/JSON the user exported while logged in. |
 
 ## The one rule that matters
@@ -25,6 +27,12 @@ authenticated export, report that honestly rather than trying to scrape a login.
 ```bash
 # ChatGPT — public, works out of the box
 python3 <skill-dir>/extract.py "<chatgpt share URL or id>"
+
+# Grok — public, works out of the box
+python3 <skill-dir>/extract.py "<grok.com/share URL>"
+
+# Gemini — public; renders the page in headless Chromium (Node + global playwright)
+python3 <skill-dir>/extract.py "<gemini share URL>"
 
 # Claude — pass an export you obtained while logged into Claude
 python3 <skill-dir>/extract.py --local-claude <path-to-shared.html|exported.json>
@@ -41,6 +49,23 @@ Handles both the newer `mapping` graph (walked by `message.create_time`) and the
 `content.text`, or `content_type: audio_transcription` (voice chats).
 
 If extraction returns nothing, the share is private — say so.
+
+## Grok (public)
+
+The id is `<base64 label>_<uuid>`; only the trailing uuid is used. Fetches
+`https://grok.com/rest/app-chat/share_links/<uuid>` and prints `responses[]` ordered by
+`createTime` (`human` → user), preceded by the conversation title. Inline `<grok:render>`
+citation markers are stripped. Reasoning `steps`, tool calls and attachments are not included.
+A 404 means the share is private or deleted.
+
+## Gemini (public, rendered)
+
+A plain fetch returns an empty shell: the turns arrive through a `batchexecute` RPC after
+load. `gemini_render.mjs` opens the link in headless Chromium the way a visitor's browser
+would — no login, nothing bypassed — and reads each `user-query` and `message-content` element
+in document order. It finds Playwright through `PLAYWRIGHT_MODULE` or the global npm root.
+Exit 3 with "no conversation found" means the link is private, deleted or not a share.
+Source chips and similar UI text can leak into an assistant turn; treat them as noise.
 
 ## Claude (authenticated)
 
