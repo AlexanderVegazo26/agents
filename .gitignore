@@ -105,3 +105,8 @@ __pycache__/
 
 # Local gitleaks layer: carries names that must not be published (see .gitleaks.toml).
 .gitleaks.local.toml
+
+# local scratch / generated output
+/.tmp/
+.hermes/cache/
+.hermes/ops/scripts/radar_out.json
