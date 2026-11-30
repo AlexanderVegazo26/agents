@@ -168,6 +168,10 @@ CHECKS: list[Check] = [
            "The leak scanner. Seen red (16 failures) by disabling its tier-2 pattern pass."),
     _suite("sdlc-suite/tools/init.test.mjs",
            "`init` readiness CLI. Seen red by forcing its exit code to 0."),
+    _suite("sdlc-suite/tools/stage_cost.test.mjs",
+           "Cost per stage of a run. Seen red by splitting a model's cost by agent count instead "
+           "of tokens, dropping the launching session's cost, counting a repaired finding once per "
+           "round, and exiting 0 on an unreadable input."),
     Check("test_edl_tools.py",
           [PY, "-I", "-m", "unittest", "discover",
            "-s", "sdlc-suite/skills/video-editing/scripts", "-p", "test_*.py"],

@@ -1440,15 +1440,17 @@ const initiative =
 //
 // Override with `args.tiers`:
 //   'inherit'                    — no pins: every stage follows the session
-//   { plan: { model: 'fable' } } — partial per-stage override (e.g. a risky change)
+//   { review: { effort: 'xhigh' } } — partial per-stage override (e.g. a risky change)
 // An unrecognised stage, model or effort is logged and IGNORED — the default
 // stands. It is never passed through: an unknown model id fails the agent.
 // ===========================================================================
-// Opus plans, designs and reviews; Sonnet builds and tests; Haiku runs the
-// mechanical steps. Fable is opt-in per stage, for changes where a planning or
-// security mistake is expensive (auth, payments, destructive data changes,
-// concurrency, a lasting architecture decision): on the live pilot it cost
-// twice Opus and over-planned a trivial change, with no measured gain.
+// Opus plans, designs and reviews; Sonnet builds, tests, repairs and refutes;
+// Haiku runs the mechanical steps. Fable is not a tier of this workflow, not
+// even opt-in: on a real feature run it took 35 % of the spend (the plan alone
+// 25 %) and on the live pilot it over-planned a trivial change, with no
+// measured gain over Opus in either. A refuter checks one stated finding
+// against the diff and the evidence — a bounded task — and on Opus the
+// cross-check was 23 % of that run while 28 of its 29 refuters confirmed.
 const DEFAULT_TIERS = {
   plan:       { model: 'opus',    effort: 'high' },
   design:     { model: 'opus',    effort: 'high' },
@@ -1457,12 +1459,12 @@ const DEFAULT_TIERS = {
   testLoop:   { model: 'haiku',   effort: 'low' },
   review:     { model: 'opus',    effort: 'high' },
   security:   { model: 'opus',    effort: 'high' },
-  refute:     { model: 'inherit', effort: 'low' },
+  refute:     { model: 'sonnet',  effort: 'low' },
   readiness:  { model: 'opus',    effort: 'high' },
   docs:       { model: 'sonnet',  effort: 'medium' },
   transcribe: { model: 'haiku',   effort: 'low' },
 }
-const TIER_MODELS = ['fable', 'opus', 'sonnet', 'haiku', 'inherit']
+const TIER_MODELS = ['opus', 'sonnet', 'haiku', 'inherit']
 const TIER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 function resolveTiers(v) {
@@ -2691,7 +2693,20 @@ Criteria for context:\n${criteriaText}`),
 // and their new findings go through the same refuter. The
 // builder never certifies its own repair — ROUTING.md's rule, enforced here by
 // construction. An exhausted loop becomes a blocked gate, not a silent No-Go.
-const MAX_REPAIR_ROUNDS = 2
+//
+// `args.maxRepairRounds` lowers the bound to 1: each round re-reads context and
+// re-runs the lenses, so a caller that would rather finish a second failure by
+// hand than pay for another round says so. It can lower the bound, never raise
+// it; anything other than 1 or 2 is logged and ignored. `args.repair: false`
+// skips the loop altogether.
+const DEFAULT_REPAIR_ROUNDS = 2
+const MAX_REPAIR_ROUNDS = (() => {
+  const v = args && typeof args === 'object' ? args.maxRepairRounds : undefined
+  if (v === undefined || v === null) return DEFAULT_REPAIR_ROUNDS
+  if (Number.isInteger(v) && v >= 1 && v <= DEFAULT_REPAIR_ROUNDS) return v
+  log(`args.maxRepairRounds ignored — expected 1 or ${DEFAULT_REPAIR_ROUNDS}, got ${JSON.stringify(v)}`)
+  return DEFAULT_REPAIR_ROUNDS
+})()
 const BLOCKING_RE = /must[\s-]?fix|critical|blocker|\bhigh\b/i
 // What a finding is about can make it blocking whatever severity the lens
 // wrote. On a real run three surviving mutants came back as one "Should fix",
@@ -3934,7 +3949,7 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
     // and whether they agree outside the spec directory.
     verification,
     // Which model and effort each stage ran on, as resolved — so a reader can
-    // tell a Fable-planned run from one where args.tiers pinned nothing.
+    // tell an overridden stage from one where args.tiers pinned nothing.
     tiers: TIERS,
     // The files each stage handed the next. Only files confirmed on disk are
     // listed; a stage whose file is absent was handed the inline text instead.

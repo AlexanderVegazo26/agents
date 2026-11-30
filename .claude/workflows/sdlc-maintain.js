@@ -1414,7 +1414,7 @@ const DEFAULT_TIERS = {
   record:     { model: 'opus',  effort: 'high' },
   transcribe: { model: 'haiku', effort: 'low' },
 }
-const TIER_MODELS = ['fable', 'opus', 'sonnet', 'haiku', 'inherit']
+const TIER_MODELS = ['opus', 'sonnet', 'haiku', 'inherit']
 const TIER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 function resolveTiers(v) {
