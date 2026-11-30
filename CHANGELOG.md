@@ -11,6 +11,24 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Changed
 
+- **No stage of `/sdlc-feature` runs on Fable, and refuters run on Sonnet.**
+  `fable` is gone from the workflow's tier vocabulary (and `/sdlc-maintain`'s),
+  so an `args.tiers` override naming it is logged and ignored like any unknown
+  model. The `refute` tier moves from the session model to Sonnet/low. Measured
+  on a real feature run (USD 39.2 equivalent): the Fable plan was 25 % of it,
+  Fable overall 35 %, and the cross-check on the session model (Opus) 23 %,
+  while 28 of its 29 refuters confirmed the finding they were handed. A refuter
+  checks one stated finding against the change, a bounded task. The three
+  agents whose frontmatter pins `fable` keep it for now: moving a pin needs
+  routing-eval evidence on the new tier, and inside the workflow every
+  dispatch carries its stage's tier anyway (only `"tiers": "inherit"` falls
+  back to frontmatter).
+- **`args.maxRepairRounds` can lower the repair bound to 1.** Each round
+  re-reads context and re-runs the lenses; a caller that would rather finish a
+  second failure by hand passes `1`. The run still records
+  `repair.exhausted` and `repairRounds.max` says the bound it ran with. It can
+  lower the bound, never raise it; any other value is logged and ignored.
+
 - **The mutation score says what it was measured over.** The test stage
   reports `mutation.measured` and `mutation.skipped` with the reason for the
   skipped ones, and the test report and readiness print
@@ -330,6 +348,15 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Added
 
+- **`tools/stage_cost.mjs`: what a run cost, stage by stage.** From the two
+  files a headless run leaves (the session's `claude -p` JSON and the Workflow
+  tool's saved output) it prints the exact total and cost per model, then per
+  stage the agents, tokens, an estimated cost (each model's cost split by its
+  agents' token share), its share and its wall-clock span, plus the bridge
+  steps' token share, the refuters and how many findings they refuted, and the
+  findings the repair loop fixed. No model runs. Tests in
+  `tools/stage_cost.test.mjs`, registered in `scripts/test-agent`, each seen red
+  by an injected defect.
 - **Commit per stage, evidence bound to a commit.** A spec-mode build in the
   checkout is now committed by the workflow after Build, after Test (its tests
   and evidence), after each Repair and at the end, each as

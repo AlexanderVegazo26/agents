@@ -1268,6 +1268,35 @@ async function main() {
     })
   })
 
+  await test('args.maxRepairRounds 1 stops after one round and still records the exhausted gate', () => {
+    return runScript('sdlc-feature.js', {
+      cwd: tmpdir('repair-one'),
+      args: { initiative: 'x', policy: POLICY_JSON, maxRepairRounds: 1 },
+      onAgent: featureAgents({ ...repairBase, 'reverify:qa': MUST }),
+    }).then(r => {
+      assert.strictEqual(r.result.repairRounds.max, 1)
+      assert.strictEqual(r.result.repairRounds.outcome, 'exhausted')
+      assert.strictEqual(r.result.repairRounds.rounds.length, 1)
+      assert.strictEqual(r.calls.filter(c => c.label === 'repair:backend').length, 1)
+      assert.ok(/REPAIR, round 1 of 1\./.test(r.calls.find(c => c.label === 'repair:backend').prompt))
+      assert.ok(r.result.blockedGates.some(g => g.gate === 'repair.exhausted'))
+    })
+  })
+
+  for (const bad of [0, 3, '1', 1.5]) {
+    await test(`args.maxRepairRounds ${JSON.stringify(bad)} is logged and ignored: the bound stays 2`, () => {
+      return runScript('sdlc-feature.js', {
+        cwd: tmpdir('repair-bad'),
+        args: { initiative: 'x', policy: POLICY_JSON, maxRepairRounds: bad },
+        onAgent: featureAgents({ ...repairBase, 'reverify:qa': MUST }),
+      }).then(r => {
+        assert.strictEqual(r.result.repairRounds.max, 2)
+        assert.strictEqual(r.result.repairRounds.rounds.length, 2)
+        assert.ok(r.logs.some(l => /args\.maxRepairRounds ignored/.test(l)), r.logs.join('\n'))
+      })
+    })
+  }
+
   await test('a re-verifier that returns nothing certifies nothing — the finding stays open', () => {
     return runScript('sdlc-feature.js', {
       cwd: tmpdir('repair-dead'),
@@ -2076,11 +2105,11 @@ async function main() {
     }
   })
 
-  await test('the refuter keeps its pre-tier shape: session model, low effort', () => {
+  await test('the refuter runs on Sonnet at low effort, not on the session model', () => {
     const refs = feature.calls.filter(c => c.label.startsWith('refute:'))
     assert.ok(refs.length >= 1)
     for (const c of refs) {
-      assert.ok(!('model' in c.opts), `${c.label} was pinned to ${c.opts.model}`)
+      assert.strictEqual(c.opts.model, 'sonnet', `${c.label} was pinned to ${c.opts.model}`)
       assert.strictEqual(c.opts.effort, 'low')
     }
   })
@@ -2177,6 +2206,23 @@ async function main() {
     assert.ok(r.logs.some(l => /tiers\.build\.effort "turbo" ignored/.test(l)))
     assert.ok(r.logs.some(l => /tiers\.bogus ignored — unknown stage/.test(l)))
     assert.strictEqual(r.result.tiers.plan.model, 'opus')
+  })
+
+  await test('no stage runs on Fable: the defaults pin none, refuters run on Sonnet, and a Fable override is ignored', async () => {
+    assert.ok(Object.values(feature.result.tiers).every(t => t.model !== 'fable'), JSON.stringify(feature.result.tiers))
+    const refuters = feature.calls.filter(c => c.label.startsWith('refute:'))
+    assert.ok(refuters.length > 0, 'the default run dispatched no refuter')
+    assert.ok(refuters.every(c => c.opts.model === 'sonnet' && c.opts.effort === 'low'),
+      JSON.stringify(refuters.map(c => c.opts)))
+    const r = await runScript('sdlc-feature.js', {
+      cwd: tmpdir('no-fable'),
+      args: { initiative: 'x', policy: POLICY_JSON, tiers: { plan: { model: 'fable' }, security: { model: 'fable' } } },
+      onAgent: featureAgents(),
+    })
+    assert.ok(!r.calls.some(c => c.opts.model === 'fable'), r.calls.filter(c => c.opts.model === 'fable').map(c => c.label).join(', '))
+    assert.strictEqual(byLabel(r, 'architecture').opts.model, 'opus')
+    assert.ok(r.logs.some(l => /tiers\.plan\.model "fable" ignored/.test(l)), r.logs.join('\n'))
+    assert.ok(r.logs.some(l => /tiers\.security\.model "fable" ignored/.test(l)))
   })
 
   await test('a backend-only change records an empty Design and dispatches no designer', async () => {
