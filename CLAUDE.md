@@ -80,3 +80,7 @@ which also means a broken one breaks immediately.
 
 `nawi/` is a separate repository these agents build against — deliberately
 untracked here, with its own history and branches.
+
+## Learned from past sessions
+
+- Read any file with the Read tool before Write or Edit it — Claude Code refuses every write to a file it has not been seen in the current session.
