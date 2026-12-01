@@ -166,6 +166,29 @@ CHECKS: list[Check] = [
            "flags, git global options, cd/glob, symlinked root, env override, CLI walk-up, bad input)."),
     _suite("sdlc-suite/tools/test_redact.py",
            "The leak scanner. Seen red (16 failures) by disabling its tier-2 pattern pass."),
+    _suite("sdlc-suite/tools/test_harvest_normalise.py",
+           "Harvest normaliser, scrubber, registry and shape validators. Seen red, one single-fault "
+           "mutant at a time, by removing the allowlist '/' boundary (1 failure), hashing the raw "
+           "script body (1 failure) and making scrub return its input (2 failures)."),
+    _suite("sdlc-suite/tools/test_harvest_ingest.py",
+           "Harvest ingest: profiles, allowlist, drift, cursor, store. Seen red (1 to 8 failures per "
+           "mutant) by removing the allowlist boundary, bypassing the cwd check, consuming a partial "
+           "line, making the state commit a no-op, summing usage per event, disabling the tier-1 "
+           "record check and not enforcing the version range."),
+    _suite("sdlc-suite/tools/test_harvest_leak.py",
+           "Harvest leak scans: planted secrets and canaries, scanner imports neither redact nor "
+           "harvest code. Seen red (1 failure) with scrub made to return its input."),
+    _suite("sdlc-suite/tools/test_harvest_detect.py",
+           "Harvest detectors D1-D5 on synthetic fixtures. Seen red by counting D1 occurrences "
+           "instead of sessions (2 failures), dropping D2's results-differ condition (1), grouping "
+           "D4 by error only (2), dropping D5's missing-session guard (1), lowering the floor "
+           "(3) and counting est_tokens per event (1)."),
+    _suite("sdlc-suite/tools/test_harvest_recall.py",
+           "Harvest recall oracle, gate and independent audit. Seen red (2 failures) by reporting "
+           "not-evaluable as pass."),
+    _suite("sdlc-suite/tools/test_harvest_static.py",
+           "Harvest static checks: stdlib-only imports, no network or eval, no machine path, email "
+           "or CRLF, oracle independence. Seen red (1 failure) by making detect.py import the oracle."),
     _suite("sdlc-suite/tools/init.test.mjs",
            "`init` readiness CLI. Seen red by forcing its exit code to 0."),
     _suite("sdlc-suite/tools/stage_cost.test.mjs",
