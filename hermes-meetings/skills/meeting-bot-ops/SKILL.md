@@ -35,6 +35,12 @@ and produces speaker-attributed transcripts.
   blindly. `~/.hermes/scripts/vexa-stack.sh status` shows the state.
 - **For a whole task** (models + containers + lease), use the `task-stack`
   skill: `res load meeting` / `res load meeting-live` … `res release`.
+- **After the stack comes up, send `/reload-mcp`.** If the gateway started while
+  the stack was down, Hermes tried the `vexa` MCP server three times, logged
+  "failed initial connection … parking until a reconnect is requested", and keeps
+  its tools parked. Neither `res load` nor `vexa-stack.sh start` tells Hermes, so
+  the MCP tools stay missing until `/reload-mcp` is sent in a chat. The REST
+  calls above and `vexa-agent.py` do not go through MCP and are unaffected.
 
 ## Tools (MCP name → REST)
 
