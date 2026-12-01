@@ -47,7 +47,7 @@ server is unreachable, start the stack first
    - The pre-call briefing, if any (meeting `briefing` metadata or
      `~/.hermes/data/meeting-briefings/`): it states the user's goal for the
      call. Judge the outcome against it.
-   - Prior context: `bm tool search-notes "<counterpart or company>"` for
+   - Prior context: `bm tool search "<counterpart or company>"` for
      earlier calls — so "last time they promised X" can be checked.
 2. **Classify before writing.** Keep separate: decisions actually made ·
    proposals not decided · commitments (who will do what) · open questions ·

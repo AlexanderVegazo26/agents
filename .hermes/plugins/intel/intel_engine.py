@@ -738,8 +738,11 @@ def promote(store: Store, aid: str, graph: bool = True) -> dict:
     done = {}
     bm = shutil.which("bm")
     if bm:
-        r = subprocess.run([bm, "tool", "write-note", "--title", a["title"], "--folder", "research/intel",
-                            "--tags", "intel", "--content", body], capture_output=True, text=True, timeout=120)
+        # basic-memory >= 1.0: `write` (was write-note), `--directory` (was --folder), and an
+        # existing note is only replaced with --overwrite (promoting a new version must not fail).
+        r = subprocess.run([bm, "tool", "write", "--title", a["title"], "--directory", "research/intel",
+                            "--tags", "intel", "--overwrite", "--content", body],
+                           capture_output=True, text=True, timeout=120)
         done["basic_memory"] = "ok" if r.returncode == 0 else f"failed: {(r.stderr or r.stdout)[-200:]}"
     g = shutil.which("graph")
     if graph and g:

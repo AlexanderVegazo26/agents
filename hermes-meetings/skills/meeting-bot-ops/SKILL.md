@@ -258,7 +258,7 @@ extension and tab audio could not work.
   roughly 15k tokens: quote the relevant lines in your reply, not the whole
   transcript, because Ornith's four slots are shared with cron jobs and PR
   reviews.
-- Also search Basic Memory (`bm tool search-notes "<name>"`) — notes from
+- Also search Basic Memory (`bm tool search "<name>"`) — notes from
   past calls live in `~/.hermes/data/vexa-notes/` and are linked there.
 
 ## Constraints

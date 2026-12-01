@@ -6,9 +6,9 @@ Two shared memories persist across sessions and agents. Check them before asking
 something they may already have told an agent; write to them when you learn something durable.
 
 **Basic Memory — curated notes** (vault `~/AI/memory`, Markdown, opens in Obsidian).
-MCP server `basic-memory`, or the CLI `bm tool <write-note|read-note|edit-note|search-notes|build-context|recent-activity>`.
-- Search first (`search_notes`), then follow links with `build_context("memory://<permalink>")`.
-- One topic per note; update an existing note (`edit_note`) instead of creating a near-duplicate.
+MCP server `basic-memory`, or the CLI `bm tool <write|read|edit|search|context|project recent>`.
+- Search first (`bm_search`), then follow links with `bm_context("memory://<permalink>")`.
+- One topic per note; update an existing note (`bm_edit`) instead of creating a near-duplicate.
 - Write facts as `- [category] text #tag` lines and links as `- relation_type [[Other Note]]`;
   links to notes that don't exist yet are fine — they mark something worth writing later.
 - Folders: `people/`, `projects/`, `decisions/`, `howto/`, `system/`.
