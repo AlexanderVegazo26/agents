@@ -1127,6 +1127,39 @@ async function main() {
     assert.strictEqual(o.learningsError, null)
   })
 
+  await test('a relay with a stray tag after its JSON still loads the learnings, and the integrity check still guards it', async () => {
+    // Measured on the HU 13 plan run (Hay Mesa, 2026-12-01): the Haiku
+    // transcriber relayed the learnings envelope byte for byte and appended
+    // "</result>". JSON.parse refused the trailing text, the step read as not
+    // run, and the whole run went without its lessons — with no damage at all.
+    const strayCwd = tmpdir('learn-stray')
+    fs.cpSync(path.join(learnCwd, 'learnings'), path.join(strayCwd, 'learnings'), { recursive: true })
+    const stray = await runScript('sdlc-feature.js', {
+      cwd: strayCwd,
+      args: { initiative: 'add a CSV export', policy: POLICY_JSON },
+      onAgent: featureAgents(),
+      tamperBridge: (label, out) => (out && out.ok && typeof out.result === 'string' ? { ...out, result: `${out.result}</result>` } : out),
+    })
+    assert.ok(!stray.logs.some(l => /returned output that is not JSON/.test(l)), stray.logs.join('\n'))
+    assert.deepStrictEqual(stray.result.learningsLoaded, learned.result.learningsLoaded)
+    assert.ok(stray.result.policySource, 'the policy step was lost to the same stray tag')
+    // Tolerance is not trust: a payload altered before the stray tag still
+    // fails its SHA-256 and is discarded.
+    const forged = await runScript('sdlc-feature.js', {
+      cwd: tmpdir('learn-forged'),
+      args: { initiative: 'add a CSV export', policy: POLICY_JSON },
+      onAgent: featureAgents(),
+      tamperBridge: (label, out) => {
+        if (!/^bridge:learnings(:|$)/.test(label) || !out || !out.ok) return out
+        const v = JSON.parse(out.result)
+        const key = typeof v.sealed === 'string' ? 'sealed' : 'chunk'
+        if (typeof v[key] === 'string' && v[key].length) v[key] = (v[key][0] === 'a' ? 'b' : 'a') + v[key].slice(1)
+        return { ok: true, result: `${JSON.stringify(v)}</result>` }
+      },
+    })
+    assert.ok(forged.logs.some(l => /bridge:learnings output FAILED its integrity check/.test(l)), forged.logs.join('\n'))
+  })
+
   // ------------------------------------------------------- the repair loop
   console.log('\nRepair — confirmed blocking findings are fixed and independently re-verified')
 

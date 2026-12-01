@@ -254,8 +254,15 @@ ${script}
   // Tolerant of what a real transcriber's shell hands back: stderr lines
   // interleaved before the JSON (the Bash tool merges both streams — smoke
   // test, round 5), or a code fence around it. The JSON is the last line.
+  // Also text AFTER the JSON: on a live run (Hay Mesa HU 13, 2026-12-01) Haiku
+  // relayed a 12 KB envelope byte for byte and appended "</result>", and the
+  // run lost its learnings over ten stray characters. Cutting at the last "}"
+  // trusts nothing new: every payload that matters is sealed, and its SHA-256
+  // is checked after this parse.
   const raw = out.result.trim().replace(/^```[a-z]*\s*/i, '').replace(/\s*```$/, '')
-  for (const cand of [raw, raw.slice(raw.lastIndexOf('\n{') + 1)]) {
+  const lastLine = raw.slice(raw.lastIndexOf('\n{') + 1)
+  const upToBrace = s => s.slice(0, s.lastIndexOf('}') + 1)
+  for (const cand of [raw, lastLine, upToBrace(raw), upToBrace(lastLine)]) {
     try { return JSON.parse(cand) } catch (e) { /* next candidate */ }
   }
   log(`${label} returned output that is not JSON — treating the module as unreachable`)
