@@ -29,6 +29,8 @@ nawi*/
 .claude/shell-snapshots/
 .claude/statsig/
 .claude/todos/
+# harvest store: events, cursors, clusters, salt; local only, may hold work-account derived data
+.claude/harvest/
 
 # Agent definitions, skills, plugins and project memory under .claude/ ARE the
 # point of this repo — do not add a blanket `.claude/` rule here.
