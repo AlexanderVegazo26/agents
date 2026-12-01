@@ -12,7 +12,7 @@ what was kept off the cloud model.
   llm-ask stats [--days N]       local tokens vs tokens returned, by caller and tier
 
 Input: the -f files; `-f -` reads stdin (waits for the whole pipe). With no -f and a non-terminal
-stdin, stdin is read if a first byte arrives within 30 s (an open, silent stdin is skipped). Tiers (default `agent`; `vision` when -i is given): fast, agent, coder, deep, vision, frontier.
+stdin, stdin is read if a first byte arrives within 30 s (an open, silent stdin is skipped). Tiers (default `agent`; `vision` when -i is given): fast, agent, coder, deep, vision, vision-qwen, frontier.
 A tier whose model is not loaded and would not fit in free GPU memory *without unloading anything*
 falls back along its chain (checked with `llm-combo plan` when that command exists; a failed check
 counts as "does not fit"). Input larger than the model's window is split into chunks, each answered
@@ -49,7 +49,8 @@ DEFAULT_TIERS = {
     "agent": ("Ornith-1.5-35B-Q8_0", 262144, "fast", None),
     "coder": ("Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL", 131072, "agent", None),
     "deep": ("Qwen3.8-27B-Q8_0", 131072, "agent", None),
-    "vision": ("Qwen3-VL-8B-Instruct-Q8_0", 65536, "agent", None),
+    "vision": ("gemma-4-26B-A4B-it-UD-Q4_K_XL", 65536, "agent", None),
+    "vision-qwen": ("Qwen3-VL-8B-Instruct-Q8_0", 65536, "agent", None),  # fallback; vision was Qwen3-VL until 2026-11-27
     "frontier": ("Ornith-1.5-122B-UD-Q3_K_XL", 131072, "agent", None),
 }
 KNOWN_CALLERS = ("claude", "cmd", "codex", "kimi", "pi", "opencode", "copilot", "gemini", "hermes", "aider")

@@ -77,7 +77,7 @@ some-command | llm-ask --tier fast -f - "instruction"   # stdin: `-f -` waits fo
 | `agent` (default) | Ornith 35B, ~35 s to load | longer summaries, multi-file reading, drafting prose |
 | `coder` | Qwen3-Coder 30B | boilerplate code, tests, mechanical refactors, code reading |
 | `deep` | Qwen3.8 27B | careful second reading of a diff or a design (still a draft for you) |
-| `vision` | Qwen3-VL 8B | screenshots, slides, UI states, frames (`-i`) |
+| `vision` | Gemma 4 26B-A4B | screenshots, slides, UI states, frames (`-i`); `vision-qwen` = Qwen3-VL 8B fallback |
 | `frontier` | Ornith 122B | the hardest offloadable step; takes most of the GPU |
 
 - Write the instruction like a ticket for someone who cannot ask questions: say what to return, in
@@ -132,7 +132,7 @@ Local output is a draft from a weaker model. Before it reaches the user or the c
 - Root cause, fix and the final "is it fixed" call stay with you.
 
 **Video and media**
-- Transcripts, captions and frame descriptions are local by default: Whisper, Qwen3-VL and ffmpeg
+- Transcripts, captions and frame descriptions are local by default: Whisper, Gemma 4 (vision) and ffmpeg
   (`llm-combo load media`, then `llm-ask --tier vision -i frame.png "Read the on-screen text exactly"`).
 - You read the transcript and captions, not the frames, and make the editorial decisions: what to
   cut, the structure, the hook. Check any frame you are about to cite.

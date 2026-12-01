@@ -17,7 +17,7 @@ This does exactly that:
 
 The capture is `docker exec vexa-lite ffmpeg -f x11grab -i :99` piped back over
 stdin — no shared volume, no new container, no port exposed. The frame goes to
-the local vision model (Qwen3-VL-8B, loaded on demand and unloaded by itself).
+the local vision model (the `vision` tier, Gemma 4 26B-A4B since 2026-11-27; loaded on demand and unloaded by itself).
 
 Library: `capture_frame()`, `describe_frame()`, `look()`.
 """

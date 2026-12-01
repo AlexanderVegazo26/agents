@@ -28,7 +28,7 @@ profiles:
 
   meeting-live:
     description: >
-      Full participation: hears the call, SEES the shared screen (Qwen3-VL reads
+      Full participation: hears the call, SEES the shared screen (Gemma 4 reads
       the bot's own display), thinks (Qwen3.8-27B) and speaks (VoiceStudio). The
       27B instead of the 35B is what makes it fit: 35B + vision + voice is
       93.4 GiB against a 90 GiB budget.

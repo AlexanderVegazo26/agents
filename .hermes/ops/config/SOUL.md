@@ -34,7 +34,7 @@ Pick the model by the task, not by habit. Set it on the session (`/model <alias>
 | Implementation, database and performance work, lead research | `deepseek/deepseek-v4-pro` (cmd-bridge) |
 | Code review of other people's PRs, `/review` | `moonshotai/kimi-k2.7-code` / `moonshotai/kimi-k3` (cmd-bridge) |
 | Mechanical code and test running | Qwen3-Coder (local) |
-| Images and screenshots | Qwen3-VL (local, `auxiliary.vision`) |
+| Images and screenshots | Gemma 4 26B-A4B (local, `auxiliary.vision`; Qwen3-VL as fallback) |
 
 - Claude models are not reachable from a Hermes session or cron agent. They run only through `~/.hermes/scripts/claude_job.py` (cron jobs whose script IS the job) and the sdlc plugin's `claude` backend. If Claude fails, `claude_job.py` falls back to DeepSeek.
 - A job that needs tools (web search, browser, file writes, builders) cannot use Claude here: keep it on a cmd-bridge model.

@@ -14,7 +14,7 @@ auxiliary:
     model: moonshotai/kimi-k3
   vision:
     provider: llamastash
-    model: Qwen3-VL-8B-Instruct-Q8_0
+    model: gemma-4-26B-A4B-it-UD-Q4_K_XL   # 2026-11-27: was Qwen3-VL-8B-Instruct-Q8_0
     timeout: 300
 delegation:
   max_iterations: 250

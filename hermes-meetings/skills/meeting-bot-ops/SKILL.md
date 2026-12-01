@@ -115,7 +115,7 @@ The bot can do four things a note-taker cannot, and all four are local:
 |---|---|---|
 | **Answer out loud** | `~/.hermes/scripts/vexa-agent.py` decides each beat and speaks through the patched `/speak` route | `res load meeting` |
 | **Write in the meeting chat** | the same loop with `--chat`: it drives the bot's own browser (the one in the call) over CDP | `res load meeting` |
-| **See the shared screen** | `~/.hermes/scripts/vexa-screen.py` grabs the bot's own display (`:99`) and reads it with Qwen3-VL | `res load meeting-live` |
+| **See the shared screen** | `~/.hermes/scripts/vexa-screen.py` grabs the bot's own display (`:99`) and reads it with the vision model (Gemma 4) | `res load meeting-live` |
 | **Give an opinion / push back** | the same loop — the model decides whether a number is wrong, a decision is being skipped, or a risk was dropped | `res load meeting` |
 
 ```bash
