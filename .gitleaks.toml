@@ -112,6 +112,21 @@ tags = ["repo-identifier", "private-project", "chg-03"]
     '''(^|/)CHANGELOG\.md$''',
     '''(^|/)sdlc-suite/tools/eol_check\.py$''',
     '''(^|/)sdlc-suite/tools/validate-autonomy\.py$''',
+    #
+    # The knowledge-harvest tool (2026-11-30): its default allowlist keeps only
+    # sessions whose cwd is this repo, `<root>/nawi` or `<root>/prototypes`, so
+    # the code, its README, the plan that decides it and the tests that pin the
+    # allowlist and its 'nawi-vex is not a descendant' edge must name the
+    # directory. Exact paths, this rule only; only the names the regex above
+    # accepts are excused.
+    '''(^|/)docs/plans/knowledge-harvest-2026-11-30\.md$''',
+    '''(^|/)sdlc-suite/tools/harvest/ingest\.py$''',
+    '''(^|/)sdlc-suite/tools/harvest/audit\.py$''',
+    '''(^|/)sdlc-suite/tools/harvest/README\.md$''',
+    '''(^|/)sdlc-suite/tools/test_harvest_detect\.py$''',
+    '''(^|/)sdlc-suite/tools/test_harvest_ingest\.py$''',
+    '''(^|/)sdlc-suite/tools/test_harvest_normalise\.py$''',
+    '''(^|/)sdlc-suite/tools/test_harvest_recall\.py$''',
   ]
 [[rules]]
 id = "agents-absolute-home-path"
