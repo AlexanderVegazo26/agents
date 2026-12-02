@@ -4714,8 +4714,9 @@ async function main() {
       fs.writeFileSync(path.join(dir, 'ci-1.start.json'), JSON.stringify({ startedAt: Date.now(), launcherStartedAt: Date.now(), launcherPid: process.pid, ranOn: gitIn(cwd, 'rev-parse', 'HEAD').trim() }))
       fs.writeFileSync(path.join(dir, 'ci-1.status.json'), JSON.stringify({ exit: 0, signal: null, endedAt: Date.now() }))
     }
-    // The builder plants them while it builds: after the run directory exists, before CI.
-    const r = await runScript('sdlc-feature.js', { cwd, args: ciArgs('1'), onAgent: ciAgents(cwd, { 'build:backend': () => { plant(); writeIn(cwd, 'src/export.ts', 'export const csv = 1\n'); return manifest('build:backend', BACKEND_FILES) } }) })
+    // Planted during Review, after the Test commit CI will run on, so the record names the right
+    // commit and carries a start time: only the refusal on a fresh run can stop it.
+    const r = await runScript('sdlc-feature.js', { cwd, args: ciArgs('1'), onAgent: ciAgents(cwd, { 'verify:review': () => { plant(); return { verdict: 'clean', findings: [] } } }) })
     assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
     assert.notStrictEqual(r.result.ci.outcome, 'passed', 'a planted status passed the CI without running anything')
     assert.strictEqual(r.result.ci.outcome, 'unverified', JSON.stringify(r.result.ci))

@@ -4508,7 +4508,11 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
             )
             done.push({ label: `ci-repair:${surface}`, result })
           }
-          return { agents: done }
+          // Committed INSIDE the phase, so a resume replays the commit this repair made
+          // instead of committing again (which finds nothing, or the Readiness commit).
+          const changed = done.some(x => x.result && Array.isArray(x.result.filesChanged) && x.result.filesChanged.length > 0)
+          const c = changed ? await commitStage('CI repair') : null
+          return { agents: done, commit: c ? { commit: c.commit, empty: c.empty === true } : null }
         }, 'CI')
         const ciRepairs = (ciRepairArtifact.agents || []).filter(a => a.result).map(a => ({ label: a.label, ...a.result }))
         ciRecord.repairs = ciRepairs.map(m => ({ label: m.label, filesChanged: (m.filesChanged || []).map(f => f.path), summary: String(m.summary || '').slice(0, 500), siblingCases: Array.isArray(m.siblingCases) ? m.siblingCases : [] }))
@@ -4528,7 +4532,7 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
           // Committed like every repair, and NOT bound as the verified commit: no lens has
           // reviewed it, so the final drift check names it for a person. The command is not
           // run again and nothing is pushed: that is the person's call, after reading it.
-          const c = await commitStage('CI repair')
+          const c = ciRepairArtifact.commit && typeof ciRepairArtifact.commit === 'object' ? ciRepairArtifact.commit : null
           // An empty stage commit is HEAD, the commit CI already ran on: not a repair commit.
           ciRecord.repairCommit = c && !c.empty ? c.commit : null
           ciRecord.outcome = 'red'
