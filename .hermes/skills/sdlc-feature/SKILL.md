@@ -28,6 +28,8 @@ Pass `args` as the literal OBJECT above, never a bare string. `runtimeDir` is wh
 
 Model tiers — plan expensive, execute cheap. Every mechanical bridge step (run recording, policy, handoff files) runs on Haiku and is sealed — its script and output cross as hex with a SHA-256, in chunks under the host's output limit — unless `"tiers": "inherit"` pins nothing. Plan (product-manager → `intent.md`, product-analyst → `spec.md`, solution-architect → `plan.md`) runs on Opus/high; Design (ux-designer spec, ui-engineer static mock) on Opus/high; Build on Sonnet/medium; Test on Sonnet, with qa-runner's execution loops on Haiku; Review on Opus/high, security on Opus/high; every finding's refuter on Sonnet/low; readiness on Opus. No stage runs on Fable, and a `fable` override is ignored. `"maxRepairRounds": 1` stops the repair loop after one round. Each stage's file lands in `<runDir>/handoff/`; the return value's `handoff` lists the ones on disk. A builder that hits a decision the plan left open escalates it in `planGaps` instead of improvising — relay those with the readiness recommendation. To pin nothing, add `"tiers": "inherit"` to `args`, or override one stage, e.g. `"tiers": { "review": { "effort": "xhigh" } }`.
 
+A criterion that forbids an outcome obliges a table of cases over the input classes (a finding "invariant without adversarial table" otherwise), the security lens walks every invariant the spec states path by path, and a repair fixes the class of a defect, not its instance.
+
 Spec mode — durable files beside the change, as in a `specs/features/<HU>/` layout. Add `"specDir": "specs/features/HU-22"` to `args`:
 
 - A person's `intent.md` in that directory is the intent: product-manager does not run, and Plan does not start without it.

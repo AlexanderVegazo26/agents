@@ -1392,6 +1392,9 @@ async function main() {
     ['qa', '- **2 surviving mutants** in src/export.ts:12 and :14'],
     ['review', 'F-2: plan step not done — the runbook entry the plan lists'],
     ['review', 'Should Fix — unjustified disable on src/export.ts:12'],
+    // A criterion that forbids an outcome and tests that are single examples.
+    ['review', 'invariant without adversarial table: AC-2 is tested with one example per case'],
+    ['review', 'F-3: invariant without adversarial table — AC-3 never varies the class of its input'],
   ]) {
     await test(`a "${summary.split(':')[0]}" finding labelled Should Fix still goes to repair (${lens})`, () => {
       const finding = { severity: 'Should Fix', summary, evidence: 'src/export.ts:12', file: 'src/export.ts' }
@@ -1417,6 +1420,7 @@ async function main() {
     // The phrase only counts at the start of the summary: a finding that merely
     // mentions it is not about a live mutant (independent review).
     ['a finding that only mentions the phrase', 'no surviving mutant on the changed lines, but AC-3 has only a manual case'],
+    ['a finding that only mentions the table phrase', 'AC-2 is covered by a table: no invariant without adversarial table remains'],
   ]) {
     await test(`${what} still does not block (the content rule is narrow)`, () => {
       return runScript('sdlc-feature.js', {
@@ -1477,6 +1481,207 @@ async function main() {
       const reverify = r.calls.find(c => c.label === 'reverify:review')
       assert.ok(planHanded(reverify.prompt, PLAN_CHECK_TITLE), 'the re-verifier is asked to check a plan it does not have')
     })
+  })
+
+  // ------------------------ a criterion that forbids an outcome; the invariants
+  console.log('\nForbidden outcomes, invariants and classes — an adversarial table, a path-by-path walk, and a repair that fixes the class')
+
+  // Made-up domain, as the other fixtures: delivery notices. AC-2 and AC-3 forbid
+  // an outcome; SHP-INV-02 is in a criterion, SHP-INV-03 only in the spec's assumptions.
+  const SHIP_REQS = {
+    criteria: [
+      { id: 'AC-1', text: 'a delivery notice is sent for each shipped order' },
+      { id: 'AC-2', text: 'a notice must never reach a customer other than the order\'s owner (SHP-INV-02)' },
+      { id: 'AC-3', text: 'el aviso nunca se envía dos veces' },
+    ],
+    assumptions: ['SHP-INV-03: staff only ever see their own business\'s orders'],
+    openQuestions: [],
+    surfaces: ['backend', 'frontend'],
+  }
+  const wfSource = () => fs.readFileSync(path.join(SRC, 'sdlc-feature.js'), 'utf8')
+  // A pure helper cut out of the workflow's own source (the workflow cannot be imported).
+  const helpers = (consts, fns) => {
+    const src = wfSource()
+    const fn = name => { const a = src.indexOf(`function ${name}(`); assert.ok(a >= 0, `no function ${name} in the workflow`); return src.slice(a, src.indexOf('\n}\n', a) + 3) }
+    const line = name => { const i = src.indexOf(`const ${name} = `); assert.ok(i >= 0, `no const ${name} in the workflow`); return src.slice(i, src.indexOf('\n', i)) }
+    return new Function(`${consts.map(line).join('\n')}\n${fns.map(fn).join('\n')}\nreturn { ${fns.join(', ')} }`)()
+  }
+
+  await test('forbidCriteria: English and Spanish markers, whole words only, any case', () => {
+    const { forbidCriteria } = helpers(['MODAL_RE', 'DESCRIPTIVE_RE', 'FORBID_RE', 'CONDITION_RE'], ['forbidsOutcome', 'forbidCriteria'])
+    const hit = [
+      'A notice is never sent twice', 'NEVER send a notice to a stranger', 'The agent must not guess the reservation', 'It MUST  NOT pick a row',
+      'No one outside the business sees the row', 'Nobody else may read the line',
+      'El aviso nunca se envía dos veces', 'Jamás se adivina la reserva', 'JAMAS se adivina', 'El personal no debe ver filas ajenas', 'Los datos no deben salir',
+      'Ningún negocio ve la reserva', 'ninguna reserva se elige sola', 'Nadie más lo recibe',
+      // The markers that were missing: modal negations and the Spanish verb forms.
+      'The agent cannot see another business', 'The agent can not see another business', 'A notice shall not be sent twice', 'Staff should not read other rows',
+      'El personal no puede ver filas ajenas', 'Los empleados no pueden ver otros negocios', 'No debería ocurrir', 'No deberían verse filas ajenas', 'No se debe enviar dos veces', 'No se deben enviar avisos',
+      // A criterion that opens with its condition and has no comma is still a prohibition: modals always count.
+      "When staff of business B opens the list then they cannot see A's orders", 'Si el usuario no es dueño no puede ver la reserva', 'Cuando el mensaje empieza con una hora nunca se adivina la reserva',
+      'No se puede enviar dos veces', 'No se puede ver una reserva ajena', 'If the user is a guest then the page must not show the order', 'When no one is logged in the page shall not show the list',
+      // A prohibition that sits next to a condition is still a prohibition.
+      'The page must never show the tour when the user is logged in', 'If the user is a guest, the page must not show the order', 'A notice is never sent when no one subscribed',
+      'Show the tour when the user logs in and never show it twice', 'Cuando el usuario entra, nunca se muestra el aviso dos veces', 'Si hay un error, el sistema no debe reintentar',
+    ]
+    const miss = [
+      'Nuncaland is a place', 'nevertheless it works', 'the owner is unnever', 'a notice is sent for each order', 'the user must note the order',
+      'nobodys', 'anadie', 'the export has no ones', '',
+      // Conditions, not prohibitions: they say when something happens.
+      'Si no hay ningún resultado, se muestra el mensaje vacío', 'If the user has never logged in, show the tour', 'When no one has replied, send the reminder',
+      'Cuando nadie ha respondido, se envía el recordatorio', 'Show the tour if the user has never logged in', 'Si el negocio nunca configuró horarios, se usan los de la plantilla',
+      'Whenever nobody is assigned, the order goes to the queue', 'the notes cannotation is fine', 'she shouldn note it',
+    ]
+    for (const t of hit) assert.strictEqual(forbidCriteria([{ id: 'AC-9', text: t }]).length, 1, `not matched: ${t}`)
+    for (const t of miss) assert.strictEqual(forbidCriteria([{ id: 'AC-9', text: t }]).length, 0, `matched by mistake: ${t}`)
+    // Which criteria, in order, with the shape the prompts name; junk in, nothing out.
+    assert.deepStrictEqual(forbidCriteria(SHIP_REQS.criteria).map(c => c.id), ['AC-2', 'AC-3'])
+    assert.deepStrictEqual(forbidCriteria(null), [])
+    assert.deepStrictEqual(forbidCriteria([null, undefined, {}, { id: 'AC-1' }, { id: 'AC-2', text: null }]), [])
+  })
+
+  await test('invariantIds: every id once, in order of appearance, and nothing that only looks like one', () => {
+    const { invariantIds } = helpers(['INVARIANT_ID_RE'], ['invariantIds'])
+    assert.deepStrictEqual(invariantIds('AC-2: never (XXX-INV-02). Also ABC-INV-10, and XXX-INV-02 again.'), ['XXX-INV-02', 'ABC-INV-10'])
+    // Several texts, arrays among them, undefined and null among them.
+    assert.deepStrictEqual(invariantIds(['a XXX-INV-02', undefined, null, ['b SHP-INV-3', 'c XXX-INV-02'], 'AB1-INV-007']), ['XXX-INV-02', 'SHP-INV-3', 'AB1-INV-007'])
+    assert.deepStrictEqual(invariantIds('XXX-INV-1 and XXX-INV-10'), ['XXX-INV-1', 'XXX-INV-10'])
+    // A prefix with hyphens in it (a story number, a module) is still one id, whole.
+    assert.deepStrictEqual(invariantIds('HU-22-INV-01 and SHP-ORD-INV-3, not AC-2'), ['HU-22-INV-01', 'SHP-ORD-INV-3'])
+    // Not ids: no digits, a lower-case prefix, glued to a word, a trailing letter, no prefix.
+    for (const t of ['XXX-INV-', 'xxx-INV-02', 'preXXX-INV-02', 'XXX-INV-02a', 'INV-02', '-INV-02', 'XXX-inv-02', '']) {
+      assert.deepStrictEqual(invariantIds(t), [], `matched by mistake: ${JSON.stringify(t)}`)
+    }
+    assert.deepStrictEqual(invariantIds(undefined), [])
+    // A global regex's lastIndex must not leak between calls.
+    assert.deepStrictEqual(invariantIds('XXX-INV-02'), ['XXX-INV-02'])
+    assert.deepStrictEqual(invariantIds('XXX-INV-02'), ['XXX-INV-02'])
+  })
+
+  await test('a forbid-criterion reaches the builders, the QA brief and the review brief — naming its ids — and the invariants reach the security brief', async () => {
+    const r = await runScript('sdlc-feature.js', {
+      cwd: tmpdir('forbid-rules'), args: { initiative: 'delivery notices', policy: POLICY_JSON },
+      onAgent: featureAgents({ requirements: SHIP_REQS }),
+    })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 300))
+    const p = l => { const c = r.calls.find(k => k.label === l); assert.ok(c, `${l} never ran`); return c.prompt }
+    const HEAD = 'CRITERIA THAT FORBID AN OUTCOME: AC-2, AC-3.'
+    for (const l of ['build:backend', 'build:frontend']) {
+      assert.ok(p(l).includes(HEAD) && p(l).includes('Write the tests for AC-2, AC-3 as that table'), `${l} is not told to write a table for AC-2, AC-3`)
+      assert.ok(!/FORBID AN OUTCOME: [^.]*AC-1/.test(p(l)), `${l} names a criterion that forbids nothing`)
+    }
+    assert.ok(p('verify:qa').includes(HEAD) && p('verify:qa').includes('Design and run these cases for AC-2, AC-3 yourself'), 'the QA brief does not ask for the cases')
+    assert.ok(!p('verify:qa').includes('Write the tests for'), 'QA was told to write the builders\' tests')
+    assert.ok(p('verify:review').includes(HEAD) && /whose summary starts "invariant without adversarial table", naming the criterion/.test(p('verify:review')), 'the review brief does not carry the finding to raise')
+    for (const l of ['verify:qa', 'verify:review', 'build:backend']) {
+      assert.ok(/numbers? read as a quantity/.test(p(l)) && p(l).includes('"1:30"') && /each separator/.test(p(l)) && /start, in the middle and at the end/.test(p(l)) && /locale forms/.test(p(l)),
+        `${l} does not spell out the classes of text input`)
+    }
+    const sec = p('verify:security')
+    assert.ok(/INVARIANTS: list every invariant the criteria, the spec or the repository's specs state/.test(sec), 'the security brief has no invariant walk')
+    assert.ok(sec.includes('SHP-INV-02, SHP-INV-03'), `the security brief does not name the ids (criteria and assumptions): ${sec.slice(sec.indexOf('INVARIANTS'), sec.indexOf('INVARIANTS') + 300)}`)
+    assert.ok(/tenant isolation, visibility or ownership/.test(sec) && /EVERY write and emit path/.test(sec) && /one finding per path/.test(sec), 'the walk does not ask for a finding per path')
+    assert.ok(sec.includes('tracing THAT SAME path'), 'the security brief lacks the trace rule')
+    // The lenses that have no use for either are left as they were.
+    for (const k of ['verify:performance']) assert.ok(!p(k).includes('FORBID AN OUTCOME') && !p(k).includes('INVARIANTS:'), `${k} got a rule that is not its lens's`)
+    assert.ok(!p('verify:security').includes('FORBID AN OUTCOME'), 'the security brief carries the table rule')
+    assert.ok(r.logs.some(l => /criteria that forbid an outcome: AC-2, AC-3/.test(l)) && r.logs.some(l => /invariants in the spec: SHP-INV-02, SHP-INV-03/.test(l)), r.logs.join('\n'))
+  })
+
+  await test('with no forbidding criterion and no numbered invariant the table rule is absent, and the security walk still runs', async () => {
+    const r = await runScript('sdlc-feature.js', { cwd: tmpdir('forbid-none'), args: { initiative: 'add a CSV export', policy: POLICY_JSON }, onAgent: featureAgents() })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 300))
+    for (const l of ['build:backend', 'build:frontend', 'verify:qa', 'verify:review']) {
+      assert.ok(!r.calls.find(c => c.label === l).prompt.includes('FORBID AN OUTCOME'), `${l} was told about a forbidden outcome nobody wrote`)
+    }
+    const sec = r.calls.find(c => c.label === 'verify:security').prompt
+    assert.ok(sec.includes('INVARIANTS: list every invariant') && /found no numbered invariant/.test(sec), 'the security lens lost the walk when no id is numbered')
+  })
+
+  await test('an "invariant without adversarial table" finding is refuted only by reading a table: the refuter is told so, and only for that subject', async () => {
+    const table = { severity: 'Should Fix', summary: 'invariant without adversarial table: AC-2 is tested with one example per case', evidence: 'test/notice.test.ts', file: 'test/notice.test.ts' }
+    const r = await runScript('sdlc-feature.js', {
+      cwd: tmpdir('forbid-refuter'), args: { initiative: 'delivery notices', policy: POLICY_JSON },
+      onAgent: featureAgents({
+        requirements: SHIP_REQS,
+        'verify:review': { verdict: 'x', findings: [table] },
+        'refute:review': { refuted: false, reasoning: 'only single examples' },
+        'repair:backend': { ...manifest('repair:backend', ['test/notice.test.ts']), notAddressed: [] },
+        'repair:frontend': { ...manifest('repair:frontend', ['test/notice.test.ts']), notAddressed: [] },
+        'reverify:review': { verdict: 'fixed', findings: [] },
+      }),
+    })
+    const refuter = r.calls.find(c => c.label === 'refute:review')
+    assert.ok(refuter && /finding stands when the criterion it names forbids an outcome and the tests hold no table over equivalence classes/.test(refuter.prompt), 'the refuter has no clause for the missing table')
+    assert.ok(/single examples, or rows that all belong to one class, do not/.test(refuter.prompt))
+    assert.ok(!r.calls.filter(c => /^refute:/.test(c.label) && c.label !== 'refute:review').some(c => /hold no table over equivalence classes/.test(c.prompt)), 'another lens\'s refuter got the clause')
+    assert.ok(r.calls.some(c => /^repair:/.test(c.label)), 'the finding was not repaired: it does not block')
+  })
+
+  await test('a security finding, or any finding naming an invariant id, stands unless the refuter traces that same path', async () => {
+    const r = await runScript('sdlc-feature.js', {
+      cwd: tmpdir('inv-refuter'), args: { initiative: 'delivery notices', policy: POLICY_JSON },
+      onAgent: featureAgents({
+        requirements: SHIP_REQS,
+        'verify:security': { verdict: 'x', findings: [{ severity: 'Low', summary: 'the reply text quotes the stored line', evidence: 'src/reply.ts:4' }] },
+        'verify:performance': { verdict: 'x', findings: [{ severity: 'Low', summary: 'SHP-INV-02: the cache key omits the business', evidence: 'src/cache.ts:2' }] },
+        'verify:qa': { verdict: 'x', findings: [{ severity: 'Low', summary: 'the export is slow', evidence: 'src/export.ts:2' }] },
+      }),
+    })
+    const TRACE = /refuted, or found fixed, only by tracing THAT SAME path — the one the finding names/
+    const has = l => { const c = r.calls.find(k => k.label === l); assert.ok(c, `${l} never ran`); return TRACE.test(c.prompt) }
+    assert.ok(has('refute:security'), 'a security finding can be refuted without tracing its path')
+    assert.ok(has('refute:performance'), 'a finding that names an invariant id can be refuted without tracing its path')
+    assert.ok(!has('refute:qa'), 'an ordinary finding was held to the invariant rule')
+  })
+
+  await test('a repair is told to fix the class, and a re-verifier that its siblings are covered; a security re-verifier must trace the path', async () => {
+    const leak = { severity: 'Must Fix', summary: 'SHP-INV-02 broken: the stored inbound line is readable by staff of another business', evidence: 'src/export.ts:9', file: 'src/export.ts' }
+    const siblings = [{ finding: leak.summary, class: 'every write of the inbound line', cases: [{ case: 'the stored line', test: 'test/inbound.test.ts › stored line' }, { case: 'the agent reply', test: 'test/inbound.test.ts › reply' }] }]
+    const cwd = tmpdir('class-rule')
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'delivery notices', policy: POLICY_JSON },
+      onAgent: featureAgents({
+        requirements: SHIP_REQS,
+        'verify:security': { verdict: 'leak', findings: [leak] },
+        'refute:security': { refuted: false, reasoning: 'traced: the stored line reaches staff' },
+        'repair:backend': { ...manifest('repair:backend', ['src/export.ts'], 'closed both paths'), notAddressed: [], siblingCases: siblings },
+        'reverify:security': { verdict: 'fixed', findings: [] },
+      }),
+    })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 300))
+    const rp = r.calls.find(c => c.label === 'repair:backend').prompt
+    assert.ok(rp.includes('FIX THE CLASS, NOT THE INSTANCE') && /names the class it belongs to, enumerates its sibling cases/.test(rp) && /shown FAILING on the current code first/.test(rp), 'the repair is not told to fix the class')
+    assert.ok(/siblingCases for each finding/.test(rp), 'the repair is not told to report siblingCases')
+    const rv = r.calls.find(c => c.label === 'reverify:security').prompt
+    assert.ok(/a finding is fixed only if the siblings of its class are covered/.test(rv) && /keeps the finding open/.test(rv), 'the re-verifier is not told that an uncovered sibling keeps the finding open')
+    assert.ok(rv.includes('tracing THAT SAME path'), 'the security re-verifier is not told to trace the path')
+    assert.strictEqual(rv.split('tracing THAT SAME path').length - 1, 1, 'the security re-verifier is given the trace rule more than once')
+    assert.ok(rv.includes('INVARIANTS: list every invariant'), 'the security re-verifier lost the invariant walk')
+    // The siblings flow into the round record, the outcome, and Readiness.
+    assert.deepStrictEqual(r.result.repairRounds.rounds[0].siblingCases, siblings)
+    assert.deepStrictEqual(readJson(path.join(runDirs(cwd)[0], 'outcome.json')).repairRounds.rounds[0].siblingCases, siblings)
+    assert.ok(r.calls.find(c => c.label === 'readiness').prompt.includes('every write of the inbound line'), 'Readiness never saw the siblings')
+  })
+
+  await test('a re-verifier of a non-invariant finding gets the class rule but not the invariant trace rule; a repair without siblings records none', () => {
+    const rv = rep.calls.find(c => c.label === 'reverify:qa').prompt
+    assert.ok(rv.includes('FIX THE CLASS, NOT THE INSTANCE'), 'the QA re-verifier lost the class rule')
+    assert.ok(!rv.includes('tracing THAT SAME path'), 'an ordinary finding was held to the invariant rule')
+    assert.deepStrictEqual(rep.result.repairRounds.rounds[0].siblingCases, [])
+  })
+
+  await test('siblingCases is optional in the manifest schema, and a builder is given the same schema as the module\'s', () => {
+    const mod = briefMod.BUILD_MANIFEST_SCHEMA
+    assert.ok(mod.properties.siblingCases && !mod.required.includes('siblingCases'), 'siblingCases is missing or required')
+    const sc = mod.properties.siblingCases
+    assert.strictEqual(sc.type, 'array')
+    assert.deepStrictEqual(sc.items.required, ['finding', 'class', 'cases'])
+    assert.deepStrictEqual(sc.items.properties.cases.items.required, ['case', 'test'])
+    // An ordinary build's manifest, with no siblingCases, is untouched by it.
+    const built = feature.calls.find(c => c.label === 'build:backend')
+    assert.ok(built.opts.schema.properties.siblingCases && !built.opts.schema.required.includes('siblingCases'), 'the workflow\'s own copy differs')
+    assert.deepStrictEqual(built.opts.schema, JSON.parse(JSON.stringify(mod)))
   })
 
   // ------------------------------------------- every plan step has an owner

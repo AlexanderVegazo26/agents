@@ -149,6 +149,26 @@ across its agents by their share of its tokens. `--json` prints the same as
 JSON. Exit codes: **0** printed, **2** an input missing or unreadable. No model
 runs, so it can follow every run and be compared across runs.
 
+### Forbidden outcomes, invariants and repairs (`/sdlc-feature`)
+
+Three rules the lenses carry on every run, with nothing to switch on:
+
+- **A criterion that forbids an outcome** ("never", "must not", "cannot", "no
+  one", "nunca", "jamás", "no debe", "no puede", "ningún", "nadie") must be tested
+  by a table with one row per equivalence class of the input that could trigger
+  it, not by single examples. Builders write the table, QA runs the classes no row
+  covers, and the code review raises `invariant without adversarial table` (a
+  blocking subject) when it is missing. A condition that only says when something
+  happens ("if the user has never logged in, show the tour") is not a prohibition.
+- **Invariants.** Ids such as `XXX-INV-02` or `HU-22-INV-01` in the criteria or the
+  spec go to the security lens, which walks every write and emit path against each
+  invariant (numbered or not). A security finding, or one that names an id, is
+  refuted or found fixed only by tracing that same path.
+- **A repair fixes the class.** The repairing builder names the class of each
+  finding, covers its sibling cases with tests and lists them in the manifest's
+  optional `siblingCases`; the re-verifier keeps a finding open while a sibling is
+  uncovered. The siblings are kept in each round's record in `repairRounds`.
+
 ### Before you trust an unattended run
 
 ```bash

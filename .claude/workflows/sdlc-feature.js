@@ -2398,6 +2398,24 @@ const BUILD_MANIFEST_SCHEMA = {
       type: 'array', items: { type: 'string' },
       description: 'Decisions the plan left open that you needed and did NOT make yourself — an interface, a data shape, a behavior. Escalated back to planning rather than improvised at build tier.',
     },
+    siblingCases: {
+      type: 'array',
+      items: {
+        type: 'object', required: ['finding', 'class', 'cases'], additionalProperties: false,
+        properties: {
+          finding: { type: 'string' },
+          class: { type: 'string' },
+          cases: {
+            type: 'array',
+            items: {
+              type: 'object', required: ['case', 'test'], additionalProperties: false,
+              properties: { case: { type: 'string' }, test: { type: 'string' } },
+            },
+          },
+        },
+      },
+      description: 'A REPAIR names, per finding, the class the defect belongs to and each sibling case of that class with the test that covers it. Optional: an ordinary build leaves it out.',
+    },
   },
 }
 
@@ -2648,6 +2666,84 @@ process.stdout.write(JSON.stringify(out))`, undefined, { manifests, facts, crite
  */
 const SURVIVOR_RULE = 'A finding about a surviving (or uncovered) mutant is refuted or closed only by evidence: a mutation run on that file and line in which the mutant is now Killed, or a disable comment for it in the code (Stryker: `// Stryker disable next-line <mutator>: <why it is equivalent>`) whose reason you have checked holds — no input can tell the mutant apart from the original. An argument that it is equivalent, with no such comment in the code, does not close it; neither does a new test that was never shown to kill it.'
 
+// ---------------------------------------------------------------------------
+// Criteria that forbid an outcome, and the invariants a spec states.
+// ---------------------------------------------------------------------------
+// Evidence: a free-text parser story needed six post-run review rounds. Its
+// criterion said the reservation is never guessed, and each round found one
+// more input that guessed it — a party size, a new date, an hour at the start of
+// a message ("1:30", then "1,30") — while the tests were single examples, not a
+// table over the classes of input. Two cross-tenant leaks of one invariant (a
+// stored line, then the agent's reply) came the same way: no lens walked every
+// write path against the invariant, and the repair fixed instances, not classes.
+// A criterion that forbids something is proven by a table over what could
+// trigger it; an invariant is proven path by path.
+
+// The markers are whole words: "nunca" in "Nuncaland" or "never" in "nevertheless"
+// is not one. `\b` is ASCII-only, so the bounds are letter/digit lookarounds.
+// Modal prohibitions say what must not happen wherever they stand, even inside a condition.
+const MODAL_RE = /(?<![\p{L}\p{N}_])(?:(?:must|shall|should)\s+not|can\s*not|no\s+(?:se\s+)?pued(?:e|en)|no\s+(?:se\s+)?deb(?:e|en|er[ií]an?))(?![\p{L}\p{N}_])/giu
+// Descriptive markers ("never", "no one", "ningún") are also how a CONDITION is worded.
+const DESCRIPTIVE_RE = /(?<![\p{L}\p{N}_])(?:never|no\s+one|nobody|ning(?:[uú]n|una|unas|uno|unos)|nadie)(?![\p{L}\p{N}_])/giu
+const FORBID_RE = /(?<![\p{L}\p{N}_])(?:(?:must|shall|should)\s+not|can\s*not|no\s+(?:se\s+)?pued(?:e|en)|no\s+(?:se\s+)?deb(?:e|en|er[ií]an?)|never|no\s+one|nobody|ning(?:[uú]n|una|unas|uno|unos)|nadie|nunca|jam[aá]s)(?![\p{L}\p{N}_])/iu
+// A condition is not a prohibition: "If the user has never logged in, show the tour" and
+// "Si no hay ningún resultado, se muestra…" say when something happens, not what must not.
+// A condition clause runs from its if/when/si/cuando to a comma, a stop, then/entonces, or a coordinated
+// "and never ...". CLOSED by one of those (a main clause follows), it is dropped
+// except for its modal markers. Comma-less and running to the end of the sentence it may be the
+// whole criterion ("When staff open the list they cannot ..."), so only its descriptive markers are dropped.
+const CONDITION_RE = /(?<![\p{L}\p{N}_])(?:if|when|whenever|unless|si|cuando|siempre\s+que|en\s+caso\s+de(?:\s+que)?)(?![\p{L}\p{N}_])(?:(?!\s+(?:then|entonces)(?![\p{L}\p{N}_])|\s+(?:and|but|y|pero)\s+(?:never|nunca|jam[aá]s))[^,.;:!?\n])*(?<end>,|\s+(?:then|entonces)(?![\p{L}\p{N}_])|\s+(?:and|but|y|pero)\s+(?=never|nunca|jam[aá]s)|)/giu
+const INVARIANT_ID_RE = /\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-INV-\d+\b/
+
+/** Whether a criterion's text forbids an outcome, English or Spanish: its markers, outside the conditions that merely word a case. */
+function forbidsOutcome(text) {
+  const rest = String(text ?? '').replace(CONDITION_RE, (m, ...a) => {
+    const end = a[a.length - 1].end
+    return end ? (m.match(MODAL_RE) || []).join(' ') + ' ' : m.replace(DESCRIPTIVE_RE, ' ')
+  })
+  return FORBID_RE.test(rest)
+}
+
+/** The criteria ({id, text}) whose text forbids an outcome, English or Spanish. */
+function forbidCriteria(criteria) {
+  return (Array.isArray(criteria) ? criteria : [])
+    .filter(c => c && forbidsOutcome(c.text))
+    .map(c => ({ id: String(c.id ?? ''), text: String(c.text) }))
+}
+
+/** Invariant ids (e.g. XXX-INV-02) in the given texts, each once, in the order first seen. */
+function invariantIds(texts) {
+  const seen = []
+  for (const t of [].concat(texts)) {
+    for (const id of String(t ?? '').match(new RegExp(INVARIANT_ID_RE.source, 'g')) || []) {
+      if (!seen.includes(id)) seen.push(id)
+    }
+  }
+  return seen
+}
+
+const ADVERSARIAL_TABLE_RULE = 'A criterion that forbids an outcome ("never", "must not", "no one", "nunca", "no debe", ...) is not proven by examples that avoid it. It is proven by a TABLE over the equivalence classes of the input that could wrongly trigger the forbidden outcome — one row per class, each row saying which class it covers — not by single examples. For text input the classes include: a number read as a quantity ("we are 8"), as an hour ("1:30"), as a date ("March 5") or as a row or item id ("3"); each separator (":", ".", ","); the token at the start, in the middle and at the end of the message; and the locale forms (decimal comma or point, 12 or 24 hour clock, day-first or month-first dates). For any other input name the analogous classes (an id or a count, the owner or another tenant, empty, one, many, the boundary values) and every path that can produce the outcome, not only the one the criterion\'s wording suggests. A class with no row is a class nobody tested.'
+const INVARIANT_TABLE_SUBJECT = 'invariant without adversarial table'
+const INVARIANT_TRACE_RULE = 'A finding about an invariant (every security finding, and any finding that names an invariant id) is refuted, or found fixed, only by tracing THAT SAME path — the one the finding names — through the code and showing that the protected data cannot reach the forbidden reader. A different path being safe, a passing test, or an argument that the case is unlikely does not close it. Say which path you traced.'
+const CLASS_RULE = 'FIX THE CLASS, NOT THE INSTANCE. A defect is one member of a class — a family of inputs ("a number at the start of the message") or of code paths ("every place that stores the inbound line") — and the next review round finds its neighbour. The repairing builder, before closing a finding: names the class it belongs to, enumerates its sibling cases (the other separators, positions and locale forms; the other write and emit paths), adds a test per sibling — shown FAILING on the current code first where the sibling is also broken — and lists them in siblingCases (one entry per finding: the finding, its class, and each case with its test). The re-verifier: a finding is fixed only if the siblings of its class are covered — those in the repair manifest where you are shown one, and any you find by naming the class yourself. A sibling that no test covers and the code does not handle keeps the finding open: report the finding as still present and name the sibling.'
+
+/** What a lens or builder is told about the criteria that forbid an outcome; '' when none do. */
+function forbidRule(kind, forbidden) {
+  if (!forbidden.length) return ''
+  const ids = forbidden.map(c => c.id).join(', ')
+  const own = kind === 'builder'
+    ? `Write the tests for ${ids} as that table: a row per class, each named, not single examples.`
+    : kind === 'qa'
+      ? `Design and run these cases for ${ids} yourself: try every class of the input that no test row covers. A case that triggers the forbidden outcome is a finding at its real severity.`
+      : `A criterion among ${ids} whose tests are not such a table is a finding of its own whose summary starts "${INVARIANT_TABLE_SUBJECT}", naming the criterion. A list of single examples, or a table whose rows all belong to one class, is not a table.`
+  return `CRITERIA THAT FORBID AN OUTCOME: ${ids}. ${ADVERSARIAL_TABLE_RULE} ${own}`
+}
+
+/** The security lens's invariant walk. `ids` are the numbered invariants the spec and criteria carry. */
+function invariantRule(ids) {
+  return `INVARIANTS: list every invariant the criteria, the spec or the repository's specs state that this change can touch — ${ids.length ? `the numbered ones (${ids.join(', ')}) and` : 'this run found no numbered invariant in the criteria or the spec, so look for the ones they state in words and in the repository\'s specs, and'} any that carries no number, such as tenant isolation, visibility or ownership. For each one, trace EVERY write and emit path in the change that stores, logs, returns or sends the protected data (database rows, stored inbound or outbound messages, logs, API responses, the text an agent or model replies with, notifications) and report one finding per path that can break it, naming the invariant and the path. A path you did not trace is not a path that holds. ${INVARIANT_TRACE_RULE}`
+}
+
 function refuteFindings(result, lensKey, criteriaText, phaseLabel = 'Cross-check') {
   if (!result?.findings?.length) return []
   return parallel(
@@ -2660,6 +2756,10 @@ EVIDENCE CLAIMED: ${f.evidence}
 
 ${SURVIVOR_RULE} ${DISABLE_RULE}${PLAN_STEP_SUBJECT_RE.test(String(f.summary || ''))
   ? `\n\nA "plan step not done" finding stands when the step is in the plan and not in the change; only the plan itself can drop a step, never a builder. ${planRef('IMPLEMENTATION PLAN — the steps this finding is checked against')}`
+  : ''}${INVARIANT_TABLE_SUBJECT_RE.test(String(f.summary || ''))
+  ? `\n\nAn "${INVARIANT_TABLE_SUBJECT}" finding stands when the criterion it names forbids an outcome and the tests hold no table over equivalence classes of the input: one row per class, each saying which class it covers. Read the tests. Only such a table refutes it; single examples, or rows that all belong to one class, do not. ${ADVERSARIAL_TABLE_RULE}`
+  : ''}${lensKey === 'security' || INVARIANT_ID_RE.test(`${f.summary || ''} ${f.evidence || ''}`)
+  ? `\n\n${INVARIANT_TRACE_RULE}`
   : ''}
 
 Criteria for context:\n${criteriaText}`),
@@ -2727,9 +2827,10 @@ const BLOCKING_RE = /must[\s-]?fix|critical|blocker|\bhigh\b/i
 // "- **3 surviving mutants**", "Should Fix — surviving mutant", "F-2: plan
 // step not done". A killed mutant is not reported at all (re-verify brief).
 const SUBJECT_LEAD = '^[^a-z]*(?:(?:must[\\s-]?fix|should[\\s-]?fix|nit|critical|blocker|high|medium|low|f-?\\d+)[^a-z]+)?'
-const BLOCKING_SUBJECT_RE = new RegExp(`${SUBJECT_LEAD}(?:surviving mutant|uncovered mutant|unjustified disable|plan step not done)`, 'i')
+const BLOCKING_SUBJECT_RE = new RegExp(`${SUBJECT_LEAD}(?:surviving mutant|uncovered mutant|unjustified disable|plan step not done|${INVARIANT_TABLE_SUBJECT})`, 'i')
 const LIVE_MUTANT_SUBJECT_RE = new RegExp(`${SUBJECT_LEAD}(?:surviving|uncovered) mutant`, 'i')
 const PLAN_STEP_SUBJECT_RE = new RegExp(`${SUBJECT_LEAD}plan step not done`, 'i')
+const INVARIANT_TABLE_SUBJECT_RE = new RegExp(`${SUBJECT_LEAD}${INVARIANT_TABLE_SUBJECT}`, 'i')
 function blocksByItself(f) {
   return BLOCKING_RE.test(String(f.severity || '')) || BLOCKING_SUBJECT_RE.test(String(f.summary || ''))
 }
@@ -2759,6 +2860,15 @@ let findingCounts = { confirmed: 0, refuted: 0, byLens: {} }
 let refutations = []
 let repairRounds = null
 let planGaps = []
+// What the spec and the criteria state, for the lens briefs: the criteria that
+// forbid an outcome, and the numbered invariants. Set once the criteria exist.
+let FORBID_CRITERIA = []
+let INVARIANT_IDS = []
+/** The run-specific rules a lens is given after its own brief; '' when none applies. */
+function lensRules(key) {
+  const rule = key === 'review' || key === 'qa' ? forbidRule(key, FORBID_CRITERIA) : key === 'security' ? invariantRule(INVARIANT_IDS) : ''
+  return rule ? `\n\n${rule}` : ''
+}
 // The plan as the Plan stage returned it, for the stages that check the change
 // against it outside the Build scope (refuters, re-verification).
 let PLAN_TEXT = null
@@ -3138,6 +3248,12 @@ ${asText(architecture)}`),
   }
 
   const criteriaText = criteriaTextOf(reqs)
+  FORBID_CRITERIA = forbidCriteria(reqs.criteria)
+  // The criteria and the spec this run has: the approved spec as the person wrote it,
+  // else what the planners recorded around the criteria.
+  INVARIANT_IDS = invariantIds([criteriaText, pre && pre.specText, reqs.assumptions, reqs.openQuestions, reqs.contradictions])
+  if (FORBID_CRITERIA.length) log(`criteria that forbid an outcome: ${FORBID_CRITERIA.map(c => c.id).join(', ')} — tests, QA and review are told to require an adversarial table`)
+  if (INVARIANT_IDS.length) log(`invariants in the spec: ${INVARIANT_IDS.join(', ')} — handed to the security lens`)
   const architecture = agentResult(planArtifact, 'architecture')
   // An approved plan is a file the person committed; the Plan stage's own
   // "result" is only a pointer to it, so its text comes from the preflight.
@@ -3360,7 +3476,7 @@ ${handoffRef('design.md', 'UX SPEC', asText(uxSpec))}${HANDOFF_FILES['mock.html'
   const buildOne = (surface, earlier) => dispatch(
     withPolicy(`${BUILDERS[surface].brief}
 
-ACCEPTANCE CRITERIA (trace to these IDs):\n${criteriaText}
+ACCEPTANCE CRITERIA (trace to these IDs):\n${criteriaText}${FORBID_CRITERIA.length ? `\n\n${forbidRule('builder', FORBID_CRITERIA)}` : ''}
 
 ${handoffRef('plan.md', 'IMPLEMENTATION PLAN — execute it; do not redesign it', asText(architecture))}
 
@@ -3475,7 +3591,7 @@ Report a BUILD MANIFEST, not prose. The reviewers that follow you read the code 
             log(`verify:${lens.key} brief was TRUNCATED to its budget — the lens is told so in the brief`)
           }
           return dispatch(
-            withPolicy(`${lens.brief}
+            withPolicy(`${lens.brief}${lensRules(lens.key)}
 
 ${text}
 
@@ -3654,6 +3770,8 @@ Work on YOUR ORIGINAL CHANGE, where it already lives — ${m.diffRef ? `reach it
 
 A finding that is a defect in behaviour enters as a test first: write the test that reproduces it, run it and see it FAIL on the current code, then fix the code and see the same test pass. Say both runs in your summary. A fix without a test that failed before it can come back unnoticed. A finding that is itself a missing or weak test (a surviving mutant) is fixed by that test: run the mutation tool on that file and line and report that the mutant is now Killed, or, only if it is equivalent, add the disable comment with the reason. A disable comment silences every mutant of its mutator on that line, not only the one you mean: add one only when the reason holds for each of them, or the re-verification reports it as an unjustified disable. Also run it on the lines your repair changed, and report the result: code written in a repair has had no mutation run yet.
 
+${CLASS_RULE}
+
 A finding you believe is wrong is not yours to dismiss — say so in notAddressed with the evidence, and the independent lens that raised it will re-check. You do not certify this repair; the lens re-verifies it after you.
 
 FINDINGS TO FIX:
@@ -3665,7 +3783,7 @@ ${JSON.stringify(m, null, 2)}
 ACCEPTANCE CRITERIA:
 ${criteriaText}
 
-Report a BUILD MANIFEST of the repair, with the same rules as the build: every file you changed, a diffRef, and criteriaAddressed.`),
+Report a BUILD MANIFEST of the repair, with the same rules as the build: every file you changed, a diffRef, and criteriaAddressed, and siblingCases for each finding.`),
           // retry: false — a repair MUTATES the change. A null after a partial
           // edit is not something a second attempt on top of it can cleanly fix.
           { agentType: BUILDERS[surfaceOf(m)].agentType, label: `repair:${surfaceOf(m)}`, phase: 'Repair', schema: BUILD_MANIFEST_SCHEMA, retry: false, ...tier('build') },
@@ -3714,9 +3832,9 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
       const out = await pipeline(
         reLenses,
         lens => dispatch(
-          withPolicy(`${lens.brief}
+          withPolicy(`${lens.brief}${lensRules(lens.key)}
 
-RE-VERIFICATION, round ${k} of ${MAX_REPAIR_ROUNDS}. A builder has attempted to fix the blocking findings below, which your lens raised and an independent refuter confirmed. Decide INDEPENDENTLY whether each one is actually fixed: read the changed files yourself — the repair manifest is the builder's claim, not evidence. Report every finding that is still present, at its real severity, and any new defect the repair introduced. A finding you have shown to be fixed is not reported again — a mutant you saw Killed is not reported at all; a finding you could not check is reported as still present, with why. ${SURVIVOR_RULE} For such a finding, run the mutation tool yourself on that file and line (Stryker: \`--mutate <file>:<line>-<line>\`) and report the mutant's status.${lens.key === 'review' ? `\n\n${planRef('IMPLEMENTATION PLAN — check every step of it against the change (PLAN COMPLETENESS)')}` : ''}
+RE-VERIFICATION, round ${k} of ${MAX_REPAIR_ROUNDS}. A builder has attempted to fix the blocking findings below, which your lens raised and an independent refuter confirmed. Decide INDEPENDENTLY whether each one is actually fixed: read the changed files yourself — the repair manifest is the builder's claim, not evidence. Report every finding that is still present, at its real severity, and any new defect the repair introduced. A finding you have shown to be fixed is not reported again — a mutant you saw Killed is not reported at all; a finding you could not check is reported as still present, with why. ${SURVIVOR_RULE} For such a finding, run the mutation tool yourself on that file and line (Stryker: \`--mutate <file>:<line>-<line>\`) and report the mutant's status.\n\n${CLASS_RULE}${lens.key !== 'security' && target.some(f => f.lens === lens.key && INVARIANT_ID_RE.test(`${f.summary || ''} ${f.evidence || ''}`)) ? `\n\n${INVARIANT_TRACE_RULE}` : ''}${lens.key === 'review' ? `\n\n${planRef('IMPLEMENTATION PLAN — check every step of it against the change (PLAN COMPLETENESS)')}` : ''}
 
 FINDINGS TO RE-CHECK:
 ${JSON.stringify(target.filter(f => f.lens === lens.key).map(f => ({ severity: f.severity, summary: f.summary, evidence: f.evidence, file: f.file, line: f.line })), null, 2)}
@@ -3788,6 +3906,9 @@ ${criteriaText}${lens.key === 'qa' ? refreshBrief : ''}`),
     repairRounds.rounds.push({
       round: k, lenses: lensKeys, fixers: fixers.map(m => m.label),
       targeted: target.length, remaining: open.length, deadReverifiers: [...dead],
+      // Per finding, the class the repairing builders name and the siblings they cover (CLASS_RULE).
+      // Claims: the re-verifier checks them.
+      siblingCases: repairManifests.flatMap(m => (Array.isArray(m.siblingCases) ? m.siblingCases : [])),
       // Per lens, so a lens that closed while another exhausted is never
       // reported as churn (improve.py reads this).
       openLenses: [...new Set(open.map(f => f.lens))],

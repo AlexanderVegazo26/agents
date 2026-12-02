@@ -66,6 +66,15 @@ test('the manifest schema admits planGaps as an optional string array', () => {
   assert.ok(!s.required.includes('planGaps'))
 })
 
+test('the manifest schema admits siblingCases as an optional array of finding, class and cases', () => {
+  const s = b.BUILD_MANIFEST_SCHEMA
+  assert.ok(!s.required.includes('siblingCases'), 'an ordinary build must not have to report it')
+  const item = s.properties.siblingCases.items
+  assert.deepStrictEqual(item.required, ['finding', 'class', 'cases'])
+  assert.strictEqual(item.additionalProperties, false)
+  assert.deepStrictEqual(item.properties.cases.items.required, ['case', 'test'])
+})
+
 test('each lens gets its own budget', () => {
   assert.strictEqual(b.LENS_BUDGETS.qa, 32_000)
   assert.strictEqual(b.LENS_BUDGETS.performance, 16_000)
