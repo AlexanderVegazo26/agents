@@ -335,6 +335,14 @@ test('close() records attempt, learningsLoaded, retries and repairRounds', () =>
   assert.deepStrictEqual(o.repairRounds, { rounds: 1, max: 2 })
 })
 
+test('close() records the ci field a workflow passes, and null when none was requested', () => {
+  const ci = { requested: true, outcome: 'red', branch: 'repair-local', repairCommit: 'abc123', runs: [{ attempt: 1, exitCode: 1, logFile: '.claude/runs/x/ci-1.log', bytes: 10 }] }
+  const withCi = openRun({ workflow: 'w', cwd: tmpRepo(), logger: quiet }).close({ status: 'completed', ci })
+  assert.deepStrictEqual(withCi.ci, ci)
+  const without = openRun({ workflow: 'w', cwd: tmpRepo(), logger: quiet }).close({ status: 'completed' })
+  assert.strictEqual(without.ci, null)
+})
+
 console.log('\nproperty: seeded attempt sequences driven like the workflow bridge')
 
 // mulberry32: tiny seeded PRNG, so a failure names a seed + run that reproduces.

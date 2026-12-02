@@ -331,7 +331,10 @@ class Run {
    * signal the distiller reads.
    *
    * The file holds no free text from the target repository — only the agents' own
-   * findings and reasoning. That is what keeps the redaction surface small.
+   * findings and reasoning. That is what keeps the redaction surface small. The one
+   * field that describes the repository's own run, `ci`, carries a log's path, size and
+   * exit status and never its text: the tail is untrusted, and may hold what the
+   * command printed.
    */
   close(summary = {}) {
     if (this._closed) return this.outcome
@@ -341,7 +344,7 @@ class Run {
             blockedGates = [], error = null,
             learningsLoaded = [], repoLessonsLoaded = [], learningsSkipped = [], learningsError = null,
             policyDegraded = null, actGranted = [],
-            retries = [], repairRounds = null } = summary
+            retries = [], repairRounds = null, ci = null } = summary
 
     const failures = this.readFailures()
     const byClass = {}
@@ -385,6 +388,10 @@ class Run {
       actGranted,
       retries,
       repairRounds,
+      // The caller's CI command, when a workflow ran one: each run's exit, timing, log
+      // path and size (never its text), and whether a CI repair was made (committed
+      // locally, never pushed by the workflow). Null when none was requested.
+      ci,
       durationsMs,
       // If the recorder itself could not write, say so in the record rather than
       // leaving a plausible-looking file that is quietly incomplete.

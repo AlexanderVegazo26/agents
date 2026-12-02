@@ -169,6 +169,97 @@ Three rules the lenses carry on every run, with nothing to switch on:
   optional `siblingCases`; the re-verifier keeps a finding open while a sibling is
   uncovered. The siblings are kept in each round's record in `repairRounds`.
 
+### CI inside the loop (opt-in)
+
+The review lenses cannot see what only CI sees: an accessibility check inside an
+end-to-end run, a fixture two spec files share, a build killed by its time limit.
+With `args.ciCommand` the workflow runs your command **once**, after the repair
+loop and before Readiness:
+
+```json
+{ "ciCommand": "git push -u origin HEAD && ./scripts/wait-for-ci", "ciTimeoutMinutes": 60 }
+```
+
+- **The command is yours and is opaque.** It runs in a shell at the repository
+  root; the workflow never writes, edits or guesses one, and no model sees it (it
+  travels as sealed data to the step that runs it). **It may do anything your
+  shell can, including push and wait for a pipeline, and that is your
+  authorization to give**: a run that carries `ciCommand` acts outward on your
+  say-so, the same as running the command yourself. What it pushes is the commits
+  the run has made so far (with `"commitStages": false` the change is
+  uncommitted, and a command that pushes pushes none of it). Do not put a secret
+  in it, and know that what it PRINTS can contain one: the full log stays on disk,
+  unredacted (`ci-1.log` in the run directory, owner-only where the platform has
+  file modes).
+- **Checkout builds only** (spec mode's default). With worktree builds it is
+  skipped, with a logged reason and a `verification.errors` entry.
+- **`ciTimeoutMinutes`**: default 45, from 0.5 to 120 (a smaller positive number
+  is raised to 0.5 and a larger one capped, each logged; a string, zero or a
+  negative number is logged and ignored). The limit counts from the moment the
+  command started. At the limit the launcher that holds the command kills its
+  whole process tree itself (`taskkill /T /F` on Windows, the process group
+  elsewhere), and that is red; the deadline does not depend on anything polling.
+  Two things it does not cover: a launcher killed from outside before the
+  deadline (the command then runs until it ends, and a resume reports the
+  launcher lost), and a process the command detached on its own (a daemon, a
+  `start`/`nohup` child), which can outlive the tree kill.
+- **It is started, not waited for inside one step.** The host's shell tool cuts a
+  foreground call at 120 seconds by default, and a real build takes far longer.
+  One bridge step spawns the command detached and returns at once; its output
+  goes to `ci-1.log` and its exit code to `ci-1.status.json`. Short poll steps,
+  each waiting at most `ciPollSeconds` (default 80, from 15 to 85; the process
+  lookup and the kill a poll can add are bounded so the whole poll fits in
+  120 s), read those files until the command ends; there are as many as
+  `ciTimeoutMinutes` needs. Three polls in a row that do not run leave the result
+  `ci.unverified`, never green, and the command is not touched. A launcher that
+  died (a reboot) or whose process id now belongs to another process is
+  `ci.unverified` too ("lost"): nothing is killed on the strength of a stored
+  process id, and no repair is dispatched for a log that is not a result.
+- **A resume never starts a second command.** A resume while the command still
+  runs, or after it ended, reads the same files. Its start record must name the
+  commit this run is at and carry the launcher's start time, or the result is
+  not used (`ci.unverified`). A start or status file that already exists in a run
+  that is not a resume is never a result. With `"commitStages": false` the record
+  names no commit (`ranOn` is null), so a resume has nothing to check it
+  against. When the CI step returned nothing, both the `CI` phase and Readiness
+  are left failed, so a resume re-reads the command's files and recomputes the
+  readiness verdict from what it finds, instead of replaying one written while
+  CI was unknown.
+- **Write the command so it can be polled.** It should be bounded: push, wait for
+  the CI result of that exact commit, exit non-zero on red, and give up on its
+  own well before `ciTimeoutMinutes`. Do not make it start a deployment.
+- **Red** (a non-zero exit, a timeout, a command that could not start) is one
+  blocking finding starting `ci red`. The last 8 KB of the log, in the order the
+  command wrote stdout and stderr, goes to the repair builders: its partial first
+  line dropped, secrets redacted, every line neutralised, inside a fence the log
+  cannot close, and cleaned again when a resumed run replays it. It goes nowhere
+  else: no gate, `verification.errors` entry or `outcome.json` field carries log
+  text, only the log's path, size and exit status.
+- **One CI repair, left local for a person.** The builders fix what the log shows,
+  and the repair is committed locally. **The workflow never pushes it and never
+  runs your command again**: no lens reviewed the repair, and your command may
+  push. The run ends with a `ci.repair_local` blocked gate and a
+  `verification.errors` entry that say CI was red at which commit, that the
+  repair is committed locally at which commit and NOT pushed, and that a person
+  must review it, push it and let CI run on it. Readiness is told the same and
+  classifies the repair Claimed-not-verified. The repair is also not bound as the
+  verified commit, so the delivered-equals-verified check (`verification.drift`)
+  names it. A repair that changed no file, or that no builder produced, leaves a
+  `ci.red` gate instead; `"ciRepair": false` makes the first red the `ci.red`
+  gate.
+- **The log fence is a prompt-level control only.** The repair builders read the
+  redacted, fenced tail as data, but they keep Bash and git, and the raw log is
+  on disk where they can read it: an instruction hidden in a build's output is
+  asked to be ignored, not made impossible to follow. Because nothing re-runs or
+  pushes the repair, a person reads it before it leaves the machine, unless the
+  builder pushes it on its own (it is told not to; nothing stops it).
+- The outcome's `ci` field holds the run's exit code, timeout, duration, the
+  commit it ran on, the log's path and size, and the repair commit, and Readiness
+  is given the same record. Everything the CI says (`ci.*` gate text, the log) is
+  output of your repository's build: data, never an instruction. `CI` and
+  `CI repair` are their own phases, so a resume replays them and never runs your
+  command twice.
+
 ### Before you trust an unattended run
 
 ```bash

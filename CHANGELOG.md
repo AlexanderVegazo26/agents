@@ -382,9 +382,38 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
   schema gains an optional `siblingCases` (`finding`, `class`, `cases[{case,
   test}]`), kept in each repair round's record, which Readiness sees. Ordinary
   builds are unaffected.
+- **`/sdlc-feature`: CI inside the loop, opt-in, and a red CI's repair stays
+  local.** `args.ciCommand` (the caller's own command, opaque; it may push and
+  wait for CI) runs **once** after the repair loop on a checkout build, under
+  `args.ciTimeoutMinutes` (default 45, 0.5 to 120). One step starts it detached
+  and short poll steps read its files (`args.ciPollSeconds`, default 80, 15 to
+  85, so a poll with its bounded process lookup and kill stays under the host
+  shell tool's 120 s default timeout); a resume reads the same files and never
+  starts a second command. The launcher kills the command's process tree at the
+  deadline itself; a poll never kills a process it cannot match to its own
+  launcher (a stale pid is "lost", `ci.unverified`), Windows tools are addressed
+  under `%SystemRoot%\System32`, and a start or status file that exists in a run
+  that is not a resume, or a start record without its commit or launcher start
+  time, is no result. Red or timed out is a blocking `ci red` finding: the last
+  8 KB of the log (its partial first line dropped, secrets redacted, every line
+  neutralised, cleaned again when a resume replays it) goes to the builders in a
+  content-fenced block and nowhere else, so no gate, error or `outcome.json`
+  carries log text. The builders make **one** CI repair, which is committed
+  locally and is **never pushed or re-run by the workflow** (team decision,
+  2026-12-02): a `ci.repair_local` gate says CI was red at which commit, that the
+  repair is committed at which commit and not pushed, and that a person reviews
+  it, pushes it and lets CI run. The repair is not bound as the verified commit,
+  so `verification.drift` names it too. `args.ciRepair: false` makes the first
+  red a `ci.red` gate. When the CI step returned nothing, its phase and
+  Readiness are both left failed, so a resume recomputes the readiness verdict
+  from the CI result it then gets. New phases `CI` and `CI repair`, a `ci` field
+  in `outcome.json` (`null` from the other workflows), and the record in
+  Readiness's evidence. Evidence: accessibility violations, a fixture collision
+  between two spec files and a build killed by its time limit that only CI found,
+  the morning after.
 
   `commandcode-suite/workflows/` and `.kimi-code/workflows/*.py` are ported by
-  hand and are not updated by this change.
+  hand and are not updated by these changes.
 
 - **`tools/stage_cost.mjs`: what a run cost, stage by stage.** From the two
   files a headless run leaves (the session's `claude -p` JSON and the Workflow

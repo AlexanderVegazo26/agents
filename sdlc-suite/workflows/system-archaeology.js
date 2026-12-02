@@ -1342,6 +1342,7 @@ async function finishRun(body, extras = () => ({})) {
       actGranted: POLICY.actGranted || [],
       retries: RETRIES,
       repairRounds: x.repairRounds || null,
+      ci: x.ci || null,
     }
     // A step that threw (a host transport error) is a step that did not run:
     // it takes the same fallback as one that returned nothing (code review).
@@ -1409,6 +1410,7 @@ async function finishRun(body, extras = () => ({})) {
     learningCandidates,
     retries: RETRIES,
     ...(x.repairRounds ? { repairRounds: x.repairRounds } : {}),
+    ...(x.ci ? { ci: x.ci } : {}),
     policySource: POLICY.source,
     degraded: POLICY.degraded,
   }
