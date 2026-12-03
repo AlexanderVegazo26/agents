@@ -4681,7 +4681,7 @@ async function main() {
       ['red', 'no-change', 'attempted', {}, /^CI is red at a{12}: the CI repair changed no file — /],
       ['red', 'repair-local', 'attempted', { repairCommit: 'b'.repeat(40), push: { state: 'no-ref-changed', remotes: ['origin'] } }, /^CI is red at a{12}: a CI repair is committed locally at b{12}, not pushed or re-run by this workflow; no ref on origin changed while the repair ran/],
       ['red', 'repair-local', 'attempted', { repairCommit: 'b'.repeat(40), push: { state: 'unverified', why: 'git ls-remote origin failed' } }, /^CI is red at a{12}: a CI repair is committed locally at b{12}, not pushed or re-run by this workflow; push status unverified \(git ls-remote origin failed\)/],
-      ['red', 'repair-pushed', 'attempted', { repairCommit: 'b'.repeat(40), push: { state: 'pushed', remotes: ['origin'], refs: ['origin refs/heads/x'] } }, /^CI is red at a{12}: a CI repair is committed at b{12} and refs CHANGED on origin while the repair ran, to commits built on the verified commit: origin refs\/heads\/x/],
+      ['red', 'repair-pushed', 'attempted', { repairCommit: 'b'.repeat(40), push: { state: 'pushed', remotes: ['origin'], refs: ['origin refs/heads/x'] } }, /^CI is red at a{12}: a CI repair is committed at b{12} and refs CHANGED on origin while the repair ran \(this branch's upstream, or a ref moved to a commit built on the verified commit\): origin refs\/heads\/x/],
       ['red', 'repair-tampered', 'attempted', {}, /^CI is red at a{12}: the CI repair changed git configuration or hooks, or they could not be checked, so nothing was committed/],
       ['red', 'repair-uncommitted', 'attempted', {}, /^CI is red at a{12}: the CI repair changed files but its commit was not recorded/],
     ]
@@ -4926,7 +4926,7 @@ async function main() {
     assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
     assert.ok(r.result.ci.branch === 'repair-pushed' && r.result.ci.push.state === 'pushed', JSON.stringify(r.result.ci))
     const gate = r.result.blockedGates.find(g => g.gate === 'ci.repair_pushed')
-    assert.ok(gate && /refs CHANGED on origin while the repair ran, to commits built on the verified commit: origin refs\/heads\//i.test(gate.whyGated), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+    assert.ok(gate && /refs CHANGED on origin while the repair ran \(this branch's upstream, or a ref moved to a commit built on the verified commit\): origin refs\/heads\//i.test(gate.whyGated), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
     assert.ok(!r.result.blockedGates.some(g => g.gate === 'ci.repair_local') && !/NOT pushed/.test(JSON.stringify(r.result)), 'a pushed repair is reported as not pushed')
   })
 
@@ -5229,6 +5229,22 @@ async function main() {
     const gate = r.result.blockedGates.find(g => g.gate === 'ci.repair_local')
     assert.ok(gate && /unrelated ref movement, not built on the verified commit: origin refs\/heads\/teammate/.test(gate.whyGated), JSON.stringify(gate))
   })
+
+  for (const [what, act] of [
+    ['an amend of the verified commit force-pushed to its own upstream', cwd => { writeIn(cwd, 'src/export.ts', 'export const csv = "fixed"\n'); gitIn(cwd, 'commit', '-q', '--amend', '-am', 'amended'); gitIn(cwd, 'push', '-q', '-f') }],
+    // The bare remote's HEAD names the branch, and git refuses to delete a remote's current branch: point it elsewhere first.
+    ['the deletion of its own upstream branch', (cwd, bare) => { writeIn(cwd, 'src/export.ts', 'export const csv = "fixed"\n'); gitIn(bare, 'symbolic-ref', 'HEAD', 'refs/heads/elsewhere'); gitIn(cwd, 'push', '-q', 'origin', `:refs/heads/${gitIn(cwd, 'symbolic-ref', '--short', 'HEAD').trim()}`) }],
+  ]) {
+    await test(`any movement of this branch's own upstream is the repair's push, whatever it points at: ${what}`, async () => {
+      const cwd = ciRepo()
+      const bare = withUpstream(cwd)
+      const builder = () => { act(cwd, bare); return { ...manifest('ci-repair:backend', BACKEND_FILES), notAddressed: [] } }
+      const r = await runScript('sdlc-feature.js', { cwd, args: ciArgs('1,0'), onAgent: ciAgents(cwd, { 'ci-repair:backend': builder }) })
+      assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
+      assert.strictEqual(r.result.ci.push.state, 'pushed', JSON.stringify(r.result.ci.push))
+      assert.ok(r.result.blockedGates.some(g => g.gate === 'ci.repair_pushed' && /origin refs\/heads\//.test(g.whyGated)), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+    })
+  }
 
   for (const [what, hookBody, bound] of [
     ['rewrites the subject', '#!/bin/sh\nsed -i "1s/.*/team subject format/" "$1"\n', true],

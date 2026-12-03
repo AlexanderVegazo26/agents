@@ -3515,18 +3515,31 @@ try {
     // run a tampered core.sshCommand, credential helper or url rewrite.
     const skip = input.skipRefs === true || tampered(t)
     const r = skip ? { checked: false, why: 'git configuration/hooks/nested repos were tampered, the remotes were not read' } : refs()
-    // A moved ref is the repair's push only if its new commit is here and built on the commit the
-    // repair started from; anything else (a teammate's branch, a tag or gh-pages CI made) is
-    // unrelated movement, named but not blamed on the repair.
+    // Any movement or deletion of this branch's own upstream ref is the repair's push, whatever it
+    // points at (an amend force-pushed, a deleted branch). Another ref is the repair's push only if its
+    // new commit is here and built on the commit the repair started from; one whose new commit is not
+    // here (or that was deleted) is unattributed; one whose commit is here but not built on it (a
+    // teammate's branch, a tag or gh-pages CI made) is unrelated. Both are named, neither is blamed.
     if (r.checked) {
       const b = input.beforeRefs || {}
-      const moved = { repair: [], other: [] }
+      let up = null
+      try {
+        const br = git(['symbolic-ref', '--short', '-q', 'HEAD']).trim()
+        const rem = git(['config', '--get', 'branch.' + br + '.remote']).trim()
+        const mrg = git(['config', '--get', 'branch.' + br + '.merge']).trim()
+        if (rem && mrg) up = rem + ' ' + mrg
+      } catch (e) { up = null }
+      const moved = { repair: [], other: [], unattributed: [] }
       for (const k of Array.from(new Set(Object.keys(b).concat(Object.keys(r.refs))))) {
         if (b[k] === r.refs[k]) continue
-        let mine = false
+        if (k === up) { moved.repair.push(k); continue }
         const sha = r.refs[k]
-        if (sha && input.head0) { try { git(['cat-file', '-e', sha + '^{commit}']); git(['merge-base', '--is-ancestor', input.head0, sha]); mine = true } catch (e) { mine = false } }
-        ;(mine ? moved.repair : moved.other).push(k)
+        let here = false
+        if (sha) { try { git(['cat-file', '-e', sha + '^{commit}']); here = true } catch (e) { here = false } }
+        if (!here) { moved.unattributed.push(k); continue }
+        let built = false
+        if (input.head0) { try { git(['merge-base', '--is-ancestor', input.head0, sha]); built = true } catch (e) { built = false } }
+        ;(built ? moved.repair : moved.other).push(k)
       }
       r.moved = moved
     }
@@ -3558,16 +3571,17 @@ function ciPushState(b, p) {
   const moved = p.moved && typeof p.moved === 'object' ? p.moved : { repair: keys.filter(k => (b.refs || {})[k] !== (p.refs || {})[k]), other: [] }
   const refs = (moved.repair || []).slice(0, 20).map(k => ciDataLine(k, 200))
   const unrelated = (moved.other || []).slice(0, 20).map(k => ciDataLine(k, 200))
-  return { state: refs.length ? 'pushed' : 'no-ref-changed', remotes, refs, unrelated }
+  const unattributed = (moved.unattributed || []).slice(0, 20).map(k => ciDataLine(k, 200))
+  return { state: refs.length ? 'pushed' : 'no-ref-changed', remotes, refs, unrelated, unattributed }
 }
 
 /** What the push check can say: never more than which refs on the remotes moved, and where to. */
 function ciPushText(p) {
   if (!p) return 'push status unverified (no push check was recorded)'
   const how = '(git ls-remote of heads and tags; a push to an explicit URL would not show)'
-  const other = (p.unrelated || []).length ? `; unrelated ref movement, not built on the verified commit: ${p.unrelated.join('; ')}` : ''
-  if (p.state === 'no-ref-changed') return other ? `no ref on ${p.remotes.join(', ')} moved to a commit built on the verified commit while the repair ran ${how}${other}` : `no ref on ${p.remotes.join(', ')} changed while the repair ran ${how}`
-  if (p.state === 'pushed') return `refs CHANGED on ${p.remotes.join(', ')} while the repair ran, to commits built on the verified commit: ${p.refs.join('; ')}${other}`
+  const other = `${(p.unrelated || []).length ? `; unrelated ref movement, not built on the verified commit: ${p.unrelated.join('; ')}` : ''}${(p.unattributed || []).length ? `; unattributed ref movement (deleted, or its new commit is not here): ${p.unattributed.join('; ')}` : ''}`
+  if (p.state === 'no-ref-changed') return other ? `no ref on ${p.remotes.join(', ')} moved to a commit built on the verified commit, and this branch's upstream did not move, while the repair ran ${how}${other}` : `no ref on ${p.remotes.join(', ')} changed while the repair ran ${how}`
+  if (p.state === 'pushed') return `refs CHANGED on ${p.remotes.join(', ')} while the repair ran (this branch's upstream, or a ref moved to a commit built on the verified commit): ${p.refs.join('; ')}${other}`
   return `push status unverified (${p.why})`
 }
 
@@ -4946,6 +4960,7 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
           remotes: (Array.isArray(push.remotes) ? push.remotes : []).slice(0, 10).map(r => ciDataLine(r, 80)),
           refs: (Array.isArray(push.refs) ? push.refs : []).slice(0, 20).map(r => ciDataLine(r, 200)),
           unrelated: (Array.isArray(push.unrelated) ? push.unrelated : []).slice(0, 20).map(r => ciDataLine(r, 200)),
+          unattributed: (Array.isArray(push.unattributed) ? push.unattributed : []).slice(0, 20).map(r => ciDataLine(r, 200)),
           why: push.why ? ciDataLine(push.why, 200) : null,
         }
         const ciPaths = (Array.isArray(d.ciPaths) ? d.ciPaths : []).map(p => String(p))

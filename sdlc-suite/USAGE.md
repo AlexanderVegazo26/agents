@@ -285,11 +285,14 @@ loop and before Readiness:
   On every one of those branches the remotes are read again — except after
   tampering, when they are not read at all (a tampered `core.sshCommand`,
   credential helper or URL rewrite would run), and the push status is
-  unverified. A head or tag that moved to a commit found here and built on the
-  commit the repair started from raises a `ci.repair_pushed` gate naming it:
-  this workflow pushes nothing, so something else did. Other movement (a
+  unverified. Any movement or deletion of the current branch's own upstream ref
+  (an amend force-pushed, a deleted branch), and any other head or tag that
+  moved to a commit found here and built on the commit the repair started from,
+  raises a `ci.repair_pushed` gate naming it: this workflow pushes nothing, so
+  something else did. A ref whose new commit is here but not built on it (a
   teammate's branch, a tag or `gh-pages` that CI made) is named as unrelated ref
-  movement and does not change the outcome. Otherwise the gate says "no ref on
+  movement; one that was deleted or whose new commit is not here is named as
+  unattributed ref movement. Neither changes the outcome. Otherwise the gate says "no ref on
   `<remotes>` changed while the repair ran" — never more than that — or that the
   push status is unverified (no remote, or `git ls-remote` failed). When the
   check after the repair commit did not run, a `ci.repair_unchecked` gate says
