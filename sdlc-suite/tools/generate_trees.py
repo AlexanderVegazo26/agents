@@ -95,6 +95,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _ai_ops_skills(tree: str) -> set[str]:
+    """Skill dirs under <tree>/skills/ whose SKILL.md says `generated_by: ai-ops`."""
+    base = ROOT / tree / "skills"
+    if not base.is_dir():
+        return set()
+    return {d.name for d in base.iterdir()
+            if (d / "SKILL.md").is_file() and "generated_by: ai-ops" in (d / "SKILL.md").read_text(encoding="utf-8")}
 SRC_AGENTS = ROOT / "sdlc-suite" / "agents"
 SRC_SKILLS = ROOT / "sdlc-suite" / "skills"
 SRC_WORKFLOWS = ROOT / "sdlc-suite" / "workflows"
@@ -283,8 +292,11 @@ class Target:
 TARGETS = {
     # The live Claude Code project tree. Bare names; same Markdown shape as the
     # source, so the only transform is de-namespacing.
+    # Skills written by this repository's ai-ops layer (`.ai-ops/`, metadata
+    # `generated_by: ai-ops`) are repo-local, not part of the suite: protect them from
+    # pruning instead of shipping them to every adopter.
     ".claude": Target(".claude", namespaced=False, agent_ext=".md", agent_format="markdown",
-                      workflows=True),
+                      workflows=True, local_skills=_ai_ops_skills(".claude")),
 
     # Command Code. Keeps the namespace — it is the one port whose references are
     # already namespaced, and changing that is a behavioural decision, not a
