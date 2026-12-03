@@ -180,16 +180,30 @@ def _put_block(path, block, create_prefix=None):
     return True
 
 
+def _imports_agents_md(path):
+    return os.path.exists(path) and re.search(r"(?m)^@AGENTS\.md\s*$", open(path, encoding="utf-8").read()) is not None
+
+
 def cmd_sync_claude_md(a):
+    """CLAUDE.md gets the block. If CLAUDE.md is missing (or only imports AGENTS.md) and AGENTS.md exists,
+    the block goes into AGENTS.md alone and CLAUDE.md imports it, so every agent sees it exactly once."""
     block = render_block()
     cl = os.path.join(REPO, "CLAUDE.md")
     ag = os.path.join(REPO, "AGENTS.md")
-    prefix = "@AGENTS.md\n\n" if (not os.path.exists(cl) and os.path.exists(ag)) else ""
-    _put_block(cl, block, create_prefix=prefix)
-    done = ["CLAUDE.md"]
-    if os.path.exists(ag) and config().get("mirror_agents_md", True):
+    done = []
+    if os.path.exists(ag) and (not os.path.exists(cl) or _imports_agents_md(cl)):
+        if not os.path.exists(cl):
+            with open(cl, "w", encoding="utf-8", newline="\n") as f:
+                f.write("@AGENTS.md\n")
+            done.append("CLAUDE.md (imports AGENTS.md)")
         _put_block(ag, block)
         done.append("AGENTS.md")
+    else:
+        _put_block(cl, block, create_prefix="")
+        done.append("CLAUDE.md")
+        if os.path.exists(ag) and config().get("mirror_agents_md", True):
+            _put_block(ag, block)
+            done.append("AGENTS.md")
     out({"updated": done, "lines": len(block)}, getattr(a, "json", False), "updated %s (%d lines)" % (", ".join(done), len(block)))
     return 0
 
@@ -498,12 +512,13 @@ def cmd_doctor(a):
     n, c = report.skill_desc_chars()
     chk("ai-ops skills <= 15", n <= 15, "%d skills, %d description chars" % (n, c))
     cl = os.path.join(REPO, "CLAUDE.md")
+    host = os.path.join(REPO, "AGENTS.md") if _imports_agents_md(cl) else cl
     blk = 0
-    if os.path.exists(cl):
-        t = open(cl, encoding="utf-8").read()
+    if os.path.exists(host):
+        t = open(host, encoding="utf-8").read()
         if MARK_BEGIN in t:
             blk = t.split(MARK_BEGIN, 1)[1].split(MARK_END, 1)[0].count("\n") + 1
-    chk("CLAUDE.md block present and <= 25 lines", 0 < blk <= 25, "%d lines" % blk)
+    chk("managed block present and <= 25 lines", 0 < blk <= 25, "%d lines in %s" % (blk, os.path.basename(host)))
     states = glob.glob(os.path.join(DATA, "session-state", "*.json"))
     inj = [(load_json(p, {}) or {}).get("chars", 0) for p in states]
     chk("injected chars/session <= cap", all(x <= config().get("max_injected_chars_per_session", 4000) for x in inj),
