@@ -1,0 +1,98 @@
+{
+ "compact_wrapper_candidates": [],
+ "conventions": [],
+ "exploration": {
+  "hot_files": [],
+  "hot_greps": [],
+  "sessions": 79,
+  "top_files": [
+   [
+    "read:sdlc-suite/tools/test_agent_contracts.py",
+    3
+   ]
+  ]
+ },
+ "known_bad_candidates": [],
+ "output_bloat": [
+  {
+   "bytes": 1572864,
+   "calls": 1,
+   "median_bytes": 1572864,
+   "sessions": 1,
+   "sig": "bash:gh pr diff <N>",
+   "tool_output_tokens_est": 393216
+  },
+  {
+   "bytes": 204998,
+   "calls": 18,
+   "median_bytes": 645,
+   "sessions": 2,
+   "sig": "tool:Artifact",
+   "tool_output_tokens_est": 51249
+  },
+  {
+   "bytes": 108712,
+   "calls": 3,
+   "median_bytes": 43353,
+   "sessions": 1,
+   "sig": "http:fetch github.com",
+   "tool_output_tokens_est": 27178
+  },
+  {
+   "bytes": 89855,
+   "calls": 6,
+   "median_bytes": 959,
+   "sessions": 3,
+   "sig": "read:sdlc-suite/agents/*.md",
+   "tool_output_tokens_est": 22463
+  },
+  {
+   "bytes": 86118,
+   "calls": 1,
+   "median_bytes": 86118,
+   "sessions": 1,
+   "sig": "bash:mkdir -p <PATH> && curl -sS -m <N> <STR> -o <PATH.json> && cat > <PATH.py> <<<HEREDOC> && python3 -I <PATH.py>",
+   "tool_output_tokens_est": 21529
+  },
+  {
+   "bytes": 79257,
+   "calls": 1,
+   "median_bytes": 79257,
+   "sessions": 1,
+   "sig": "bash:git diff HEAD -- <PATH>… && cat <PATH.py> && cat <PATH> && head <N>",
+   "tool_output_tokens_est": 19814
+  },
+  {
+   "bytes": 71080,
+   "calls": 6,
+   "median_bytes": 7383,
+   "sessions": 2,
+   "sig": "read:hermes-meetings/scripts/*.py",
+   "tool_output_tokens_est": 17770
+  },
+  {
+   "bytes": 70860,
+   "calls": 1,
+   "median_bytes": 70860,
+   "sessions": 1,
+   "sig": "bash:git diff HEAD -- <PATH>… && head <N> && wc -l <PATH.py>…",
+   "tool_output_tokens_est": 17715
+  },
+  {
+   "bytes": 68658,
+   "calls": 2,
+   "median_bytes": 34329,
+   "sessions": 1,
+   "sig": "http:fetch hindsight.vectorize.io",
+   "tool_output_tokens_est": 17164
+  },
+  {
+   "bytes": 68300,
+   "calls": 1,
+   "median_bytes": 68300,
+   "sessions": 1,
+   "sig": "bash:wc -l <PATH.md> && cat <PATH.md> && echo ---- && ls <PATH>… && find ~ -maxdepth <N> -iname <STR> -not -path <PATH>… && head",
+   "tool_output_tokens_est": 17075
+  }
+ ]
+}
