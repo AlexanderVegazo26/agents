@@ -99,7 +99,7 @@ def merge_registry(pats, existing):
         ent["hash"] = h
         if prev:
             ent["id"] = prev["id"]
-            for k in ("status", "reject_reason", "rejected_at_occurrences", "proposal", "promoted_at",
+            for k in ("status", "reject_reason", "rejected_at_occurrences", "proposal", "promoted_at", "merged_into",
                       "script", "skill", "occurrences_at_promotion"):
                 if k in prev:
                     ent[k] = prev[k]
