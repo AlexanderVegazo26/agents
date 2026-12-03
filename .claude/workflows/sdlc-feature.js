@@ -909,7 +909,7 @@ function keep(v) {
   return v
 }
 
-async function openRun(firstPhase, knownPhases) {
+async function openRun(firstPhase, knownPhases, guard) {
   if (!RECORDING || !RUNTIME_DIR) {
     if (RESUME_ID) {
       return { fatal: `resume "${RESUME_ID}" was requested but the runtime modules are not reachable — args carried no usable policy or runtimeDir path. Refusing to start a fresh run in its place.` }
@@ -931,6 +931,38 @@ if (${JSON.stringify(RESUME_ID)} && known) {
     return
   }
 }
+// A resume that would undo work the run already did is refused HERE too, before
+// beginAttempt() and startPhase() and without closing the run: a refusal that
+// bumped the attempt, or let the close rewrite outcome.json and the manifest's
+// status, would change the record of a run it left alone. The caller words the
+// message; this only says which refusal and what it found.
+const guard = ${JSON.stringify(guard || null)}
+if (${JSON.stringify(RESUME_ID)} && guard) {
+  const done = run.manifest.phases.filter(p => p.status === 'complete')
+  const re = new RegExp('^' + guard.roundPrefix + '([0-9]+)$')
+  const made = Math.max(0, ...done.map(p => re.exec(p.title)).filter(Boolean).map(m => Number(m[1])))
+  if (made > guard.bound) {
+    process.stdout.write(JSON.stringify({ refusedResume: { kind: 'bound', made }, runId: run.runId }))
+    return
+  }
+  // A recorded repair that committed, pushed or was tampered with is on the branch and was never
+  // reviewed; it is only ever replayed in place. A resume that would run another round re-runs
+  // everything recorded after it, and the repair's facts (its commit, its gates, its hooks guard)
+  // would be lost. What the last assessment saw tells whether another round would run: no
+  // assessment, or one that left findings open, means it would.
+  const risky = run._cache.get(guard.riskyPhase)
+  if (risky && made < guard.bound) {
+    const d = risky.decision && typeof risky.decision === 'object' ? risky.decision : null
+    const branch = d && typeof d.branch === 'string' ? d.branch : null
+    const after = run._cache.get(guard.assessPhase)
+    const shape = after && after._shape && typeof after._shape === 'object' ? after._shape : null
+    const loopOpen = !shape || !(shape.open === 0)
+    if (branch !== guard.safeBranch && loopOpen) {
+      process.stdout.write(JSON.stringify({ refusedResume: { kind: 'risky', made, branch }, runId: run.runId }))
+      return
+    }
+  }
+}
 // A genuine resume is a new attempt, so the breaker below folds only this
 // attempt's failures and a fixed-then-resumed run does not re-trip on old ones.
 if (${JSON.stringify(RESUME_ID)}) run.beginAttempt()
@@ -938,6 +970,9 @@ const resumed = {}
 for (const t of run.resumedPhases) resumed[t] = run.resumed(t)
 run.startPhase(${JSON.stringify(firstPhase)})
 process.stdout.write(JSON.stringify({ runId: run.runId, dir: run.dir, resumed: resumed }))`, undefined, { args: args ?? null })
+  if (r && r.refusedResume && typeof r.refusedResume === 'object') {
+    return { fatal: guard.explain(r.refusedResume, r.runId) }
+  }
   if (r && Array.isArray(r.refused)) {
     return { fatal: `refusing to resume ${RESUME_ID}: it was recorded by an older ${WORKFLOW} (phases: ${r.refused.join(', ')}). Replaying part of it would mix two phase layouts — one build checked against another run's plan. Start a fresh run instead; the old record is left untouched.` }
   }
@@ -3862,7 +3897,21 @@ function ownersProblemOf(planText, surfaces) {
 async function runWorkflow() {
   // A run recorded under the older layout (Requirements, Verify) is refused by
   // openRun itself, before its record is touched (code review S-C, QA D2).
-  const opened = await openRun('Plan', '^(Plan|Design|Build|Test|Review|CI|CI repair|Readiness|Repair \\d+|Re-verify \\d+)$')
+  // Two resumes are refused inside the open step, before the record is touched (see openRun):
+  // one bounded below the repair rounds already made, and one that would run another round over
+  // a recorded CI repair that committed, pushed or was tampered with.
+  const repairOff = args?.repair === false
+  const repairBound = repairOff ? 0 : MAX_REPAIR_ROUNDS
+  const opened = await openRun('Plan', '^(Plan|Design|Build|Test|Review|CI|CI repair|Readiness|Repair \\d+|Re-verify \\d+)$', {
+    roundPrefix: 'Repair ', bound: repairBound, riskyPhase: 'CI repair', assessPhase: 'Readiness', safeBranch: 'no-change',
+    explain: (f, runId) => {
+      if (f.kind === 'bound') {
+        const n = f.made
+        return `run ${runId} already made ${n} repair round${n > 1 ? 's' : ''} — ${n > 1 ? 'their commits are' : 'its commit is'} on the branch — and this resume bounds the repair loop at ${repairBound}${repairOff ? ' ("repair": false)' : ''}. A resume cannot take back a round that was made. ${repairOff ? 'Drop "repair": false' : `Resume with "maxRepairRounds": ${n} or higher, or leave the bound out (the default is ${DEFAULT_REPAIR_ROUNDS})`} and resume again; nothing was changed in the run's record.`
+      }
+      return `run ${runId} recorded a CI repair (${f.branch || 'its outcome was not recorded'}): a commit that is on the branch, was never reviewed by any lens, and whose gates (the unreviewed code, the push check, any tampering with git configuration or hooks) the run would lose. This resume would run another repair round (the bound is ${repairBound}, ${f.made} made), which re-runs CI and drops that repair from the record. Resume with args that run nothing upstream of it (the recorded "maxRepairRounds": ${f.made}, or leave the repair arguments as the first attempt had them), or start a fresh run; nothing was changed in the run's record.`
+    },
+  })
   if (opened && opened.fatal) {
     status = 'stopped'
     return { status: 'stopped', reason: opened.fatal }
@@ -3899,21 +3948,6 @@ async function runWorkflow() {
   // stage that builds (Build, a repair, the CI repair) and nothing changed it
   // before that stage started.
   if (MODE_APPROVED && SPEC_DIR) PHASE_WATCH = handoffPath('spec.md')
-  // A resume bounded below what the run already did cannot undo it: the repair
-  // rounds that were made are commits on the branch, and a Readiness assessed
-  // without them would describe code that is not the delivered code.
-  if (RUN && RUN.resumed) {
-    const made = Object.keys(RUN.resumed).map(t => /^Repair (\d+)$/.exec(t)).filter(Boolean).map(m => Number(m[1]))
-    const recordedRounds = made.length ? Math.max(...made) : 0
-    const bound = args?.repair === false ? 0 : MAX_REPAIR_ROUNDS
-    if (recordedRounds > bound) {
-      status = 'stopped'
-      return {
-        status: 'stopped',
-        reason: `run ${RUN.runId} already made ${recordedRounds} repair round${recordedRounds > 1 ? 's' : ''} — ${recordedRounds > 1 ? 'their commits are' : 'its commit is'} on the branch — and this resume bounds the repair loop at ${bound}${args?.repair === false ? ' ("repair": false)' : ''}. A resume cannot take back a round that was made. Resume with "maxRepairRounds": ${recordedRounds} or higher, or leave the bound out (the default is ${DEFAULT_REPAIR_ROUNDS}); nothing was changed in the run's record.`,
-      }
-    }
-  }
   if (SPEC_DIR || INTENT_ARG.value || STRICT) {
     if (!RUN || !repoRoot()) {
       status = 'stopped'

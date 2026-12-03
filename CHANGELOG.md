@@ -243,7 +243,12 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
   A resume whose `maxRepairRounds` (or `repair: false`) is below the number of
   repair rounds already made is refused, saying why and to resume with the
   recorded bound or higher: those rounds are commits on the branch, and a
-  Readiness assessed without them would describe other code. The superseded
+  Readiness assessed without them would describe other code. A resume that would
+  run another round over a recorded CI repair that committed, pushed or was
+  tampered with is refused too: that commit is on the branch, no lens reviewed
+  it, and its gates would be lost. Both refusals are decided inside the step
+  that opens the run, before the attempt is counted, so a refused resume leaves
+  the manifest and `outcome.json` byte for byte as they were. The superseded
   artifact is kept as `superseded.a<attempt>.phase-N-<title>.json` (evidence, not
   matched by `phase-*.json`, never an overwrite of an earlier one; a record that
   cannot be moved is kept and marked `superseded`), and the manifest lists each

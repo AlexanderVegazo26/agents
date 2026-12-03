@@ -1476,13 +1476,22 @@ async function main() {
     })
     assert.strictEqual(r1.result.repairRounds.rounds.length, 2)
     const before = manifestOf(cwd).phases
-    for (const extra of [{ maxRepairRounds: 1 }, { repair: false }]) {
+    // The record, byte for byte: a refused resume leaves attempt, status, endedAt and the outcome as they were.
+    const recordBytes = () => ['manifest.json', 'outcome.json'].map(n => fs.readFileSync(path.join(runDirs(cwd)[0], n), 'utf8'))
+    const bytes0 = recordBytes()
+    for (const [extra, forward] of [
+      [{ maxRepairRounds: 1 }, /Resume with "maxRepairRounds": 2 or higher, or leave the bound out/],
+      [{ repair: false }, /Drop "repair": false and resume again/],
+    ]) {
       const r2 = await resumeRepair(cwd, r1.result.runId, extra)
       assert.strictEqual(r2.result.status, 'stopped', `${JSON.stringify(extra)}: ${JSON.stringify(r2.result).slice(0, 300)}`)
-      assert.ok(/already made 2 repair rounds/.test(r2.result.reason) && /Resume with "maxRepairRounds": 2 or higher, or leave the bound out/.test(r2.result.reason), r2.result.reason)
+      assert.ok(/already made 2 repair rounds/.test(r2.result.reason) && forward.test(r2.result.reason), r2.result.reason)
+      // "repair": false must not be told to raise a bound: that would be refused again.
+      assert.ok(extra.repair !== false || !/maxRepairRounds/.test(r2.result.reason), r2.result.reason)
       assert.ok(!r2.calls.some(c => !c.label.startsWith('bridge:')), `${JSON.stringify(extra)}: an agent ran`)
       assert.deepStrictEqual(manifestOf(cwd).phases, before, 'the refused resume changed the recorded phases')
       assert.ok(!fs.readdirSync(runDirs(cwd)[0]).some(f => f.startsWith('superseded.')), 'the refused resume superseded a record')
+      assert.deepStrictEqual(recordBytes(), bytes0, `${JSON.stringify(extra)}: the refused resume rewrote the manifest (attempt, status, endedAt) or outcome.json`)
     }
     // The recorded bound, or none, still resumes and replays everything.
     const ok = await resumeRepair(cwd, r1.result.runId, { maxRepairRounds: 2 })
@@ -5196,22 +5205,66 @@ async function main() {
     assert.ok(files.some(f => /^superseded\.a\d+\.phase-\d+-ci\.json$/.test(f)) && files.some(f => /^superseded\.a\d+\.ci-1\.log$/.test(f)), files.join(', '))
   })
 
-  await test('a red CI that was repaired is invalidated too: after a re-run round the command runs again and the old CI repair is superseded', async () => {
+  await test('a resume that would run another round over a CI repair that committed is refused: its commit and gates would be lost; nothing is superseded or rewritten', async () => {
     const cwd = ciRepo()
     const agents = ciLoopAgents(cwd)
     const r1 = await runScript('sdlc-feature.js', { cwd, args: ciArgs('1,0', { maxRepairRounds: 1 }), onAgent: agents })
     assert.strictEqual(r1.result.status, 'completed', JSON.stringify(r1.result).slice(0, 400))
     assert.ok(r1.result.ci.outcome === 'red' && r1.result.ci.branch === 'repair-local', JSON.stringify(r1.result.ci))
     assert.ok(liveTitles(cwd).includes('CI repair'))
+    const dir = runDirs(cwd)[0]
+    const snap = () => ['manifest.json', 'outcome.json'].map(n => fs.readFileSync(path.join(dir, n), 'utf8'))
+    const bytes0 = snap()
+    const files0 = fs.readdirSync(dir).sort()
+    const head0 = headOf(cwd)
     const r2 = await runScript('sdlc-feature.js', { cwd, args: ciArgs('1,0', { resume: r1.result.runId }), onAgent: agents })
-    assert.strictEqual(r2.result.status, 'completed', JSON.stringify(r2.result).slice(0, 400))
-    assert.strictEqual(ciRuns(cwd), 2, 'the red CI was replayed')
-    // The second run of the command is green (the sequence is 1,0), so no repair is asked again.
-    assert.strictEqual(r2.result.ci.outcome, 'passed', JSON.stringify(r2.result.ci))
-    assert.ok(!r2.calls.some(c => /^ci-repair:/.test(c.label)), 'a CI repair ran for a green CI')
-    assert.ok(!liveTitles(cwd).includes('CI repair'), `the stale CI repair is still recorded: ${liveTitles(cwd).join(', ')}`)
-    assert.ok(fs.readdirSync(runDirs(cwd)[0]).some(f => /^superseded\.a\d+\.phase-\d+-ci-repair\.json$/.test(f)), fs.readdirSync(runDirs(cwd)[0]).join(', '))
-    assert.ok(!r2.result.verification.commits.some(c => c.stage === 'CI repair'), 'the superseded CI repair was counted as a stage of this resume')
+    assert.strictEqual(r2.result.status, 'stopped', JSON.stringify(r2.result).slice(0, 400))
+    const why = r2.result.reason
+    assert.ok(/recorded a CI repair \(repair-local\)/.test(why) && /is on the branch, was never reviewed by any lens/.test(why) && /gates .* the run would lose/.test(why), why)
+    assert.ok(/Resume with args that run nothing upstream of it/.test(why) && /or start a fresh run/.test(why), why)
+    assert.strictEqual(r2.calls.filter(c => !c.label.startsWith('bridge:')).length, 0, 'an agent ran')
+    assert.strictEqual(starts(r2), 0, 'the CI command was started')
+    assert.strictEqual(ciRuns(cwd), 1, 'the command ran again')
+    assert.deepStrictEqual(snap(), bytes0, 'the refused resume rewrote the manifest or outcome.json')
+    assert.deepStrictEqual(fs.readdirSync(dir).sort(), files0, 'the refused resume moved or wrote a file in the run directory')
+    assert.ok(liveTitles(cwd).includes('CI repair') && !fs.readdirSync(dir).some(f => f.startsWith('superseded.')), 'the CI repair was superseded')
+    assert.strictEqual(headOf(cwd), head0)
+    // The same args as the first attempt still resume it, and replay everything.
+    const same = await runScript('sdlc-feature.js', { cwd, args: ciArgs('1,0', { maxRepairRounds: 1, resume: r1.result.runId }), onAgent: agents })
+    assert.strictEqual(same.result.status, 'completed', JSON.stringify(same.result).slice(0, 300))
+    assert.strictEqual(same.calls.filter(c => !c.label.startsWith('bridge:')).length, 0)
+  })
+
+  await test('a CI repair that changed nothing, or a loop that closed, does not block a higher bound', async () => {
+    // (a) the repair produced no change: nothing of it is on the branch, so a re-run loses nothing.
+    const a = ciRepo()
+    const noChange = ciAgents(a, {
+      'verify:qa': MUST, 'verify:review': { verdict: 'clean', findings: [] }, 'verify:security': { verdict: 'clean', findings: [] },
+      'verify:performance': { verdict: 'clean', findings: [] }, 'refute:qa': { refuted: false, reasoning: 'reproduced' }, 'reverify:qa': MUST,
+      'repair:backend': () => { writeIn(a, 'src/export.ts', 'export const csv = "repair"\n'); return { ...manifest('repair:backend', ['src/export.ts'], 'guard'), notAddressed: [] } },
+      'ci-repair:backend': { ...manifest('ci-repair:backend', []), notAddressed: [] },
+    })
+    const a1 = await runScript('sdlc-feature.js', { cwd: a, args: ciArgs('1,0', { maxRepairRounds: 1 }), onAgent: noChange })
+    assert.strictEqual(a1.result.status, 'completed', JSON.stringify(a1.result).slice(0, 300))
+    assert.strictEqual(a1.result.ci.branch, 'no-change', JSON.stringify(a1.result.ci))
+    const a2 = await runScript('sdlc-feature.js', { cwd: a, args: ciArgs('1,0', { resume: a1.result.runId }), onAgent: noChange })
+    assert.strictEqual(a2.result.status, 'completed', JSON.stringify(a2.result).slice(0, 300))
+    assert.strictEqual(ciRuns(a), 2, 'CI was not re-run')
+    // (b) the loop closed before the bound: a higher bound runs no round, so the CI repair is replayed in place.
+    const b = ciRepo()
+    const closed = ciAgents(b, {
+      'verify:qa': MUST, 'verify:review': { verdict: 'clean', findings: [] }, 'verify:security': { verdict: 'clean', findings: [] },
+      'verify:performance': { verdict: 'clean', findings: [] }, 'refute:qa': { refuted: false, reasoning: 'reproduced' },
+      'reverify:qa': { verdict: 'fixed', findings: [] },
+      'repair:backend': () => { writeIn(b, 'src/export.ts', 'export const csv = "repair"\n'); return { ...manifest('repair:backend', ['src/export.ts'], 'guard'), notAddressed: [] } },
+    })
+    const b1 = await runScript('sdlc-feature.js', { cwd: b, args: ciArgs('1,0', { maxRepairRounds: 1 }), onAgent: closed })
+    assert.strictEqual(b1.result.repairRounds.outcome, 'closed')
+    assert.strictEqual(b1.result.ci.branch, 'repair-local', JSON.stringify(b1.result.ci))
+    const b2 = await runScript('sdlc-feature.js', { cwd: b, args: ciArgs('1,0', { resume: b1.result.runId }), onAgent: closed })
+    assert.strictEqual(b2.result.status, 'completed', JSON.stringify(b2.result).slice(0, 300))
+    assert.strictEqual(b2.calls.filter(c => !c.label.startsWith('bridge:')).length, 0, 'a closed loop re-ran work under a higher bound')
+    assert.strictEqual(ciRuns(b), 1)
   })
 
   await test('an approved run whose CI repair edited spec.md resumes: the CI repair builds, so its edit is the run\'s own', async () => {
@@ -5752,7 +5805,8 @@ async function main() {
     const src = wfSource()
     const titles = [...src.matchAll(/^\s*\{ title: '([^']+)'/gm)].map(m => m[1])
     assert.deepStrictEqual(titles.slice(titles.indexOf('Re-verify'), titles.indexOf('Readiness') + 1), ['Re-verify', 'CI', 'Readiness'], titles.join(', '))
-    const m = /openRun\('Plan', '([^']+)'\)/.exec(src)
+    // The call also passes the resume guard as a third argument (refusals decided before the record is touched).
+    const m = /openRun\('Plan', '([^']+)'[,)]/.exec(src)
     assert.ok(m, 'no openRun call')
     const re = new RegExp(m[1].replace(/\\\\/g, '\\'))
     for (const t of ['CI', 'CI repair', 'Repair 1', 'Re-verify 2', 'Readiness']) assert.ok(re.test(t), `resume would refuse the phase "${t}"`)

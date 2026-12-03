@@ -867,7 +867,7 @@ function keep(v) {
   return v
 }
 
-async function openRun(firstPhase, knownPhases) {
+async function openRun(firstPhase, knownPhases, guard) {
   if (!RECORDING || !RUNTIME_DIR) {
     if (RESUME_ID) {
       return { fatal: `resume "${RESUME_ID}" was requested but the runtime modules are not reachable — args carried no usable policy or runtimeDir path. Refusing to start a fresh run in its place.` }
@@ -889,6 +889,38 @@ if (${JSON.stringify(RESUME_ID)} && known) {
     return
   }
 }
+// A resume that would undo work the run already did is refused HERE too, before
+// beginAttempt() and startPhase() and without closing the run: a refusal that
+// bumped the attempt, or let the close rewrite outcome.json and the manifest's
+// status, would change the record of a run it left alone. The caller words the
+// message; this only says which refusal and what it found.
+const guard = ${JSON.stringify(guard || null)}
+if (${JSON.stringify(RESUME_ID)} && guard) {
+  const done = run.manifest.phases.filter(p => p.status === 'complete')
+  const re = new RegExp('^' + guard.roundPrefix + '([0-9]+)$')
+  const made = Math.max(0, ...done.map(p => re.exec(p.title)).filter(Boolean).map(m => Number(m[1])))
+  if (made > guard.bound) {
+    process.stdout.write(JSON.stringify({ refusedResume: { kind: 'bound', made }, runId: run.runId }))
+    return
+  }
+  // A recorded repair that committed, pushed or was tampered with is on the branch and was never
+  // reviewed; it is only ever replayed in place. A resume that would run another round re-runs
+  // everything recorded after it, and the repair's facts (its commit, its gates, its hooks guard)
+  // would be lost. What the last assessment saw tells whether another round would run: no
+  // assessment, or one that left findings open, means it would.
+  const risky = run._cache.get(guard.riskyPhase)
+  if (risky && made < guard.bound) {
+    const d = risky.decision && typeof risky.decision === 'object' ? risky.decision : null
+    const branch = d && typeof d.branch === 'string' ? d.branch : null
+    const after = run._cache.get(guard.assessPhase)
+    const shape = after && after._shape && typeof after._shape === 'object' ? after._shape : null
+    const loopOpen = !shape || !(shape.open === 0)
+    if (branch !== guard.safeBranch && loopOpen) {
+      process.stdout.write(JSON.stringify({ refusedResume: { kind: 'risky', made, branch }, runId: run.runId }))
+      return
+    }
+  }
+}
 // A genuine resume is a new attempt, so the breaker below folds only this
 // attempt's failures and a fixed-then-resumed run does not re-trip on old ones.
 if (${JSON.stringify(RESUME_ID)}) run.beginAttempt()
@@ -896,6 +928,9 @@ const resumed = {}
 for (const t of run.resumedPhases) resumed[t] = run.resumed(t)
 run.startPhase(${JSON.stringify(firstPhase)})
 process.stdout.write(JSON.stringify({ runId: run.runId, dir: run.dir, resumed: resumed }))`, undefined, { args: args ?? null })
+  if (r && r.refusedResume && typeof r.refusedResume === 'object') {
+    return { fatal: guard.explain(r.refusedResume, r.runId) }
+  }
   if (r && Array.isArray(r.refused)) {
     return { fatal: `refusing to resume ${RESUME_ID}: it was recorded by an older ${WORKFLOW} (phases: ${r.refused.join(', ')}). Replaying part of it would mix two phase layouts — one build checked against another run's plan. Start a fresh run instead; the old record is left untouched.` }
   }
