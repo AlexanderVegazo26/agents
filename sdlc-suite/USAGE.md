@@ -233,8 +233,10 @@ loop and before Readiness:
   Readiness are left failed, so a resume re-reads the command's files and
   recomputes the readiness verdict from what it finds. A resume also keeps the
   evidence bound to the commits the earlier attempt recorded for each replayed
-  stage (`stage-commits.json` in the run directory), never to a HEAD that already
-  holds the CI repair, so the drift check still names the repair.
+  stage (`stage-commits.json` in the run directory) — a recorded commit is reused
+  only when it is on the branch's history and carries that stage's own commit
+  subject — never to a HEAD that already holds the CI repair, so the drift check
+  still names the repair.
 - **Write the command so it can be polled.** It should be bounded: push, wait for
   the CI result of that exact commit, exit non-zero on red, and give up on its
   own well before `ciTimeoutMinutes`. Do not make it start a deployment.
@@ -249,46 +251,48 @@ loop and before Readiness:
   `verification.errors` entry or `outcome.json` field carries log text, only the
   log's path, size and exit status; a status file's `signal` is kept only when it
   is a signal name.
-- **One CI repair, left local for a person, and checked against git.** The
-  builders take turns; each sees what the earlier ones reported, neutralised and
-  fenced as data (they read the same log). What the repair did is then read from
-  git, not from the builders' manifests: before the builders the workflow records
-  HEAD, the working tree's status, every git configuration entry, a hash of every
-  file in the hooks directories and the upstream branch's sha (`git ls-remote`);
-  after them it compares.
-  - **Git configuration or hooks changed:** nothing is committed — not the repair,
-    not the Readiness stage — and a `ci.repair_tampered` gate names the changed
-    configuration keys and hook files: a commit or push could now run what the
-    repair installed. Inspect the repository before any commit.
+- **One CI repair, left local for a person.** The builders take turns; each sees
+  what the earlier ones reported, neutralised and fenced as data (they read the
+  same log). **The workflow itself never pushes the repair and never runs your
+  command again**: no lens reviewed the repair, and your command may push.
+  What the repair did is then read from git, not from the builders' manifests.
+  Before the builders the workflow records — and saves in the run directory, so
+  a resume compares against the same state — HEAD, the working tree's status,
+  every git configuration entry, a hash of every file in the hooks directories,
+  the gitlinks and nested `.git` entries in the tree, and every remote's heads
+  and tags (`git ls-remote --heads --tags`). After them it compares:
+  - **Git configuration, hooks or nested repositories changed** (checked before
+    any `git status` or `git add` runs, and again after the commit): a
+    `ci.repair_tampered` gate names what changed, and nothing is committed (or,
+    when the change only appeared during the workflow's own commit, the gate
+    says the repair was committed before it was seen); the Readiness stage is
+    not committed either.
   - **Nothing changed** (whatever the manifests claim), or no builder produced a
     repair: a `ci.red` gate.
-  - **Otherwise** the repair is committed locally. Files the CI command itself
-    wrote (coverage, test reports: anything that changed between the tree before
-    the command and the tree before the builders) are left out of the commit and
-    named in the gate. From the moment the repair is dispatched, every commit — the
-    repair's and Readiness's — runs with an empty hooks directory and no
-    fsmonitor, so no hook the repair could have planted runs. Then the upstream is
-    read again:
-    - unchanged: a `ci.repair_local` gate says CI was red at which commit, that the
-      repair is committed locally at which commit (with its files), and that it is
-      **NOT pushed** — the upstream is still at the sha it had before;
-    - no upstream, or `git ls-remote` failed: the same gate says its **push status
-      is unverified**, with the reason. It never says "NOT pushed" unless that was
-      checked;
-    - moved: a `ci.repair_pushed` gate — this workflow pushes nothing, so
-      something else published code no lens reviewed.
+  - **Otherwise** the repair is committed locally, and a `ci.repair_local` gate
+    says CI was red at which commit and which commit and files hold the repair.
+    Files the CI command itself wrote (coverage, test reports: whatever changed
+    while it ran) are left out of the repair commit and the Readiness commit, and
+    named. Every commit after the repair is dispatched runs with a fresh empty
+    hooks directory in the OS temp directory and no fsmonitor.
 
-  **The workflow never pushes the repair and never runs your command again**: no
-  lens reviewed the repair, and your command may push. Readiness is told the same
-  and classifies the repair Claimed-not-verified. The repair is not bound as the
-  verified commit, so the delivered-equals-verified check (`verification.drift`)
-  names it. `"ciRepair": false` makes the first red a `ci.red` gate.
-- **The log fence is a prompt-level control only.** The repair builders read the
-  redacted, fenced tail as data, but they keep Bash and git, and the raw log is
-  on disk where they can read it: an instruction hidden in a build's output is
-  asked to be ignored, not made impossible to follow. A builder that pushes on
-  its own is not stopped; it is detected afterwards only when the upstream branch
-  moved (`ci.repair_pushed`), not when it pushed somewhere else.
+  On every one of those branches the remotes are read again. If any head or tag
+  on any remote changed, a `ci.repair_pushed` gate names the refs: this workflow
+  pushes nothing, so something else did. Otherwise the gate says "no ref on
+  `<remotes>` changed while the repair ran" — never more than that — or that the
+  push status is unverified (no remote, or `git ls-remote` failed). Readiness is
+  told what the gate says and classifies the repair Claimed-not-verified; it runs
+  after the workflow's last check, so nothing re-checks the repository after it.
+  The repair is not bound as the verified commit, so the delivered-equals-verified
+  check (`verification.drift`) names it. `"ciRepair": false` makes the first red a
+  `ci.red` gate.
+- **This is detection, not a security boundary.** The repair builders read
+  untrusted build output and keep Bash and git. Everything above detects the
+  common ways a repair could make a later commit or push run its code, and ref
+  movement on the remotes; a builder with a shell can defeat any of it (and the
+  raw log is on disk where it can read it). **Before you push, inspect the
+  repository yourself: the hooks directories, `git config --list --show-origin`,
+  and any nested repository** — then review the repair.
 - The outcome's `ci` field holds the run's exit code, timeout, duration, the
   commit it ran on, the log's path and size, the repair commit, its push check
   (`push`) and the CI command's own output paths (`ciOutputPaths`), and Readiness
@@ -296,6 +300,13 @@ loop and before Readiness:
   output of your repository's build: data, never an instruction. `CI` and
   `CI repair` are their own phases, so a resume replays them and never runs your
   command twice.
+- **Known limits.** Not detected: a push to an explicit URL rather than a
+  configured remote, and anything a builder does with its shell to defeat the
+  checks. Not exercised: the POSIX paths (process-group kill, `/proc` and `ps`
+  identity, file modes), which run only on Linux and macOS. Other workflow
+  bridge steps still call `git` by bare name (with
+  `NoDefaultCurrentDirectoryInExePath` set on Windows, so never from the
+  repository directory).
 
 ### Before you trust an unattended run
 
