@@ -348,6 +348,44 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Added
 
+- **`/sdlc-feature`: a criterion that forbids an outcome needs a table, not
+  examples.** A criterion with a forbidding marker (never, must not, cannot,
+  should not, no one, nobody, nunca, jamás, no puede, no debe, ningún/ninguna,
+  nadie; whole words, any case) now obliges its tests to be a table over the
+  equivalence classes of the input that could wrongly trigger the outcome (for
+  text: a number as a quantity, an hour, a date or a row id; each separator;
+  leading or trailing position; locale forms), one row per class naming it. A
+  condition that only words a case ("si no hay ningún resultado, ...", "if the
+  user has never logged in, ...") is not a prohibition, while a condition-first
+  criterion without a comma ("When staff open the list then they cannot ...")
+  still is. The builders are told to write the table with the matched criterion
+  ids, the QA lens to design and run those cases, and the review lens to raise
+  `invariant without adversarial table` when there is none. That subject blocks
+  like `plan step not done`, and its refuter is told that only a table it has
+  read refutes it. Evidence: a free-text parser story needed six post-run review
+  rounds, each finding one input class the examples missed.
+- **`/sdlc-feature`: the spec's invariants go to the security lens, and the trace
+  rule to the refuters of its findings.** Ids like `XXX-INV-02` (a prefix may
+  have hyphens: `HU-22-INV-01`) are extracted from the criteria and the spec the
+  run has. The security lens must list every invariant the criteria, the spec or
+  the repository's specs state (numbered or not: tenant isolation, visibility,
+  ownership) and report one finding per write or emit path that can break it. A
+  security finding, or any finding naming an invariant id, is refuted (or found
+  fixed in re-verification) only by tracing that same path; the rule is given
+  once per brief. Evidence: two cross-tenant leaks of one invariant reached
+  review rounds apart, first through a stored line, then through the agent's
+  reply.
+- **`/sdlc-feature`: a repair fixes the class, not the instance.** The repair
+  builders name the class a finding belongs to, enumerate its siblings and add a
+  test per sibling (shown failing first where the sibling is also broken); the
+  re-verifier closes a finding only when its siblings are covered. The manifest
+  schema gains an optional `siblingCases` (`finding`, `class`, `cases[{case,
+  test}]`), kept in each repair round's record, which Readiness sees. Ordinary
+  builds are unaffected.
+
+  `commandcode-suite/workflows/` and `.kimi-code/workflows/*.py` are ported by
+  hand and are not updated by this change.
+
 - **`tools/stage_cost.mjs`: what a run cost, stage by stage.** From the two
   files a headless run leaves (the session's `claude -p` JSON and the Workflow
   tool's saved output) it prints the exact total and cost per model, then per
