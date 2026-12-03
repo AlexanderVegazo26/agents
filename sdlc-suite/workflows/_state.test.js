@@ -343,6 +343,16 @@ test('close() records the ci field a workflow passes, and null when none was req
   assert.strictEqual(without.ci, null)
 })
 
+test('noteCiStart() records a CI start in the manifest, and a resumed run reads it back with ciStart()', () => {
+  const cwd = tmpRepo()
+  const run = openRun({ workflow: 'w', cwd, logger: quiet })
+  assert.strictEqual(run.ciStart(1), null)
+  assert.strictEqual(run.noteCiStart(1, { nonce: 'abc', ranOn: 'c1', at: 5 }), true)
+  const again = openRun({ workflow: 'w', cwd, logger: quiet, resumeFrom: run.runId })
+  assert.deepStrictEqual(again.ciStart(1), { nonce: 'abc', ranOn: 'c1', at: 5 })
+  assert.strictEqual(again.ciStart(2), null)
+})
+
 console.log('\nproperty: seeded attempt sequences driven like the workflow bridge')
 
 // mulberry32: tiny seeded PRNG, so a failure names a seed + run that reproduces.

@@ -315,6 +315,22 @@ class Run {
     }
   }
 
+  /**
+   * The CI command start this run recorded for an attempt — `{nonce, ranOn, at}` — or
+   * null. Written before the command is spawned, so a resume can tell a start of its
+   * own from start/status files that something else put in the run directory.
+   */
+  ciStart(attempt) {
+    const s = this.manifest.ciStarts && this.manifest.ciStarts[String(attempt)]
+    return s && typeof s === 'object' ? s : null
+  }
+
+  /** Record a CI command start (see ciStart). Returns whether the manifest was written. */
+  noteCiStart(attempt, record) {
+    this.manifest.ciStarts = { ...(this.manifest.ciStarts || {}), [String(attempt)]: record }
+    return this._writeManifest()
+  }
+
   noteAgentVersion(agent, version) {
     if (agent && version) this.manifest.agentVersions[agent] = version
   }
