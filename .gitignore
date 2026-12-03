@@ -107,3 +107,6 @@ __pycache__/
 
 # Local gitleaks layer: carries names that must not be published (see .gitleaks.toml).
 .gitleaks.local.toml
+.ai-ops/data/
+.ai-ops/backups/
+.ai-ops/**/__pycache__/
