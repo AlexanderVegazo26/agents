@@ -133,8 +133,10 @@ const RESUME_ID = resumeIdOf(args?.resume)
 const RECORDING = args?.record !== false
 
 // Windows: a bare program name (git, node) is never resolved from the working directory, which is
-// the repository under review. NDC_ORIG keeps the caller's own setting for a command run on their behalf.
-const REQUIRE_HEAD = `const path = require('path')\nconst DIR = ${JSON.stringify(RUNTIME_DIR)}\nconst NDC_ORIG = process.env.NoDefaultCurrentDirectoryInExePath\nprocess.env.NoDefaultCurrentDirectoryInExePath = '1'\n`
+// the repository under review. The flag only steers THIS process's own lookups (measured: libuv reads the
+// parent's environment); every command run on the caller's behalf gets their own value back, which
+// SDLC_NDC_ORIG carries to modules such as _detect.js (callerEnv) and NDC_ORIG to the bridge body.
+const REQUIRE_HEAD = `const path = require('path')\nconst DIR = ${JSON.stringify(RUNTIME_DIR)}\nif (process.env.SDLC_NDC_ORIG === undefined) process.env.SDLC_NDC_ORIG = process.env.NoDefaultCurrentDirectoryInExePath === undefined ? '<unset>' : process.env.NoDefaultCurrentDirectoryInExePath\nconst NDC_ORIG = process.env.SDLC_NDC_ORIG === '<unset>' ? undefined : process.env.SDLC_NDC_ORIG\nprocess.env.NoDefaultCurrentDirectoryInExePath = '1'\n`
 
 // Declared before `bridge()` uses it: the policy step runs at module scope,
 // before the run is opened, so a later `let` would put this in the temporal

@@ -160,6 +160,30 @@ test('a committed config arms its commands; editing it disarms them again', () =
   assert.ok(r2.errors.some(e => /differs from its committed version at HEAD/.test(e)), JSON.stringify(r2.errors))
 })
 
+test('a health command gets back the caller\'s own NoDefaultCurrentDirectoryInExePath, not the bridge\'s', () => {
+  const keep = { NDC: process.env.NoDefaultCurrentDirectoryInExePath, ORIG: process.env.SDLC_NDC_ORIG }
+  try {
+    // What a workflow bridge leaves in its process: the flag set for its own lookups, the caller's value saved.
+    process.env.NoDefaultCurrentDirectoryInExePath = '1'
+    process.env.SDLC_NDC_ORIG = '<unset>'
+    const e1 = d.scrubbedEnv()
+    assert.ok(!('NoDefaultCurrentDirectoryInExePath' in e1) && !('SDLC_NDC_ORIG' in e1), JSON.stringify(Object.keys(e1).filter(k => /NDC|NoDefault/.test(k))))
+    process.env.SDLC_NDC_ORIG = '0'
+    assert.strictEqual(d.scrubbedEnv().NoDefaultCurrentDirectoryInExePath, '0')
+    if (process.platform === 'win32') {
+      // The repository-root lookup a gradlew/mvnw/build.cmd health command relies on.
+      process.env.SDLC_NDC_ORIG = '<unset>'
+      const dir = repo({ ci: { enabled: false }, health: [{ name: 'root-cmd', command: 'build.cmd' }] })
+      fs.writeFileSync(path.join(dir, 'build.cmd'), '@exit /b 0\r\n')
+      const r = d.detect({ cwd: dir })
+      assert.deepStrictEqual(r.signals, [], `a command in the repository root no longer resolved: ${JSON.stringify(r.signals)}`)
+    }
+  } finally {
+    if (keep.NDC === undefined) delete process.env.NoDefaultCurrentDirectoryInExePath; else process.env.NoDefaultCurrentDirectoryInExePath = keep.NDC
+    if (keep.ORIG === undefined) delete process.env.SDLC_NDC_ORIG; else process.env.SDLC_NDC_ORIG = keep.ORIG
+  }
+})
+
 test('health commands run without secret-shaped environment variables', () => {
   process.env.FAKE_DEPLOY_TOKEN = 'leak-me'
   process.env.FAKE_AWS_SECRET_ACCESS_KEY = 'leak-me-too'
