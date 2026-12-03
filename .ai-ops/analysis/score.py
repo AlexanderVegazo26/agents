@@ -14,11 +14,20 @@ JUDGMENT_INTENTS = {"edit", "write", "subagent"}
 INLINE_CODE = re.compile(r"<HEREDOC>|<SUBST>|\b(python3?|node|bun|deno|ruby|perl) (-c|-e|-) <STR>|\b(bash|sh|zsh) -c <STR>|-e <STR>")
 
 
+READ_ONLY = {"git", "read", "search"}
+
+
 def classify(p):
     if set(p.get("intents") or []) & JUDGMENT_INTENTS:
         return "J"
     if p.get("exact_variants", 99) > 1 and any(INLINE_CODE.search(s or "") for s in p.get("steps") or []):
         return "J"
+    if p.get("sig_variants", 1) > 1:
+        # a family of variants of one snippet: one script printing the union serves all of them
+        # when every variant only reads (git queries, cat, grep); otherwise only few variants qualify
+        if set(p.get("intents") or []) <= READ_ONLY and not any(re.search(r"\bgit (push|commit|reset|checkout|switch|rebase|merge|stash|add|rm|clean)\b", v) for v in p.get("variants") or []):
+            return "D2"
+        return "D2" if p["sig_variants"] <= 3 else "J"
     if p.get("exact_variants", 99) <= 1:
         return "D0"
     if len(p.get("varying_slots") or {}) <= 3:
@@ -39,10 +48,14 @@ def risk(p, cfg):
 
 
 def action_for(p, cls, rsk):
+    """What to do with a candidate. 'observe' = keep in the report, no proposal: a script wrapping
+    one or two short commands saves nothing, the agent types them as cheaply as the script name."""
     if p["kind"] == "hot" and (p.get("median_output_bytes") or 0) >= 8000:
         return "compact-wrapper"
     if cls == "J":
         return "skill"
+    if (p.get("n_subs") or 1) < 3:
+        return "observe"
     return "script"
 
 

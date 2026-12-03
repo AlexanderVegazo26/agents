@@ -134,32 +134,49 @@ def _describe(key, view, lst):
         "median_tokens": int(median(toks)), "median_duration_ms": int(median(durs)),
         "exact_variants": len(exact_tuples), "varying_slots": varying,
         "examples": examples, "last_ts": max([e.get("ts") for _, _, _, allev in lst for e in allev if isinstance(e.get("ts"), (int, float))] or [0]),
-        "n_actions": len(act), "error_sigs": sorted(errs)[:10],
+        "n_actions": len(act), "error_sigs": sorted(errs)[:10], "n_subs": n_subs(steps),
     }
+
+
+def _family(sig, n=3):
+    """Hot-command family: the first n sub-commands. Variants of one snippet (different tails or
+    `head -N`) group together instead of competing as separate candidates."""
+    subs = (sig or "").split(":", 1)[-1].split(" && ")
+    return "bash:" + " && ".join(subs[:n])
+
+
+def n_subs(steps):
+    return sum(len(st.split(":", 1)[-1].split(" && ")) for st in steps if st != "explore")
 
 
 def hot_commands(ds, cfg):
     by = collections.defaultdict(list)
     for sid, e in ds.tool_events():
         if e.get("tool") == "Bash" and e.get("intent") not in EXPLORE_INTENTS:
-            by[e["sig"]].append((sid, e))
+            by[_family(e["sig"])].append((sid, e))
     out = []
     floor = max(cfg.get("min_occurrences", 3) * 2, 6)
-    for sig, lst in by.items():
+    for fam, lst in by.items():
         sess = {s for s, _ in lst}
         if len(lst) < floor or len(sess) < cfg.get("min_sessions", 2):
             continue
         evs = [e for _, e in lst]
+        sigs = collections.Counter(e["sig"] for e in evs)
+        rep = sigs.most_common(1)[0][0]
         slot_vals = collections.defaultdict(collections.Counter)
         for e in evs:
+            if e["sig"] != rep:
+                continue
             for k, sl in enumerate(e.get("slots") or []):
                 try:
                     slot_vals[k][str(sl[1])] += 1
                 except Exception:
                     pass
+        intents = sorted({e.get("intent") or "other" for e in evs})
         out.append({
-            "key": sig, "steps": [sig], "kind": "hot", "view": "single",
-            "intents": [evs[0].get("intent") or "other"],
+            "key": rep if len(sigs) == 1 else fam + " …(%d variants)" % len(sigs), "steps": [rep], "kind": "hot", "view": "single",
+            "family": fam, "sig_variants": len(sigs), "variants": [s for s, _ in sigs.most_common(5)],
+            "intents": intents, "n_subs": n_subs([rep]),
             "occurrences": len(lst), "sessions": sorted(sess),
             "success_rate": round(sum(1 for e in evs if e.get("ok") == 1) / float(len(evs)), 3),
             "median_tokens": int(median([tok(e) for e in evs])),
@@ -167,7 +184,8 @@ def hot_commands(ds, cfg):
             "median_output_bytes": int(median([e.get("output_bytes") or 0 for e in evs])),
             "exact_variants": len({e.get("sig_exact") for e in evs}),
             "varying_slots": {"0.%d" % k: [v for v, _ in c.most_common(5)] for k, c in slot_vals.items() if len(c) > 1},
-            "examples": [{"session": s, "steps": [(e.get("input_digest") or {}).get("command") or e.get("sig_exact")]} for s, e in lst[:3]],
+            "examples": [{"session": s, "steps": [(e.get("input_digest") or {}).get("command") or e.get("sig_exact")]}
+                         for s, e in sorted(lst, key=lambda x: x[1]["sig"] != rep)[:3]],
             "last_ts": max([e.get("ts") for e in evs if isinstance(e.get("ts"), (int, float))] or [0]),
             "n_actions": 1, "error_sigs": sorted({e.get("error_sig") for e in evs if e.get("ok") == 0 and e.get("error_sig")})[:10],
         })

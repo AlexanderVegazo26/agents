@@ -52,6 +52,7 @@ class HookEnv:
         idx = {"v": 1, "errors": {h: {"id": "KE-001", "msg": "Known error KE-001 (seen 4× in 3 sessions): deps missing. Fix: pnpm install"}},
                "error_tokens": [[h, txt.split()]], "known_hashes": [h],
                "first_sig": {"bash:pnpm vitest run <PATH.ts>": {"script": "scripts/test-changed.sh", "pattern": "P-0001"}},
+               "families": {"bash:git status --short && head <N> && git log --oneline <N>": {"script": "scripts/repo-context.sh", "pattern": "P-0009"}},
                "known_bad": [[r"^npm install\b", "This repo uses pnpm: run `pnpm add <pkg>`.", "KB-1"]],
                "terms": {"database": ["skill:db-reset-local"], "reset": ["skill:db-reset-local"], "seed": ["skill:db-reset-local"]},
                "refs": {"skill:db-reset-local": "/db-reset-local (skill)"}}
@@ -131,6 +132,9 @@ class TestHooks(unittest.TestCase):
         p["tool_input"]["command"] = "pnpm vitest run src/x.test.ts"
         o = self._json(self.h.run("pre_tool.py", json.dumps(p))[0])
         self.assertIn("scripts/test-changed.sh", o["hookSpecificOutput"]["additionalContext"])
+        p["tool_input"]["command"] = "git status --short | head -30; git log --oneline -5; git diff --stat"
+        o = self._json(self.h.run("pre_tool.py", json.dumps(p))[0])
+        self.assertIn("scripts/repo-context.sh", o["hookSpecificOutput"]["additionalContext"])  # family match
         enf = HookEnv("enforce")
         try:
             o = self._json(enf.run("pre_tool.py", fixtures()["PreToolUse"])[0])

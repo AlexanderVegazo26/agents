@@ -214,6 +214,25 @@ class TestMiner(unittest.TestCase):
         self.assertEqual(score.classify({"intents": ["edit", "test"], "exact_variants": 1}), "J")
         self.assertEqual(score.classify({"intents": ["run"], "exact_variants": 4, "steps": ["bash:python3 - <<<HEREDOC>"]}), "J")
 
+    def test_actions(self):
+        hot = {"kind": "hot", "n_subs": 1, "median_output_bytes": 100}
+        self.assertEqual(score.action_for(hot, "D0", "low"), "observe")      # one short command: no script
+        self.assertEqual(score.action_for(dict(hot, n_subs=4), "D1", "low"), "script")
+        self.assertEqual(score.action_for(dict(hot, median_output_bytes=50000), "D0", "low"), "compact-wrapper")
+        self.assertEqual(score.action_for({"kind": "sequence", "n_subs": 5}, "J", "low"), "skill")
+
+    def test_hot_family_groups_variants(self):
+        sess = {}
+        for i in range(8):
+            tail = ["git rev-parse --abbrev-ref HEAD", "git diff --stat"][i % 2]
+            sig = "bash:git status --short && head <N> && git log --oneline <N> && " + tail
+            sess["h%d" % i] = [_ev(sig, "git", exact=sig)]
+        hot = mine_sequences.hot_commands(_DS(sess), {"min_occurrences": 3, "min_sessions": 2})
+        self.assertEqual(len(hot), 1)
+        self.assertEqual(hot[0]["sig_variants"], 2)
+        self.assertEqual(hot[0]["occurrences"], 8)
+        self.assertEqual(score.classify(hot[0]), "D2")   # read-only family -> one union script
+
     def test_risk(self):
         self.assertEqual(score.risk({"steps": ["bash:git push origin x"], "intents": ["git"]}, {"risk_patterns": r"\bgit push\b"}), "high")
         self.assertEqual(score.risk({"steps": ["bash:wrangler deploy"], "intents": ["deploy"]}, {}), "high")

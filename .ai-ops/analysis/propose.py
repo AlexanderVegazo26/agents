@@ -14,6 +14,7 @@ import shutil
 import time
 
 from common import REPO, ROOT, PROPOSALS, REGISTRY, config, load_json, write_json
+from score import INLINE_CODE
 
 TODAY = time.strftime("%Y-%m-%d")
 
@@ -157,9 +158,23 @@ def _write(pid, kind, md, files, manifest):
         f.write("\n".join(md) + "\n")
 
 
+def _taken(path):
+    """A target path already used by the repo or by another pending proposal."""
+    if os.path.exists(os.path.join(REPO, path)):
+        return True
+    for m in list_proposals():
+        if path in (m.get("targets") or []):
+            return True
+    return False
+
+
 def _script_proposal(p, errors):
     name = _name_for(p)
     sd = _script_dir()
+    base, i = name, 2
+    while _taken("%s/%s.sh" % (sd, name)):
+        name = "%s-%d" % (base, i)
+        i += 1
     path = "%s/%s.sh" % (sd, name)
     kes = [e for e in errors if e["error_sig_hash"] in set(p.get("repeated_errors") or [])]
     script, authored = _draft_script(p, name, kes)
@@ -293,9 +308,12 @@ def generate(res):
             continue
         if st in ("promoted", "retired") or (st == "proposed" and p["id"] in existing):
             continue
+        if p.get("action") == "observe":
+            continue
         acts = [s for s in p["steps"] if s != "explore"]
-        if p["class"] == "J" and all(s.split(":", 1)[0] in ("edit", "write", "subagent", "tool", "skill", "mcp", "read", "search", "http") for s in acts):
-            continue  # pure editing/agent chatter: nothing reusable to capture
+        if p["class"] == "J" and all(s.split(":", 1)[0] in ("edit", "write", "subagent", "tool", "skill", "mcp", "read", "search", "http")
+                                     or INLINE_CODE.search(s) for s in acts):
+            continue  # editing, inline programs, agent chatter: nothing reusable to capture
         if p["class"] == "J" and p["kind"] == "hot":
             continue
         if p["action"] in ("script", "compact-wrapper"):

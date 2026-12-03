@@ -41,6 +41,7 @@
   "median_tokens": 4117,
   "n_actions": 2,
   "n_sessions": 3,
+  "n_subs": 2,
   "occurrences": 5,
   "priority": 2778,
   "repeated_errors": [],
@@ -86,6 +87,7 @@
     ]
    }
   ],
+  "family": "bash:python3 - <<<HEREDOC>",
   "freq_30d": 5.0,
   "hash": "531872f0f47e",
   "id": "P-0002",
@@ -100,6 +102,7 @@
   "median_tokens": 1696,
   "n_actions": 1,
   "n_sessions": 6,
+  "n_subs": 1,
   "occurrences": 10,
   "priority": 2289,
   "repeated_errors": [],
@@ -112,12 +115,16 @@
    "edf415c2-7720-4a02-93ea-a626c1ac0282",
    "ff856302-ca77-42b9-823b-4406c583c1df"
   ],
+  "sig_variants": 1,
   "status": "candidate",
   "steps": [
    "bash:python3 - <<<HEREDOC>"
   ],
   "success_rate": 1.0,
   "updated": "2026-12-03",
+  "variants": [
+   "bash:python3 - <<<HEREDOC>"
+  ],
   "varying_slots": {},
   "view": "single"
  },
@@ -147,6 +154,7 @@
     ]
    }
   ],
+  "family": "bash:cat > <PATH.py> <<<HEREDOC> && python3 -I <PATH.py>",
   "freq_30d": 3.0,
   "hash": "164d1777feff",
   "id": "P-0003",
@@ -161,6 +169,7 @@
   "median_tokens": 2217,
   "n_actions": 1,
   "n_sessions": 3,
+  "n_subs": 2,
   "occurrences": 6,
   "priority": 1795,
   "repeated_errors": [],
@@ -170,12 +179,16 @@
    "bc899e84-1344-4d0a-bfad-0a32df7e1fb1",
    "f5298313-3f4e-4f7b-8359-60e5f8639107"
   ],
+  "sig_variants": 1,
   "status": "candidate",
   "steps": [
    "bash:cat > <PATH.py> <<<HEREDOC> && python3 -I <PATH.py>"
   ],
   "success_rate": 1.0,
   "updated": "2026-12-03",
+  "variants": [
+   "bash:cat > <PATH.py> <<<HEREDOC> && python3 -I <PATH.py>"
+  ],
   "varying_slots": {
    "0.0": [
     "/tmp/claude-1000/q/summ2.py",
@@ -236,6 +249,7 @@
   "median_tokens": 1100,
   "n_actions": 2,
   "n_sessions": 2,
+  "n_subs": 2,
   "occurrences": 9,
   "priority": 1336,
   "repeated_errors": [],
@@ -305,6 +319,7 @@
   "median_tokens": 705,
   "n_actions": 2,
   "n_sessions": 2,
+  "n_subs": 2,
   "occurrences": 3,
   "priority": 285,
   "repeated_errors": [],

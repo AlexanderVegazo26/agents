@@ -15,7 +15,7 @@ def main(inp):
         return None
     import index
     idx = index.load()
-    if not (idx.get("first_sig") or idx.get("known_bad")):
+    if not (idx.get("first_sig") or idx.get("families") or idx.get("known_bad")):
         return None
     cmd = str((inp.get("tool_input") or {}).get("command") or "")
     if not cmd:
@@ -28,10 +28,13 @@ def main(inp):
                 break
         except re.error:
             continue
-    if not reason and idx.get("first_sig"):
+    if not reason and (idx.get("first_sig") or idx.get("families")):
         from normalize import bash_signature
         sig = bash_signature(cmd)["sig"]
-        hit = idx["first_sig"].get(sig)
+        hit = idx.get("first_sig", {}).get(sig)
+        if not hit and idx.get("families"):
+            fam = "bash:" + " && ".join(sig.split(":", 1)[-1].split(" && ")[:3])
+            hit = idx["families"].get(fam)
         if hit and os.path.basename(hit["script"]) not in cmd:
             reason = ("ai-ops: this is step 1 of procedure %s, which `%s` runs whole (cheaper, guards known errors). "
                       "Prefer the script.") % (hit["pattern"], hit["script"])

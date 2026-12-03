@@ -39,7 +39,7 @@ def build():
     scripts = load_json(os.path.join(REGISTRY, "scripts.json"), []) or []
     skills = load_json(os.path.join(REGISTRY, "skills.json"), []) or []
     patterns = {p["id"]: p for p in load_json(os.path.join(REGISTRY, "patterns.json"), []) or []}
-    idx = {"v": 1, "errors": {}, "error_tokens": [], "first_sig": {}, "known_bad": [], "terms": {}, "refs": {},
+    idx = {"v": 1, "errors": {}, "error_tokens": [], "first_sig": {}, "known_bad": [], "terms": {}, "refs": {}, "families": {},
            "known_hashes": sorted(e["error_sig_hash"] for e in errors if e.get("error_sig_hash"))}
     for e in errors:
         if not (e.get("repeated") or e.get("cause")):
@@ -54,10 +54,12 @@ def build():
         idx["refs"][ref] = "%s (`%s`)" % (s.get("purpose", "")[:80], s["path"])
         for pid in s.get("replaces_patterns") or []:
             p = patterns.get(pid)
-            if p and p.get("class") in ("D0", "D1") and p.get("steps"):
+            if p and p.get("class") in ("D0", "D1", "D2") and p.get("steps"):
                 first = next((x for x in p["steps"] if x != "explore"), None)
                 if first:
                     idx["first_sig"][first] = {"script": s["path"], "pattern": pid}
+                if p.get("family"):  # hot-command family: any variant sharing the first sub-commands
+                    idx["families"][p["family"]] = {"script": s["path"], "pattern": pid}
         for t in terms(s["name"].replace("-", " ") + " " + s.get("purpose", "") + " " + " ".join(s.get("keywords") or [])):
             idx["terms"].setdefault(t, []).append(ref)
     for s in skills:
