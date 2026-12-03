@@ -384,30 +384,44 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
   builds are unaffected.
 - **`/sdlc-feature`: CI inside the loop, opt-in, and a red CI's repair stays
   local.** `args.ciCommand` (the caller's own command, opaque; it may push and
-  wait for CI) runs **once** after the repair loop on a checkout build, under
+  wait for CI) runs **once** after the repair loop, and only on a checkout build
+  with stage commits, a run directory and a recorded Test commit (anything else,
+  `"commitStages": false` included, is skipped with a reason), under
   `args.ciTimeoutMinutes` (default 45, 0.5 to 120). One step starts it detached
   and short poll steps read its files (`args.ciPollSeconds`, default 80, 15 to
   85, so a poll with its bounded process lookup and kill stays under the host
-  shell tool's 120 s default timeout); a resume reads the same files and never
-  starts a second command. The launcher kills the command's process tree at the
-  deadline itself; a poll never kills a process it cannot match to its own
-  launcher (a stale pid is "lost", `ci.unverified`), Windows tools are addressed
-  under `%SystemRoot%\System32`, and a start or status file that exists in a run
-  that is not a resume, or a start record without its commit or launcher start
-  time, is no result. Red or timed out is a blocking `ci red` finding: the last
-  8 KB of the log (its partial first line dropped, secrets redacted, every line
-  neutralised, cleaned again when a resume replays it) goes to the builders in a
-  content-fenced block and nowhere else, so no gate, error or `outcome.json`
-  carries log text. The builders make **one** CI repair, which is committed
-  locally and is **never pushed or re-run by the workflow** (team decision,
-  2026-12-02): a `ci.repair_local` gate says CI was red at which commit, that the
-  repair is committed at which commit and not pushed, and that a person reviews
-  it, pushes it and lets CI run. The repair is not bound as the verified commit,
-  so `verification.drift` names it too. `args.ciRepair: false` makes the first
-  red a `ci.red` gate. When the CI step returned nothing, its phase and
-  Readiness are both left failed, so a resume recomputes the readiness verdict
-  from the CI result it then gets. New phases `CI` and `CI repair`, a `ci` field
-  in `outcome.json` (`null` from the other workflows), and the record in
+  shell tool's 120 s default timeout). Before spawning, the start step records a
+  nonce in the run's manifest and writes it into the start record and, through
+  the launcher, the status; a resume uses the files only when they carry it, and
+  never starts a second command, even after a crash between spawning and writing
+  the start record. Leftover start, status, `.timedout`, config or launcher files
+  in a run that never started the command are no result. The launcher kills the
+  command's process tree at the deadline itself; a poll never kills a process it
+  cannot match to its own launcher (a stale pid is "lost", `ci.unverified`), and
+  Windows tools are addressed under `%SystemRoot%\System32`. Red or timed out is
+  a blocking `ci red` finding: the last 8 KB of the log (its partial first line
+  dropped, terminal escapes and format characters removed before redaction,
+  secrets redacted, every line neutralised, cleaned again when a resume replays
+  it) goes to the builders in a content-fenced block, and is kept, cleaned, in the
+  CI phase's record; no gate, error or `outcome.json` field carries log text, and
+  a status `signal` survives only as a signal name. The builders make **one** CI
+  repair, each seeing the earlier ones' reports neutralised and fenced. What it
+  did is read from git, not from the manifests: a repair that changed git
+  configuration or hooks is not committed, and neither is Readiness
+  (`ci.repair_tampered`); one that changed nothing is `ci.red`; otherwise it is
+  committed locally without the files the CI command itself wrote, and every
+  commit after the dispatch runs with an empty hooks directory. It is **never
+  pushed or re-run by the workflow** (team decision, 2026-12-02): `ci.repair_local`
+  says CI was red at which commit, which commit and files hold the repair, and
+  either that it is NOT pushed (the upstream checked with `git ls-remote` did not
+  move) or that its push status is unverified; an upstream that moved is
+  `ci.repair_pushed`. The repair is not bound as the verified commit, and a
+  resume keeps each replayed stage's recorded commit, so `verification.drift`
+  names the repair on a resume too. `args.ciRepair: false` makes the first red a
+  `ci.red` gate. When the CI step returned nothing, its phase and Readiness are
+  both left failed, so a resume recomputes the readiness verdict. The run
+  directory gets a `.gitignore` of `*`. New phases `CI` and `CI repair`, a `ci`
+  field in `outcome.json` (`null` from the other workflows), and the record in
   Readiness's evidence. Evidence: accessibility violations, a fixture collision
   between two spec files and a build killed by its time limit that only CI found,
   the morning after.
