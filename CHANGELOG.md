@@ -232,17 +232,37 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
   and then replayed Readiness from the cache, so the go/no-go still described the
   state after round 1. A recorded phase is now replayed only while nothing
   before it ran again in this attempt: the first phase that executes makes
-  everything recorded after it stale, and it is re-run. Readiness also records
-  the repair bound (`_shape` in its artifact), so a resume under a *lower* bound
-  re-assesses too. The superseded artifact is kept as
-  `superseded.phase-N-<title>.json` (evidence, and not matched by `phase-*.json`),
-  and the manifest lists each title once. (2) The Build of an approved run
-  legitimately edits `spec.md` (a project's rules ask it to propose new texts
-  there) and the stage commit keeps the edit, but a resume compared the file
-  with the hash recorded at approval and stopped with "spec.md changed since run
-  ... approved it". Each stage after Plan now records the hash `spec.md` had when
-  it ended (`specAfter`) and a resume compares with the last such record, so an
-  edit by a person after the run stopped is still refused. `plan.md` is
+  everything recorded after it stale (the CI run, the CI repair and Readiness
+  included), and it is re-run. A stage that was replayed reuses its recorded
+  commit; one that re-runs commits fresh. A superseded CI result also frees its
+  start record, so the command runs again on the new commit (a result that was
+  lost or whose command could not be stopped is not freed: that command may still
+  be running). Readiness records what the repair loop handed it (rounds, how it
+  ended, what stayed open, `_shape`), so a resume that reaches a different
+  outcome re-assesses and one that reaches the same outcome keeps the verdict.
+  A resume whose `maxRepairRounds` (or `repair: false`) is below the number of
+  repair rounds already made is refused, saying why and to resume with the
+  recorded bound or higher: those rounds are commits on the branch, and a
+  Readiness assessed without them would describe other code. The superseded
+  artifact is kept as `superseded.a<attempt>.phase-N-<title>.json` (evidence, not
+  matched by `phase-*.json`, never an overwrite of an earlier one; a record that
+  cannot be moved is kept and marked `superseded`), and the manifest lists each
+  title once. (2) The Build of an approved run legitimately edits `spec.md` (a
+  project's rules ask it to propose new texts there) and the stage commit keeps
+  the edit, but a resume compared the file with the hash recorded at approval and
+  stopped with "spec.md changed since run ... approved it". The step that records
+  each phase now hashes `spec.md` as the phase ends (`watchSha`, no extra step),
+  and a resume walks those hashes in order: a change inside a stage that builds
+  (Build, a repair round, the CI repair) is the run's own and moves the baseline,
+  provided nothing had changed the file before that stage began. A change during
+  or between other stages (Design, Test, Review, a re-verification) is never
+  attributed to the run, nor absorbed by a later stage's record, and an edit by a
+  person after the run stopped is refused as before. Limit: a person's edit made
+  inside a building stage's own window cannot be told from the builder's.
+  **Records made by an older runtime** carry no `watchSha`: such a run whose Build
+  edited `spec.md` still refuses to resume, and the way forward is a fresh run
+  with `approvedPlan: true` (or restoring the file to the approved version).
+  Their Readiness has no `_shape` and is replayed as before. `plan.md` is
   unchanged: the approved plan is settled before Build, an edit to it is still a
   `plan.edited` gate, and a resume still refuses it. Not ported: the
   `commandcode-suite/` and `.kimi-code/` runtimes have no run recorder or resume.

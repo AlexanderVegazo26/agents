@@ -269,23 +269,63 @@ class Run {
    * Those phases consumed the output of work that has just been redone (a
    * Readiness verdict written before a second repair round), so a later resume
    * must not replay them. Their artifacts are not deleted — a verdict that was
-   * once given is evidence — but renamed so nothing that reads `phase-*.json`
-   * counts them as part of the run.
+   * once given is evidence — but renamed, so nothing that reads `phase-*.json`
+   * counts them as part of the run. The new name carries the attempt and is
+   * never one that exists: a phase index is reused, so the same artifact name
+   * can be superseded again by a later resume, and an overwrite would destroy
+   * the evidence this is here to keep.
+   *
+   * A record whose artifact could not be renamed is kept, marked `superseded`:
+   * a resume does not replay it, and the manifest still names the file.
    */
   supersede(title, keep) {
     const stale = this.manifest.phases.filter(p => p.status === 'complete' && p.artifact &&
       (p.title === title || !keep.includes(p.title)))
+    const dropped = []
     for (const p of stale) {
-      try {
-        fs.renameSync(path.join(this.dir, p.artifact), path.join(this.dir, `superseded.${p.artifact}`))
-      } catch (e) {
-        if (e.code !== 'ENOENT') this._recordingFailed(`supersede ${p.artifact}`, e)
-      }
+      const rec = this._cache.get(p.title)
+      if (this._retire(p.artifact)) dropped.push(p)
+      else p.status = 'superseded'
       this._cache.delete(p.title)
       this.resumedPhases.delete(p.title)
+      // A CI result is the product of the code it ran on. When that code is redone, its start
+      // record would make the next start refuse ("already started for another commit"), so a
+      // definitive result frees it. A lost or unkillable run is NOT freed: that command may still
+      // be running, and a second one beside it is exactly what the start record prevents.
+      if (p.title === 'CI') this._retireCi(rec)
     }
-    if (stale.length) this.manifest.phases = this.manifest.phases.filter(p => !stale.includes(p))
+    if (dropped.length) this.manifest.phases = this.manifest.phases.filter(p => !dropped.includes(p))
     return stale.map(p => p.title)
+  }
+
+  /** Move a run-directory file to a name nothing has. Returns false only when a file that exists could not be moved. */
+  _retire(name) {
+    const from = path.join(this.dir, name)
+    if (!fs.existsSync(from)) return true
+    const stem = `superseded.a${this.attempt}.${name}`
+    let to = path.join(this.dir, stem)
+    const ext = path.extname(stem)
+    for (let i = 1; fs.existsSync(to); i++) to = path.join(this.dir, `${stem.slice(0, stem.length - ext.length)}.${i}${ext}`)
+    try {
+      fs.renameSync(from, to)
+      return true
+    } catch (e) {
+      this._recordingFailed(`supersede ${name}`, e)
+      return false
+    }
+  }
+
+  _retireCi(rec) {
+    const r = rec && rec.run && typeof rec.run === 'object' ? rec.run : null
+    const definitive = !!r && r.lost !== true && r.killFailed !== true && (Number.isInteger(r.exitCode) || r.timedOut === true)
+    if (!definitive) return
+    let names = []
+    try { names = fs.readdirSync(this.dir).filter(n => /^ci-1\./.test(n)) } catch (e) { names = [] }
+    for (const n of names) this._retire(n)
+    if (this.manifest.ciStarts) {
+      const { ['1']: _gone, ...rest } = this.manifest.ciStarts
+      this.manifest.ciStarts = rest
+    }
   }
 
   /**
@@ -295,7 +335,7 @@ class Run {
   startPhase(title) {
     this._phaseStartMs = Date.now()
     if (this.resumedPhases.has(title)) return
-    if (!this.manifest.phases.some(p => p.title === title)) {
+    if (!this.manifest.phases.some(p => p.title === title && p.status !== 'superseded')) {
       this.manifest.resumableFrom = title
       this._writeManifest()
     }

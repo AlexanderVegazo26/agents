@@ -869,6 +869,12 @@ function attemptsFor(label) {
 // --------------------------------------------------------------------------
 const REPLAYED = []       // phase titles actually served from the resume cache
 const EXECUTED = []       // phase titles this attempt ran for real (not replayed)
+// A file whose hash is taken, inside the phase-recording step itself, at the moment each
+// phase is recorded (artifact.watchSha). Set by a workflow that needs to know what a file
+// held at the end of every phase; null otherwise. No extra step, no extra model call.
+let PHASE_WATCH = null
+/** True when this attempt served the phase from the resume cache (it did not run). */
+const wasReplayed = title => REPLAYED.includes(title)
 const OUTPUTS = []        // every agent result, for the CHG-16 reducer
 const BREAKER_ENTRIES = []
 
@@ -996,12 +1002,19 @@ if (tripped) {
     run.failPhase(carried.from, 'its failures counted toward the breaker trip in ' + title)
   }
 } else {
+  if (input.watch) {
+    // What the watched file holds as this phase ends: read here, in the step that records the phase.
+    try {
+      const b = require('fs').readFileSync(input.watch)
+      if (b.length) input.artifact.watchSha = require('crypto').createHash('sha256').update(b).digest('hex')
+    } catch (e) { /* absent or unreadable: no hash is recorded, and a resume treats that as no information */ }
+  }
   // The phase just ran for real, so whatever a resume cached after it was
   // computed from output that no longer exists; input.keep names what is still good.
   run.completePhase(title, input.artifact, { keep: input.keep })
   if (${JSON.stringify(nextPhase)}) run.startPhase(${JSON.stringify(nextPhase)})
 }
-process.stdout.write(JSON.stringify({ tripped: tripped, info: breaker.trippedInfo(title), entry: breaker.asBlockedEntry(title) }))`, undefined, { artifact, failed, carried: carried || null, keep: [...REPLAYED, ...EXECUTED] })
+process.stdout.write(JSON.stringify({ tripped: tripped, info: breaker.trippedInfo(title), entry: breaker.asBlockedEntry(title) }))`, undefined, { artifact, failed, carried: carried || null, keep: [...REPLAYED, ...EXECUTED], watch: PHASE_WATCH })
   if (!r) {
     // The phase bridge was lost or its output discarded. The breaker must not
     // depend on it (QA round 3: a tampered phase output let a run with every

@@ -306,9 +306,9 @@ test('completePhase with keep drops every recorded phase the caller did not vouc
   assert.deepStrictEqual(m.phases.map(p => p.title), ['Plan', 'Build', 'Repair 1', 'Repair 2'])
   assert.ok(!resumed.wasResumed('Readiness') && resumed.resumed('Readiness') === undefined, 'the stale phase is still in the cache')
   const files = fs.readdirSync(run.dir)
-  assert.ok(files.includes('superseded.phase-4-readiness.json'), files.join(','))
+  assert.ok(files.includes('superseded.a1.phase-4-readiness.json'), files.join(','))
   assert.ok(!files.includes('phase-4-readiness.json'), 'the stale artifact still looks like a phase of the run')
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(run.dir, 'superseded.phase-4-readiness.json'), 'utf8')).token, 'old-Readiness')
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(run.dir, 'superseded.a1.phase-4-readiness.json'), 'utf8')).token, 'old-Readiness')
   // Phases it vouched for are untouched.
   assert.ok(resumed.wasResumed('Repair 1') && files.includes('phase-3-repair-1.json'))
 })
@@ -323,6 +323,67 @@ test('completePhase with keep replaces the earlier record of the SAME title, onc
   assert.strictEqual(art.token, 'new-Readiness')
   const again = openRun({ workflow: 'sdlc-feature', cwd, resumeFrom: run.runId, logger: quiet })
   assert.strictEqual(again.resumed('Readiness').token, 'new-Readiness', 'a later resume replays the NEW record')
+})
+
+test('superseding the same artifact name twice never overwrites the first evidence (a phase index is reused)', () => {
+  const { cwd, run } = recordedRun(['Plan', 'Readiness'])
+  // Two resumes of one attempt, each re-running Readiness: the new record takes the same index and slug.
+  for (const n of [1, 2]) {
+    const resumed = openRun({ workflow: 'sdlc-feature', cwd, resumeFrom: run.runId, logger: quiet })
+    resumed.completePhase('Readiness', { token: `gen-${n}` }, { keep: ['Plan'] })
+  }
+  const files = fs.readdirSync(run.dir).filter(f => f.startsWith('superseded.')).sort()
+  assert.strictEqual(files.length, 2, files.join(','))
+  const tokens = files.map(f => JSON.parse(fs.readFileSync(path.join(run.dir, f), 'utf8')).token).sort()
+  assert.deepStrictEqual(tokens, ['gen-1', 'old-Readiness'], `an earlier superseded record was overwritten: ${files.join(',')}`)
+  // And across attempts the name says which attempt superseded it.
+  const next = openRun({ workflow: 'sdlc-feature', cwd, resumeFrom: run.runId, logger: quiet })
+  next.beginAttempt()
+  next.completePhase('Readiness', { token: 'gen-3' }, { keep: ['Plan'] })
+  const all = fs.readdirSync(run.dir).filter(f => f.startsWith('superseded.'))
+  assert.ok(all.some(f => /^superseded\.a2\./.test(f)) && all.length === 3, all.join(','))
+})
+
+test('a record whose artifact cannot be moved is kept, marked superseded, and never replayed', () => {
+  const { cwd, run } = recordedRun(['Plan', 'Build', 'Readiness'])
+  const resumed = openRun({ workflow: 'sdlc-feature', cwd, resumeFrom: run.runId, logger: quiet })
+  const real = fs.renameSync
+  fs.renameSync = (from, to) => {
+    if (/readiness/.test(String(from))) { const e = new Error('EPERM: operation not permitted'); e.code = 'EPERM'; throw e }
+    return real(from, to)
+  }
+  try {
+    resumed.completePhase('Repair 1', { token: 'new' }, { keep: ['Plan', 'Build'] })
+  } finally {
+    fs.renameSync = real
+  }
+  const m = JSON.parse(fs.readFileSync(path.join(run.dir, 'manifest.json'), 'utf8'))
+  const stale = m.phases.find(p => p.title === 'Readiness')
+  assert.ok(stale && stale.status === 'superseded' && stale.artifact === 'phase-3-readiness.json', JSON.stringify(m.phases))
+  assert.ok(fs.existsSync(path.join(run.dir, 'phase-3-readiness.json')), 'the evidence file is gone')
+  assert.ok(resumed.recordingErrors.some(e => /supersede phase-3-readiness\.json/.test(e)), resumed.recordingErrors.join(';'))
+  const again = openRun({ workflow: 'sdlc-feature', cwd, resumeFrom: run.runId, logger: quiet })
+  assert.strictEqual(again.resumed('Readiness'), undefined, 'a superseded record was replayed')
+  assert.ok(again.resumed('Repair 1'))
+})
+
+test('superseding CI frees its start record only when the result was definitive', () => {
+  for (const [lost, definitive] of [[false, true], [true, false]]) {
+    const cwd = tmpRepo()
+    const run = openRun({ workflow: 'sdlc-feature', cwd, logger: quiet })
+    run.startPhase('Plan'); run.completePhase('Plan', {})
+    run.noteCiStart(1, { nonce: 'n', ranOn: 'a'.repeat(40), at: 1 })
+    run.completePhase('CI', { run: { exitCode: lost ? null : 0, lost } })
+    fs.writeFileSync(path.join(run.dir, 'ci-1.start.json'), '{}')
+    fs.writeFileSync(path.join(run.dir, 'ci-1.log'), 'x')
+    const resumed = openRun({ workflow: 'sdlc-feature', cwd, resumeFrom: run.runId, logger: quiet })
+    resumed.completePhase('Repair 2', {}, { keep: ['Plan'] })
+    const m = JSON.parse(fs.readFileSync(path.join(run.dir, 'manifest.json'), 'utf8'))
+    const files = fs.readdirSync(run.dir)
+    assert.strictEqual(!(m.ciStarts && m.ciStarts['1']), definitive, `ciStarts after superseding (lost=${lost}): ${JSON.stringify(m.ciStarts)}`)
+    assert.strictEqual(files.includes('ci-1.start.json'), !definitive, files.join(','))
+    assert.strictEqual(files.some(f => /^superseded\.a1\.ci-1\.log/.test(f)), definitive, files.join(','))
+  }
 })
 
 test('without keep a replayed phase is still not recorded again (the in-process replay API)', () => {
