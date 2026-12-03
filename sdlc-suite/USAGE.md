@@ -233,10 +233,16 @@ loop and before Readiness:
   Readiness are left failed, so a resume re-reads the command's files and
   recomputes the readiness verdict from what it finds. A resume also keeps the
   evidence bound to the commits the earlier attempt recorded for each replayed
-  stage (`stage-commits.json` in the run directory) — a recorded commit is reused
-  only when it is on the branch's history and carries that stage's own commit
-  subject — never to a HEAD that already holds the CI repair, so the drift check
-  still names the repair.
+  stage (`stage-commits.json` in the run directory). Every stage commit's body
+  carries `Run: <runId>` and `Stage: <stage>` lines, which a hook rewriting the
+  subject leaves alone. A recorded commit is reused only when it is an ancestor
+  of HEAD and carries this run's `Run:` line and that stage's `Stage:` line (an
+  empty stage's record, which names an earlier stage's commit, needs the
+  ancestry and this run's `Run:` line). When the record fails that, the stage's
+  commit is looked for on the branch by those two lines; when none is found the
+  stage's evidence is left unbound and a `verification.errors` entry says so —
+  never bound to a HEAD that already holds the CI repair, so the drift check
+  still names the repair whenever the evidence is bound.
 - **Write the command so it can be polled.** It should be bounded: push, wait for
   the CI result of that exact commit, exit non-zero on red, and give up on its
   own well before `ciTimeoutMinutes`. Do not make it start a deployment.
@@ -276,11 +282,19 @@ loop and before Readiness:
     named. Every commit after the repair is dispatched runs with a fresh empty
     hooks directory in the OS temp directory and no fsmonitor.
 
-  On every one of those branches the remotes are read again. If any head or tag
-  on any remote changed, a `ci.repair_pushed` gate names the refs: this workflow
-  pushes nothing, so something else did. Otherwise the gate says "no ref on
+  On every one of those branches the remotes are read again — except after
+  tampering, when they are not read at all (a tampered `core.sshCommand`,
+  credential helper or URL rewrite would run), and the push status is
+  unverified. A head or tag that moved to a commit found here and built on the
+  commit the repair started from raises a `ci.repair_pushed` gate naming it:
+  this workflow pushes nothing, so something else did. Other movement (a
+  teammate's branch, a tag or `gh-pages` that CI made) is named as unrelated ref
+  movement and does not change the outcome. Otherwise the gate says "no ref on
   `<remotes>` changed while the repair ran" — never more than that — or that the
-  push status is unverified (no remote, or `git ls-remote` failed). Readiness is
+  push status is unverified (no remote, or `git ls-remote` failed). When the
+  check after the repair commit did not run, a `ci.repair_unchecked` gate says
+  the repair is committed and that configuration, hooks and the remotes were not
+  checked again. Readiness is
   told what the gate says and classifies the repair Claimed-not-verified; it runs
   after the workflow's last check, so nothing re-checks the repository after it.
   The repair is not bound as the verified commit, so the delivered-equals-verified

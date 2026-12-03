@@ -382,6 +382,15 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
   schema gains an optional `siblingCases` (`finding`, `class`, `cases[{case,
   test}]`), kept in each repair round's record, which Readiness sees. Ordinary
   builds are unaffected.
+- **Workflow bridge steps no longer resolve programs from the repository
+  directory on Windows.** Every workflow's bridge sets
+  `NoDefaultCurrentDirectoryInExePath=1` for its own process, so a `git.exe` (or
+  any bare tool name) planted in the repository root is never what runs. The
+  flag only steers the bridge's own lookups: every command run on the caller's
+  behalf — `/sdlc-maintain` health commands, `/sdlc-feature`'s CI command, and the
+  repository's own hooks during the stage commits before a CI repair — gets the
+  caller's own value back, so `gradlew`, `mvnw` or `build.cmd` in the repository
+  root still resolve.
 - **`/sdlc-feature`: CI inside the loop, opt-in, and a red CI's repair stays
   local.** `args.ciCommand` (the caller's own command, opaque; it may push and
   wait for CI) runs **once** after the repair loop, and only on a checkout build
@@ -420,11 +429,14 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
   unverified. **This is detection, not a security boundary**: the repair builders
   keep Bash and git, and the gates and Readiness say a person inspects hooks,
   git config and nested repositories before pushing. The repair is not bound as
-  the verified commit, and a resume reuses each replayed stage's recorded commit
-  (only when it is on the branch with that stage's subject), so
-  `verification.drift` names the repair on a resume too. Bridge steps set
-  `NoDefaultCurrentDirectoryInExePath` so Windows never resolves `git` from the
-  repository; the CI command runs with the caller's own setting. `args.ciRepair:
+  the verified commit. Stage commits carry `Run:` and `Stage:` lines in their
+  body; a resume reuses a replayed stage's commit only when it is on the branch
+  and carries both (or finds it on the branch by them), and otherwise leaves that
+  stage's evidence unbound instead of binding it to the current HEAD, so
+  `verification.drift` names the repair on a resume too. A moved remote ref counts
+  as the repair's push only when it points at a commit built on the verified one;
+  other movement is reported as unrelated. A repair whose post-commit check did
+  not run is `ci.repair_unchecked`. `args.ciRepair:
   false` makes the first red a
   `ci.red` gate. When the CI step returned nothing, its phase and Readiness are
   both left failed, so a resume recomputes the readiness verdict. The run
