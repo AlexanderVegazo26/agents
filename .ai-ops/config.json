@@ -101,5 +101,5 @@
       "cache_read": 0.1
     }
   },
-  "mirror_agents_md": false
+  "mirror_agents_md": true
 }

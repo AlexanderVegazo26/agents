@@ -122,6 +122,9 @@ def main():
         # header + "\n\n" + canon.strip() + "\n".
         expected = canon.strip() + "\n"
         body = lines[2] if header_ok else root_text
+        # generate_trees.py carries over the .ai-ops managed block (local tooling, not plugin
+        # content) after the body; it is not part of the canonical source.
+        body = re.sub(r"\n<!-- ai-ops:begin -->.*?<!-- ai-ops:end -->\n\Z", "", body, flags=re.S)
         if not header_ok:
             print(f"FAIL {ROOT_AGENTS.name}: missing the GENERATED header — regenerate")
             ok = False

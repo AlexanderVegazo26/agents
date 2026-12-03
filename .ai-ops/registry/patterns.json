@@ -2,6 +2,77 @@
  {
   "action": "skill",
   "class": "J",
+  "error_sigs": [
+   "9c9db049ee8d"
+  ],
+  "est_tokens_saved_30d": 10713,
+  "exact_variants": 19,
+  "examples": [
+   {
+    "session": "2ce12c82-8d1b-48fc-a69c-d2a98af0d648",
+    "steps": [
+     "python3 - <<'EOF'\nimport sqlite3,os\ndb=sqlite3.connect(f\"file:{os.path.expanduser('~/.hermes/state.db')}?mode=ro\",uri=True)\nprint([r[1] for r in db.execute(\"pragma table_info(sessions)\")])\nrows=db.execute(\"select id,source,started_at,ended_at from sessions where source='telegram' order by started_at"
+    ]
+   },
+   {
+    "session": "2ce12c82-8d1b-48fc-a69c-d2a98af0d648",
+    "steps": [
+     "python3 - <<'EOF'\nimport json,urllib.request,datetime as d\nnow=d.datetime.now(d.timezone.utc)\nfor p in [\"aider-ce\",\"aider-chat\"]:\n    try: j=json.load(urllib.request.urlopen(f\"https://pypi.org/pypi/{p}/json\"))\n    except Exception as e: print(p,\"ERR\",e); continue\n    rel=sorted(((min(f[\"upload_time_"
+    ]
+   },
+   {
+    "session": "2ce12c82-8d1b-48fc-a69c-d2a98af0d648",
+    "steps": [
+     "python3 - <<'EOF'\nimport json,urllib.request,datetime as d\nnow=d.datetime.now(d.timezone.utc)\nj=json.load(urllib.request.urlopen(\"https://pypi.org/pypi/cecli-dev/json\"))\nprint(j[\"info\"][\"summary\"][:100],\"| req\",j[\"info\"][\"requires_python\"],\"|\",j[\"info\"][\"license\"],\"|\",j[\"info\"][\"project_urls\"])\nrel="
+    ]
+   }
+  ],
+  "family": "bash:python3 - <<<HEREDOC>",
+  "freq_30d": 9.5,
+  "hash": "531872f0f47e",
+  "id": "P-0002",
+  "intents": [
+   "run"
+  ],
+  "key": "bash:python3 - <<<HEREDOC>",
+  "kind": "hot",
+  "last_ts": 1796297909.353,
+  "median_duration_ms": 680,
+  "median_output_bytes": 326,
+  "median_tokens": 1253,
+  "n_actions": 1,
+  "n_sessions": 8,
+  "n_subs": 1,
+  "occurrences": 19,
+  "priority": 3043,
+  "repeated_errors": [],
+  "risk": "low",
+  "sessions": [
+   "2ce12c82-8d1b-48fc-a69c-d2a98af0d648",
+   "9cebb4b9-8e74-4644-8fff-15234f5f7287",
+   "a7227dec-0c48-4164-bdfc-3465712628b0",
+   "c7d47e32-2bb0-4370-b7d3-822b0c0abc2a",
+   "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9",
+   "edf415c2-7720-4a02-93ea-a626c1ac0282",
+   "ff856302-ca77-42b9-823b-4406c583c1df",
+   "hermes:20261002_185929_9acbf6d7"
+  ],
+  "sig_variants": 1,
+  "status": "candidate",
+  "steps": [
+   "bash:python3 - <<<HEREDOC>"
+  ],
+  "success_rate": 0.947,
+  "updated": "2026-12-03",
+  "variants": [
+   "bash:python3 - <<<HEREDOC>"
+  ],
+  "varying_slots": {},
+  "view": "single"
+ },
+ {
+  "action": "skill",
+  "class": "J",
   "error_sigs": [],
   "est_tokens_saved_30d": 9263,
   "exact_variants": 1,
@@ -60,73 +131,6 @@
   "updated": "2026-12-03",
   "varying_slots": {},
   "view": "full"
- },
- {
-  "action": "skill",
-  "class": "J",
-  "error_sigs": [],
-  "est_tokens_saved_30d": 7632,
-  "exact_variants": 10,
-  "examples": [
-   {
-    "session": "2ce12c82-8d1b-48fc-a69c-d2a98af0d648",
-    "steps": [
-     "python3 - <<'EOF'\nimport sqlite3,os\ndb=sqlite3.connect(f\"file:{os.path.expanduser('~/.hermes/state.db')}?mode=ro\",uri=True)\nprint([r[1] for r in db.execute(\"pragma table_info(sessions)\")])\nrows=db.execute(\"select id,source,started_at,ended_at from sessions where source='telegram' order by started_at"
-    ]
-   },
-   {
-    "session": "2ce12c82-8d1b-48fc-a69c-d2a98af0d648",
-    "steps": [
-     "python3 - <<'EOF'\nimport json,urllib.request,datetime as d\nnow=d.datetime.now(d.timezone.utc)\nfor p in [\"aider-ce\",\"aider-chat\"]:\n    try: j=json.load(urllib.request.urlopen(f\"https://pypi.org/pypi/{p}/json\"))\n    except Exception as e: print(p,\"ERR\",e); continue\n    rel=sorted(((min(f[\"upload_time_"
-    ]
-   },
-   {
-    "session": "2ce12c82-8d1b-48fc-a69c-d2a98af0d648",
-    "steps": [
-     "python3 - <<'EOF'\nimport json,urllib.request,datetime as d\nnow=d.datetime.now(d.timezone.utc)\nj=json.load(urllib.request.urlopen(\"https://pypi.org/pypi/cecli-dev/json\"))\nprint(j[\"info\"][\"summary\"][:100],\"| req\",j[\"info\"][\"requires_python\"],\"|\",j[\"info\"][\"license\"],\"|\",j[\"info\"][\"project_urls\"])\nrel="
-    ]
-   }
-  ],
-  "family": "bash:python3 - <<<HEREDOC>",
-  "freq_30d": 5.0,
-  "hash": "531872f0f47e",
-  "id": "P-0002",
-  "intents": [
-   "run"
-  ],
-  "key": "bash:python3 - <<<HEREDOC>",
-  "kind": "hot",
-  "last_ts": 1796282468.645,
-  "median_duration_ms": 681,
-  "median_output_bytes": 523,
-  "median_tokens": 1696,
-  "n_actions": 1,
-  "n_sessions": 6,
-  "n_subs": 1,
-  "occurrences": 10,
-  "priority": 2289,
-  "repeated_errors": [],
-  "risk": "low",
-  "sessions": [
-   "2ce12c82-8d1b-48fc-a69c-d2a98af0d648",
-   "9cebb4b9-8e74-4644-8fff-15234f5f7287",
-   "a7227dec-0c48-4164-bdfc-3465712628b0",
-   "c7d47e32-2bb0-4370-b7d3-822b0c0abc2a",
-   "edf415c2-7720-4a02-93ea-a626c1ac0282",
-   "ff856302-ca77-42b9-823b-4406c583c1df"
-  ],
-  "sig_variants": 1,
-  "status": "candidate",
-  "steps": [
-   "bash:python3 - <<<HEREDOC>"
-  ],
-  "success_rate": 1.0,
-  "updated": "2026-12-03",
-  "variants": [
-   "bash:python3 - <<<HEREDOC>"
-  ],
-  "varying_slots": {},
-  "view": "single"
  },
  {
   "action": "skill",
@@ -211,71 +215,72 @@
   "action": "skill",
   "class": "J",
   "error_sigs": [],
-  "est_tokens_saved_30d": 4455,
-  "exact_variants": 2,
+  "est_tokens_saved_30d": 4895,
+  "exact_variants": 3,
   "examples": [
    {
-    "session": "40b9ccf9-9dd7-487b-be41-776664cef2ac",
+    "session": "fe6d6913-320f-41db-92dd-3a8165ec6f8c",
     "steps": [
-     "edit:hermes-meetings/scripts/vexa_stream.py",
-     "edit:hermes-meetings/scripts/vexa_stream.py"
+     "edit:.hermes/plugins/sdlc/test_video_pipeline.py",
+     "edit:.hermes/plugins/sdlc/test_video_pipeline.py"
     ]
    },
    {
-    "session": "40b9ccf9-9dd7-487b-be41-776664cef2ac",
+    "session": "fe6d6913-320f-41db-92dd-3a8165ec6f8c",
     "steps": [
-     "edit:hermes-meetings/scripts/vexa_agent.py",
-     "edit:hermes-meetings/scripts/vexa_agent.py"
+     "edit:.hermes/plugins/sdlc/video_pipeline.py",
+     "edit:.hermes/plugins/sdlc/test_video_pipeline.py"
     ]
    },
    {
-    "session": "40b9ccf9-9dd7-487b-be41-776664cef2ac",
+    "session": "hermes:20261002_185929_9acbf6d7",
     "steps": [
-     "edit:hermes-meetings/scripts/vexa_agent.py",
-     "edit:hermes-meetings/scripts/vexa_agent.py"
+     "edit:.hermes/plugins/project_manager/pm_core.py",
+     "edit:.hermes/plugins/project_manager/pm_core.py"
     ]
    }
   ],
-  "freq_30d": 4.5,
-  "hash": "9fcced46194f",
-  "id": "P-0004",
+  "freq_30d": 1.5,
+  "hash": "9b205583dea9",
+  "id": "P-0006",
   "intents": [
    "edit"
   ],
-  "key": "edit:hermes-meetings/scripts/*.py ⟶ edit:hermes-meetings/scripts/*.py",
+  "key": "edit:.hermes/plugins/*.py ⟶ edit:.hermes/plugins/*.py",
   "kind": "sequence",
-  "last_ts": 1796088990.812,
-  "median_duration_ms": 9617,
-  "median_tokens": 1100,
+  "last_ts": 1795587530.996,
+  "median_duration_ms": 1359,
+  "median_tokens": 3626,
   "n_actions": 2,
   "n_sessions": 2,
   "n_subs": 2,
-  "occurrences": 9,
-  "priority": 1336,
+  "occurrences": 3,
+  "priority": 1468,
   "repeated_errors": [],
   "risk": "low",
   "sessions": [
-   "40b9ccf9-9dd7-487b-be41-776664cef2ac",
-   "d6aef50f-e50b-4644-9255-12a412de94ad"
+   "fe6d6913-320f-41db-92dd-3a8165ec6f8c",
+   "hermes:20261002_185929_9acbf6d7"
   ],
   "status": "candidate",
   "steps": [
-   "edit:hermes-meetings/scripts/*.py",
-   "edit:hermes-meetings/scripts/*.py"
+   "edit:.hermes/plugins/*.py",
+   "edit:.hermes/plugins/*.py"
   ],
   "success_rate": 1.0,
   "updated": "2026-12-03",
   "varying_slots": {
    "0.0": [
-    "hermes-meetings/scripts/vexa_agent.py",
-    "hermes-meetings/scripts/vexa_stream.py"
+    ".hermes/plugins/sdlc/test_video_pipeline.py",
+    ".hermes/plugins/sdlc/video_pipeline.py",
+    ".hermes/plugins/project_manager/pm_core.py"
    ],
    "1.0": [
-    "hermes-meetings/scripts/vexa_agent.py",
-    "hermes-meetings/scripts/vexa_stream.py"
+    ".hermes/plugins/sdlc/test_video_pipeline.py",
+    ".hermes/plugins/project_manager/pm_core.py"
    ]
   },
-  "view": "full"
+  "view": "gapped"
  },
  {
   "action": "skill",
@@ -346,5 +351,373 @@
    ]
   },
   "view": "full"
+ },
+ {
+  "action": "skill",
+  "class": "J",
+  "error_sigs": [],
+  "est_tokens_saved_30d": 0,
+  "exact_variants": 4,
+  "examples": [
+   {
+    "session": "40b9ccf9-9dd7-487b-be41-776664cef2ac",
+    "steps": [
+     "edit:hermes-meetings/scripts/vexa_stream.py",
+     "edit:hermes-meetings/scripts/vexa_stream.py"
+    ]
+   },
+   {
+    "session": "40b9ccf9-9dd7-487b-be41-776664cef2ac",
+    "steps": [
+     "edit:hermes-meetings/scripts/vexa_agent.py",
+     "edit:hermes-meetings/scripts/vexa_agent.py"
+    ]
+   },
+   {
+    "session": "40b9ccf9-9dd7-487b-be41-776664cef2ac",
+    "steps": [
+     "edit:hermes-meetings/scripts/vexa_agent.py",
+     "edit:hermes-meetings/scripts/vexa_agent.py"
+    ]
+   }
+  ],
+  "freq_30d": 11.0,
+  "hash": "9fcced46194f",
+  "id": "P-0004",
+  "intents": [
+   "edit"
+  ],
+  "key": "edit:hermes-meetings/scripts/*.py ⟶ edit:hermes-meetings/scripts/*.py",
+  "kind": "sequence",
+  "last_ts": 1796088990.812,
+  "median_duration_ms": 0,
+  "median_tokens": 0,
+  "n_actions": 2,
+  "n_sessions": 3,
+  "n_subs": 2,
+  "occurrences": 22,
+  "priority": 0,
+  "repeated_errors": [],
+  "risk": "low",
+  "sessions": [
+   "40b9ccf9-9dd7-487b-be41-776664cef2ac",
+   "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9",
+   "d6aef50f-e50b-4644-9255-12a412de94ad"
+  ],
+  "status": "candidate",
+  "steps": [
+   "edit:hermes-meetings/scripts/*.py",
+   "edit:hermes-meetings/scripts/*.py"
+  ],
+  "success_rate": 1.0,
+  "updated": "2026-12-03",
+  "varying_slots": {
+   "0.0": [
+    "hermes-meetings/scripts/vexa_agent.py",
+    "hermes-meetings/scripts/join_meeting.py",
+    "hermes-meetings/scripts/vexa_stream.py",
+    "hermes-meetings/scripts/vexa_cdp.py"
+   ],
+   "1.0": [
+    "hermes-meetings/scripts/vexa_agent.py",
+    "hermes-meetings/scripts/join_meeting.py",
+    "hermes-meetings/scripts/vexa_stream.py",
+    "hermes-meetings/scripts/vexa_cdp.py"
+   ]
+  },
+  "view": "full"
+ },
+ {
+  "action": "skill",
+  "class": "J",
+  "error_sigs": [
+   "9c9db049ee8d"
+  ],
+  "est_tokens_saved_30d": 0,
+  "exact_variants": 3,
+  "examples": [
+   {
+    "session": "a7227dec-0c48-4164-bdfc-3465712628b0",
+    "steps": [
+     "python3 - <<'EOF'\nimport json,glob,sys,sqlite3,os\nsys.path[:0]=[\".ai-ops/lib\"]\nf=[f for f in glob.glob(\".ai-ops/data/ingested/hermes*.jsonl\") if any('\"web_search\"' in l for l in open(f))][0]\ne=[json.loads(l) for l in open(f) if '\"web_search\"' in l][0]\nsid=e[\"session_id\"].split(\":\",1)[1]\ncon=sqlite3.",
+     "python3 - <<'EOF'\nimport sys,os\nsys.path[:0]=[\".ai-ops/lib\",\".ai-ops/analysis\"]\nimport harnesses, transcript\ns=harnesses.Session(\"hermes\",\"x\",\"~/Documents/repos/personal/agents\",trust_cwd=False)\nev=s.call(\"1\",\"web_search\",{\"query\":\"foo\"},1.0,s.cwd,explicit_cwd=False)\nprint(ev[\"in_repo\"], ev[\"sig\"])\n"
+    ]
+   },
+   {
+    "session": "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9",
+    "steps": [
+     "python3 - <<'PYEOF' 2>&1 | tail -14\nimport sys, time, re\nsys.path.insert(0, '.')\nimport vexa_agent as A\nfrom vexa_stream import LiveTranscript\n\nsystem = (open(A.PERSONA_FILE).read() + \"\\n\\n\" + A.RULES).strip()\nprint(\"persona bytes:\", len(system))\nwith LiveTranscript(24, start=\"0-0\") as live:\n    for",
+     "timeout 280 python3 - <<'PYEOF' 2>&1 | tail -10\nimport sys, time\nsys.path.insert(0, '.')\nimport vexa_agent as A\nfrom vexa_stream import LiveTranscript\nsystem = (open(A.PERSONA_FILE).read() + \"\\n\\n\" + A.RULES).strip()\nprint(\"persona bytes:\", len(system))\ndeadline = time.time() + 240\nwith LiveTranscri"
+    ]
+   },
+   {
+    "session": "hermes:20261002_185929_9acbf6d7",
+    "steps": [
+     "python3 - <<'PY'\nimport urllib.request, urllib.error\nUA_B=\"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36\"\ndef try_url(url, ua):\n    try:\n        req=urllib.request.Request(url, headers={\"User-Agent\":ua,\"Accept\":\"*/*\"})\n        d=urllib.request.urlope",
+     "python3 - <<'PY'\nimport urllib.request, urllib.error\nUA_B=\"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36\"\ndef check(url):\n    try:\n        req=urllib.request.Request(url, headers={\"User-Agent\":UA_B,\"Accept\":\"*/*\"})\n        d=urllib.request.urlopen(re"
+    ]
+   }
+  ],
+  "freq_30d": 1.5,
+  "hash": "c9ef80ee8b6e",
+  "id": "P-0007",
+  "intents": [
+   "run"
+  ],
+  "key": "bash:python3 - <<<HEREDOC> ⟶ bash:python3 - <<<HEREDOC>",
+  "kind": "sequence",
+  "last_ts": 1796297901.634,
+  "median_duration_ms": 685,
+  "median_tokens": 0,
+  "n_actions": 2,
+  "n_sessions": 3,
+  "n_subs": 2,
+  "occurrences": 3,
+  "priority": 0,
+  "repeated_errors": [],
+  "risk": "low",
+  "sessions": [
+   "a7227dec-0c48-4164-bdfc-3465712628b0",
+   "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9",
+   "hermes:20261002_185929_9acbf6d7"
+  ],
+  "status": "candidate",
+  "steps": [
+   "bash:python3 - <<<HEREDOC>",
+   "bash:python3 - <<<HEREDOC>"
+  ],
+  "success_rate": 0.667,
+  "updated": "2026-12-03",
+  "varying_slots": {},
+  "view": "full"
+ },
+ {
+  "action": "skill",
+  "class": "J",
+  "error_sigs": [
+   "e734195af506"
+  ],
+  "est_tokens_saved_30d": 0,
+  "exact_variants": 10,
+  "examples": [
+   {
+    "session": "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9",
+    "steps": [
+     "python3 - <<'EOF'\nimport pathlib, re\np = pathlib.Path(\"vexa_agent.py\")\ns = p.read_text()\n# the CLI flag\ns = s.replace(\n  '    ap.add_argument(\"--dry-run\", action=\"store_true\", help=\"decide, but never speak\")',\n  '    ap.add_argument(\"--wait-for-bot\", type=int, default=600,\\n'\n  '                    "
+    ]
+   },
+   {
+    "session": "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9",
+    "steps": [
+     "python3 - <<'EOF'\nimport pathlib\np = pathlib.Path(\"vexa_agent.py\"); s = p.read_text()\ns = s.replace(\n  \"        # Do not think twice in a row: one decision per beat.\\n        if now - last_decision < args.beat:\\n            time.sleep(args.poll)\\n            continue\",\n  \"        # Do not think twic"
+    ]
+   },
+   {
+    "session": "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9",
+    "steps": [
+     "python3 - <<'PYEOF'\nimport pathlib\np = pathlib.Path(\"vexa_agent.py\"); s = p.read_text()\n\n# 1. the mic: unmute before speaking, remute after (Meet joins the bot muted, and the\n#    user needs to SEE it unmuted while it talks).\nold = \"\"\"                    if not args.no_speak:\n                       "
+    ]
+   }
+  ],
+  "family": "bash:python3 - <<<HEREDOC> && python3 -m py_compile <PATH.py> && echo <STR>",
+  "freq_30d": 5.0,
+  "hash": "40b9bca681a6",
+  "id": "P-0008",
+  "intents": [
+   "run"
+  ],
+  "key": "bash:python3 - <<<HEREDOC> && python3 -m py_compile <PATH.py> && echo <STR> …(7 variants)",
+  "kind": "hot",
+  "last_ts": 1796064158.187,
+  "median_duration_ms": 0,
+  "median_output_bytes": 231,
+  "median_tokens": 0,
+  "n_actions": 1,
+  "n_sessions": 2,
+  "n_subs": 5,
+  "occurrences": 10,
+  "priority": 0,
+  "repeated_errors": [],
+  "risk": "low",
+  "sessions": [
+   "40b9ccf9-9dd7-487b-be41-776664cef2ac",
+   "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9"
+  ],
+  "sig_variants": 7,
+  "status": "candidate",
+  "steps": [
+   "bash:python3 - <<<HEREDOC> && python3 -m py_compile <PATH.py> && echo <STR> && grep -n <STR> <PATH.py> && head <N>"
+  ],
+  "success_rate": 0.9,
+  "updated": "2026-12-03",
+  "variants": [
+   "bash:python3 - <<<HEREDOC> && python3 -m py_compile <PATH.py> && echo <STR> && grep -n <STR> <PATH.py> && head <N>",
+   "bash:python3 - <<<HEREDOC> && python3 -m py_compile <PATH.py> && echo <STR> && python3 <PATH.py> <URL:share.gemini.google> && cut -c1-100 && head <N> && echo <STR> && python3 <PATH.py> <STR> && grep -c <STR> && python3 <PATH.py> <STR> && grep -c <STR>",
+   "bash:python3 - <<<HEREDOC> && python3 -m py_compile <PATH.py> && echo <STR> && echo <STR> && python3 <PATH.py> mic --state on 2>&1 && head <N>",
+   "bash:python3 - <<<HEREDOC> && python3 -m py_compile <PATH.py> && echo <STR> && echo <STR> && python3 <PATH.py> mic --state on 2>&1 && head <N> && echo <STR> && python3 <PATH.py> mic --state off 2>&1 && head <N>",
+   "bash:python3 - <<<HEREDOC> && python3 -m py_compile <PATH.py> && echo <STR> && python3 <PATH.py> <N> --seconds <N> 2>&1 && head <N>"
+  ],
+  "varying_slots": {
+   "0.2": [
+    "wait-for-bot|seen_bot = False",
+    "last_decision",
+    "set_mic|TELEGRAM_TARGET|mute-after",
+    "live.get|LiveTranscript|looks_like_echo|said_text"
+   ],
+   "0.4": [
+    "-4",
+    "-5",
+    "-8",
+    "-10"
+   ]
+  },
+  "view": "single"
+ },
+ {
+  "action": "skill",
+  "class": "J",
+  "error_sigs": [
+   "229e51bed43d"
+  ],
+  "est_tokens_saved_30d": 0,
+  "exact_variants": 14,
+  "examples": [
+   {
+    "session": "a7227dec-0c48-4164-bdfc-3465712628b0",
+    "steps": [
+     "python3 -c \"\nimport sys,collections; sys.path[:0]=['lib']\nimport transcript\np=transcript.parse('$HOME/.claude/projects/-~-Documents-repos-personal-agents/d6aef50f-e50b-4644-9255-12a412de94ad.jsonl')\nc=collections.Counter()\nfor e in p['events']:\n  if e.get('tool') and not e['in_repo']: c[(e['tool'], "
+    ]
+   },
+   {
+    "session": "a7227dec-0c48-4164-bdfc-3465712628b0",
+    "steps": [
+     "python3 -c \"\nimport json,glob\nfor p in glob.glob('.ai-ops/data/ingested/*fcbcdc3b*.jsonl'):\n  for line in open(p):\n    if 'protokey' in line:\n      e=json.loads(line)\n      def walk(o,path=''):\n        if isinstance(o,dict):\n          for k,v in o.items(): walk(v,path+'.'+k)\n        elif isinstance("
+    ]
+   },
+   {
+    "session": "a7227dec-0c48-4164-bdfc-3465712628b0",
+    "steps": [
+     "python3 -c \"\nimport json,glob,collections,os\nH=os.path.expanduser('~'); c=collections.Counter(); ex={}\nfor p in glob.glob('.ai-ops/data/**/*.json*',recursive=True):\n  for line in open(p):\n    if H not in line: continue\n    try: e=json.loads(line)\n    except Exception: continue\n    def walk(o,path=''"
+    ]
+   }
+  ],
+  "family": "bash:python3 -c <STR>",
+  "freq_30d": 7.0,
+  "hash": "57ed887ce18e",
+  "id": "P-0009",
+  "intents": [
+   "run"
+  ],
+  "key": "bash:python3 -c <STR>",
+  "kind": "hot",
+  "last_ts": 1796283724.545,
+  "median_duration_ms": 23,
+  "median_output_bytes": 389,
+  "median_tokens": 0,
+  "n_actions": 1,
+  "n_sessions": 5,
+  "n_subs": 1,
+  "occurrences": 14,
+  "priority": 0,
+  "repeated_errors": [],
+  "risk": "low",
+  "sessions": [
+   "a7227dec-0c48-4164-bdfc-3465712628b0",
+   "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9",
+   "hermes:20261116_082029_e2ab5d",
+   "hermes:20261201_032342_bccf65",
+   "pi:01a21e01-20c2-71d7-9207-b4726f0a4aee"
+  ],
+  "sig_variants": 1,
+  "status": "candidate",
+  "steps": [
+   "bash:python3 -c <STR>"
+  ],
+  "success_rate": 0.929,
+  "updated": "2026-12-03",
+  "variants": [
+   "bash:python3 -c <STR>"
+  ],
+  "varying_slots": {
+   "0.0": [
+    "\nimport sys,collections; sys.path[:0]=['lib']\nimport transcript\np=transcript.parse('$HOME/.claude/projects/-~-Documents-",
+    "\nimport json,glob\nfor p in glob.glob('.ai-ops/data/ingested/*fcbcdc3b*.jsonl'):\n  for line in open(p):\n    if 'protokey'",
+    "\nimport json,glob,collections,os\nH=os.path.expanduser('~'); c=collections.Counter(); ex={}\nfor p in glob.glob('.ai-ops/d",
+    "\nimport json,glob,collections\nev=[json.loads(l) for p in glob.glob('data/ingested/*.jsonl') for l in open(p)]\ndef chk(pr",
+    "\nfrom vexa_agent import parse_decision\ncases = [\n 'DECISION: SILENT',\n 'DECISION: SPEAKnTEXT: El presupuesto lo，我们需要 con"
+   ]
+  },
+  "view": "single"
+ },
+ {
+  "action": "observe",
+  "class": "D1",
+  "error_sigs": [],
+  "est_tokens_saved_30d": 0,
+  "exact_variants": 7,
+  "examples": [
+   {
+    "session": "hermes:20261105_143712_51899d",
+    "steps": [
+     "gh pr diff 24 -R Sonnet-Code/haymesa 2>&1 | sed -n '135,175p'"
+    ]
+   },
+   {
+    "session": "hermes:20261105_151415_6e3b23",
+    "steps": [
+     "cd ~/Documents/repos/personal/agents 2>/dev/null && gh pr diff 24 -R Sonnet-Code/haymesa 2>&1 | sed -n '/^diff --git a\\/apps\\/api\\/src\\/lib\\/db\\/schema.ts/,/^diff --git a\\/apps\\/api\\/src\\/lib\\/services\\/conversation\\/__tests__\\/llm-agent.test.ts/p'"
+    ]
+   },
+   {
+    "session": "hermes:20261105_151415_6e3b23",
+    "steps": [
+     "cd ~/Documents/repos/personal/agents 2>/dev/null && gh pr diff 24 -R Sonnet-Code/haymesa 2>&1 | sed -n '/^diff --git a\\/apps\\/api\\/src\\/lib\\/services\\/conversation\\/llm-agent.ts/,/^diff --git a\\/apps\\/api\\/src\\/modules\\/ops\\/__tests__\\/analytics.test.ts/p'"
+    ]
+   }
+  ],
+  "family": "bash:gh pr diff <N> -R <PATH> 2>&1 && sed -n <STR>",
+  "freq_30d": 3.5,
+  "hash": "1f152c79f2fe",
+  "id": "P-0010",
+  "intents": [
+   "git"
+  ],
+  "key": "bash:gh pr diff <N> -R <PATH> 2>&1 && sed -n <STR>",
+  "kind": "hot",
+  "last_ts": 1793906761.6209407,
+  "median_duration_ms": 1419,
+  "median_output_bytes": 2450,
+  "median_tokens": 0,
+  "n_actions": 1,
+  "n_sessions": 2,
+  "n_subs": 2,
+  "occurrences": 7,
+  "priority": 0,
+  "repeated_errors": [],
+  "risk": "low",
+  "sessions": [
+   "hermes:20261105_143712_51899d",
+   "hermes:20261105_151415_6e3b23"
+  ],
+  "sig_variants": 1,
+  "status": "candidate",
+  "steps": [
+   "bash:gh pr diff <N> -R <PATH> 2>&1 && sed -n <STR>"
+  ],
+  "success_rate": 1.0,
+  "updated": "2026-12-03",
+  "variants": [
+   "bash:gh pr diff <N> -R <PATH> 2>&1 && sed -n <STR>"
+  ],
+  "varying_slots": {
+   "0.2": [
+    "135,175p",
+    "/^diff --git a\\/apps\\/api\\/src\\/lib\\/db\\/schema.ts/,/^diff --git a\\/apps\\/api\\/src\\/lib\\/services\\/conversation\\/__tests",
+    "/^diff --git a\\/apps\\/api\\/src\\/lib\\/services\\/conversation\\/llm-agent.ts/,/^diff --git a\\/apps\\/api\\/src\\/modules\\/ops\\",
+    "/^diff --git a\\/apps\\/api\\/src\\/modules\\/ops\\/routes.ts/,/^diff --git a\\/apps\\/web\\/src\\/components\\/dashboard\\/__tests_",
+    "/^diff --git a\\/apps\\/web\\/src\\/components\\/dashboard\\/analytics-view.tsx/,/^diff --git a\\/apps\\/web\\/src\\/components\\/d"
+   ]
+  },
+  "view": "single"
  }
 ]

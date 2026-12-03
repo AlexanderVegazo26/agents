@@ -252,7 +252,7 @@ CHECKS: list[Check] = [
           "ai-ops activity ledger: normalization, redaction properties, miner known answers, every "
           "hook against fixtures, kill switch, latency. Seen red by cutting previews before "
           "redacting: an encoded home path straddling the cut reached a committed registry.",
-          covers=[".ai-ops/tests/test_core.py", ".ai-ops/tests/test_hooks.py"]),
+          covers=[".ai-ops/tests/test_core.py", ".ai-ops/tests/test_hooks.py", ".ai-ops/tests/test_harnesses.py"]),
     _suite("scripts/test_test_agent.py",
            "This runner: a failure must name the check, file:line and rerun command, an unlisted "
            "test file must fail, every check must get a fresh HOME."),

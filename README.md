@@ -10,10 +10,10 @@ A software-development-lifecycle (SDLC) agent suite: specialist agents, the skil
 | `.claude/` | 25 | 69 | 7 | — |
 | `sdlc-suite/` | 25 | 67 | 7 | 12 |
 | `commandcode-suite/` | 25 | 67 | 6 | 6 |
-| `.kimi-code/` | 25 | 73 | 6 | — |
+| `.kimi-code/` | 25 | 75 | 6 | — |
 | `.copilot/` | 25 | 67 | — | — |
 | `.codex/` | 25 | 67 | — | — |
-| `.agents/` | — | 67 | — | — |
+| `.agents/` | — | 69 | — | — |
 | `.pi/` | — | — | — | 12 |
 | `.hermes/` | — | — | — | 11 |
 

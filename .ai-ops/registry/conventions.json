@@ -4,15 +4,32 @@
  "exploration": {
   "hot_files": [],
   "hot_greps": [],
-  "sessions": 80,
+  "sessions": 132,
   "top_files": [
+   [
+    "read:.hermes/ops/scripts/ai_news_fetch.py",
+    4
+   ],
+   [
+    "read:hermes-meetings/scripts/vexa_agent.py",
+    3
+   ],
    [
     "read:sdlc-suite/tools/test_agent_contracts.py",
     3
    ]
   ]
  },
- "known_bad_candidates": [],
+ "known_bad_candidates": [
+  {
+   "count": 5,
+   "dominant": "python3 -",
+   "dominant_fail_rate": 0.04,
+   "fail_rate": 0.4,
+   "form": "docker exec vexa-jitsi-prosody",
+   "intent": "run"
+  }
+ ],
  "output_bloat": [
   {
    "bytes": 1572864,
@@ -21,6 +38,14 @@
    "sessions": 1,
    "sig": "bash:gh pr diff <N>",
    "tool_output_tokens_est": 393216
+  },
+  {
+   "bytes": 276543,
+   "calls": 9,
+   "median_bytes": 15214,
+   "sessions": 2,
+   "sig": "tool:web_fetch",
+   "tool_output_tokens_est": 69135
   },
   {
    "bytes": 204998,
@@ -55,6 +80,22 @@
    "tool_output_tokens_est": 21529
   },
   {
+   "bytes": 83058,
+   "calls": 11,
+   "median_bytes": 3259,
+   "sessions": 3,
+   "sig": "read:hermes-meetings/scripts/*.py",
+   "tool_output_tokens_est": 20764
+  },
+  {
+   "bytes": 79829,
+   "calls": 7,
+   "median_bytes": 2450,
+   "sessions": 2,
+   "sig": "bash:gh pr diff <N> -R <PATH> 2>&1 && sed -n <STR>",
+   "tool_output_tokens_est": 19957
+  },
+  {
    "bytes": 79257,
    "calls": 1,
    "median_bytes": 79257,
@@ -63,36 +104,12 @@
    "tool_output_tokens_est": 19814
   },
   {
-   "bytes": 71080,
-   "calls": 6,
-   "median_bytes": 7383,
-   "sessions": 2,
-   "sig": "read:hermes-meetings/scripts/*.py",
-   "tool_output_tokens_est": 17770
-  },
-  {
-   "bytes": 70860,
-   "calls": 1,
-   "median_bytes": 70860,
+   "bytes": 78785,
+   "calls": 4,
+   "median_bytes": 18150,
    "sessions": 1,
-   "sig": "bash:git diff HEAD -- <PATH>… && head <N> && wc -l <PATH.py>…",
-   "tool_output_tokens_est": 17715
-  },
-  {
-   "bytes": 68658,
-   "calls": 2,
-   "median_bytes": 34329,
-   "sessions": 1,
-   "sig": "http:fetch hindsight.vectorize.io",
-   "tool_output_tokens_est": 17164
-  },
-  {
-   "bytes": 68300,
-   "calls": 1,
-   "median_bytes": 68300,
-   "sessions": 1,
-   "sig": "bash:wc -l <PATH.md> && cat <PATH.md> && echo ---- && ls <PATH>… && find ~ -maxdepth <N> -iname <STR> -not -path <PATH>… && head",
-   "tool_output_tokens_est": 17075
+   "sig": "bash:gh pr diff <N> --repo <PATH> 2>&1 && sed -n <STR>",
+   "tool_output_tokens_est": 19696
   }
  ]
 }

@@ -325,7 +325,7 @@ TARGETS = {
         # `AGENTS.md` both document "60 domain skills + 6 flow skills" — that is
         # correct, so they are excluded from generation and protected from pruning.
         skip_skills=FLOW_SKILLS,
-        local_skills=FLOW_SKILLS,
+        local_skills=FLOW_SKILLS | _ai_ops_skills(".kimi-code"),
     ),
 
     ".copilot": Target(
@@ -339,7 +339,7 @@ TARGETS = {
 
     # Skills only. No agents directory and no converter has ever produced one —
     # which is why it silently fell one skill behind: it was in no sync script.
-    ".agents": Target(".agents", namespaced=False, agent_ext=None),
+    ".agents": Target(".agents", namespaced=False, agent_ext=None, local_skills=_ai_ops_skills(".agents")),
 
     # pi. No agents, no skills of its own: pi discovers `.agents/skills/`
     # itself, so a seventh skills copy would be the duplication hazard the
@@ -593,12 +593,26 @@ def hermes_md() -> str:
     )
 
 
+AI_OPS_BLOCK = re.compile(r"<!-- ai-ops:begin -->.*?<!-- ai-ops:end -->", re.S)
+
+
+def _ai_ops_block() -> str:
+    """The block `.ai-ops/bin/ai-ops sync-claude-md` keeps in the root AGENTS.md (this repository's
+    local activity tooling, for every agent that reads AGENTS.md). It is not plugin content, so it is
+    carried over from the current file instead of living in sdlc-suite/pi/AGENTS.md."""
+    cur = ROOT / "AGENTS.md"
+    if not cur.is_file():
+        return ""
+    m = AI_OPS_BLOCK.search(cur.read_bytes().decode("utf-8"))
+    return "\n" + m.group(0) + "\n" if m else ""
+
+
 def pi_agents_md() -> str:
     # Same discipline as the prompt bodies: LF-normalised bytes, never
     # universal-newline text (see _read_lf).
     body = _read_lf(SRC_PI_AGENTS).strip()
     return (
-        GENERATED_MD.format(src="sdlc-suite/pi/AGENTS.md") + "\n\n" + body + "\n"
+        GENERATED_MD.format(src="sdlc-suite/pi/AGENTS.md") + "\n\n" + body + "\n" + _ai_ops_block()
     )
 
 

@@ -1,12 +1,12 @@
 [
  {
   "cause": "",
-  "command_example": "sed -n 1,200p ~/.hermes/scripts/gateway_restart.sh | head -60; echo ------; sed -n 1,60p ~/.hermes/patches/telegram-dashboard-login/apply.py",
-  "count": 5,
+  "command_example": "ls -la ~/Documents/repos/personal/agents/.agents/skills/ 2>/dev/null; echo \"---USER SKILLS---\"; ls -la ~/.pi/agent/skills/ 2>/dev/null | head; echo \"---EXAMPLE SKILL---\"; sed -n '1,60p' ~/Documents/re",
+  "count": 11,
   "error_sig_hash": "9eba135dbc32",
   "error_sig_text": "no such file or directory",
-  "example": "Exit code 2\n#!/usr/bin/env bash\n# gateway_restart.sh — the one way to restart the Hermes gateway (2026-11-18).\n#\n#   running  -> `hermes gateway resta …  — live work; will retry next window\"; exit 3\nfi\n------\nsed: can't read ~/.hermes/patches/telegram-dashboard-login/apply.py: No such file or direct",
-  "first_seen": "2026-11-08T17:39:01.664Z",
+  "example": "total 276\ndrwxrwxr-x 69 <user> <user> 4096 Nov 26 22:51 .\ndrwxrwxr-x  3 <user> <user> 4096 Sep 29 21:11 ..\ndrwxrwxr-x  2 <user> <user> 4096 Sep 29 21: … SKILL---\nsed: can't read ~/Documents/repos/personal/agents/.agents/skills/find-skills/SKILL.md: No such file or directory\n\n\nCommand exited with cod",
+  "first_seen": "2026-10-30T17:16:42.413Z",
   "fix_steps": [],
   "fix_trajectories": [
    {
@@ -14,22 +14,41 @@
     "steps": [
      "bash:PYTHONPATH=<V> python3 - <<<HEREDOC> && bash -n <PATH.sh> && echo syntax ok && vexa-join-when-ready.sh)) python3 -c <STR> && python3 <PATH.py> 2>&1 && tail <N> && git pull --ff-only -q && git switch -c <PATH> && git log --oneline <N>"
     ]
+   },
+   {
+    "count": 1,
+    "steps": [
+     "bash:docker run --rm --entrypoint ls <PATH> -la <PATH> 2>&1 && head <N> && echo <STR> && docker run --rm --entrypoint find <PATH> / -maxdepth <N> -name <PATH.js>… && head <N> && docker run --rm --entrypoint ls <PATH> / 2>&1 && head <N>"
+    ]
+   },
+   {
+    "count": 1,
+    "steps": [
+     "bash:echo <STR> && echo HOME=<V> && whoami && echo <STR> && find <PATH>… -maxdepth <N> -name <PATH.py>… && head && echo <STR> && git -C <PATH> log --oneline <N> 2>&1",
+     "bash:HOME=<V> python3 <PATH.py> <STR> --actor session --evidence <PATH.py> 2>&1 && tail <N> && echo exit=<V>"
+    ]
    }
   ],
   "id": "KE-006",
   "intent": "read",
-  "last_seen": "2026-11-27T07:51:47.914Z",
-  "n_sessions": 5,
+  "last_seen": "2026-11-27T19:41:43.938Z",
+  "n_sessions": 11,
   "prevention": "",
-  "recovery_rate": 0.2,
+  "recovery_rate": 0.36,
   "repeated": true,
   "script": null,
   "sessions": [
    "ac639b29-e8f2-4915-b3ea-4286cffb0c01",
    "bc899e84-1344-4d0a-bfad-0a32df7e1fb1",
+   "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9",
    "e05bfb0a-5613-42c3-9e6f-4ccaddf64711",
    "edf415c2-7720-4a02-93ea-a626c1ac0282",
-   "fb65b9cd-4c9c-4077-a27a-6c13c77cd106"
+   "fb65b9cd-4c9c-4077-a27a-6c13c77cd106",
+   "hermes:20261002_185929_9acbf6d7",
+   "hermes:20261105_110435_5c1e68",
+   "hermes:20261105_151415_6e3b23",
+   "hermes:20261116_082029_e3e609",
+   "pi:01a21e01-20c2-71d7-9207-b4726f0a4aee"
   ],
   "skill": null,
   "status": "new",
@@ -242,6 +261,34 @@
  },
  {
   "cause": "",
+  "command_example": "search:grep *.py in .",
+  "count": 2,
+  "error_sig_hash": "b1cb80a73619",
+  "error_sig_text": "error:",
+  "example": "Search failed: rg: regex parse error:\n    (?:*.py)\n       ^\nerror: repetition operator missing expression",
+  "first_seen": "2026-10-28T12:23:14.203Z",
+  "fix_steps": [],
+  "fix_trajectories": [],
+  "id": "KE-012",
+  "intent": "search",
+  "last_seen": "2026-11-15T18:36:03.082Z",
+  "n_sessions": 2,
+  "prevention": "",
+  "recovery_rate": 0.0,
+  "repeated": true,
+  "script": null,
+  "sessions": [
+   "hermes:20261028_082252_71bb40",
+   "hermes:20261115_143541_ce5c12"
+  ],
+  "skill": null,
+  "status": "new",
+  "tools": [
+   "Grep"
+  ]
+ },
+ {
+  "cause": "",
   "command_example": "write:hermes-proactive/skills/watch/SKILL.md",
   "count": 4,
   "error_sig_hash": "e9476063b571",
@@ -290,6 +337,181 @@
   "status": "new",
   "tools": [
    "Write"
+  ]
+ },
+ {
+  "cause": "",
+  "command_example": "KEY=<REDACTED:secret> -F= '/^MCP_VEXA_API_KEY=<REDACTED:secret> $2}' ~/.hermes/.env); PID=$(pgrep -f \"vexa_agent[.]py\" | head -1); [ -n \"$PID\" ] && kill $PID && echo \"loop stopped ($PID)\"; curl -s -m ",
+  "count": 3,
+  "error_sig_hash": "5254834c00e8",
+  "error_sig_text": "-F=: exit code: <n>",
+  "example": "Exit code: 1\nstop bot: 000\n\nError response from daemon: container 2aaaace1b155ed325ed8f493563ef0b479f46469fa048292f54909c0ee7d9d82 is not running\n",
+  "first_seen": "2026-11-26T22:33:32.286Z",
+  "fix_steps": [],
+  "fix_trajectories": [
+   {
+    "count": 1,
+    "steps": [
+     "bash:KEY=<V> SID=<V> -F= <STR> <PATH> && -s -m <N> -D - -o <PATH> -X POST <URL:127.0.0.1> -H <STR> -H <STR> -H <STR> -d <STR> | grep -i <STR> | tr -d <STR> | awk <STR> && echo <STR> && curl -s -m <N> -X POST <URL:127.0.0.1> -H <STR> -H <STR> -H <STR> -H <STR> -d <STR> -o <PATH> -w <STR> && echo <STR> && curl -s -m <N> -X POST <URL:127.0.0.1> -H <STR> -H <STR> -H <STR> -H <STR> -d <STR> && head -c <N>"
+    ]
+   },
+   {
+    "count": 1,
+    "steps": [
+     "bash:KEY=<V> PID=<V> -F= <STR> <PATH> && -f <STR> | head -1) && [ -n <STR> ] && kill $PID && echo <STR> && curl -s -m <N> -X DELETE -H <STR> <STR> -o <PATH> -w <STR> && sleep <N> && docker exec vexa-lite python3 -c <STR>",
+     "bash:svc up vexa 2>&1 && tail <N> && sleep <N> && docker exec vexa-lite-postgres psql -U postgres -d vexa -c <STR> 2>&1 && tail <N> && cd <PATH> && python3 <PATH.py> <URL:meet.google.com> --profile meeting --chat --notify > <PATH.log> 2>&1 && echo <STR>",
+     "tool:sleep",
+     "bash:KEY=<V> tail <N> <PATH.log> && echo <STR> && tail <N> <PATH.log>… && echo <STR> && -F= <STR> <PATH> && curl -s -m <N> -H <STR> <STR> && python3 -c <STR>"
+    ]
+   },
+   {
+    "count": 1,
+    "steps": [
+     "bash:svc up vexa 2>&1 && tail <N> && sleep <N> && docker exec vexa-lite-postgres psql -U postgres -d vexa -c <STR> 2>&1 && tail <N> && cd <PATH> && python3 <PATH.py> <URL:meet.google.com> --profile meeting --chat --notify > <PATH.log> 2>&1 && echo <STR>",
+     "tool:sleep",
+     "bash:KEY=<V> tail <N> <PATH.log> && echo <STR> && tail <N> <PATH.log>… && echo <STR> && -F= <STR> <PATH> && curl -s -m <N> -H <STR> <STR> && python3 -c <STR>"
+    ]
+   }
+  ],
+  "id": "KE-008",
+  "intent": "http",
+  "last_seen": "2026-11-26T23:34:09.250Z",
+  "n_sessions": 1,
+  "prevention": "",
+  "recovery_rate": 1.0,
+  "repeated": false,
+  "script": null,
+  "sessions": [
+   "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9"
+  ],
+  "skill": null,
+  "status": "new",
+  "tools": [
+   "Bash"
+  ]
+ },
+ {
+  "cause": "",
+  "command_example": "./create.sh --recreate 2>&1 | tail -3 && svc up jitsi 2>&1 | tail -2; sleep 30; echo \"=== containers ===\"; docker ps -a --format '{{.Names}}\\t{{.Status}}' | grep jitsi; echo \"=== web ===\"; curl -s -m ",
+  "count": 2,
+  "error_sig_hash": "8cf9083d550b",
+  "error_sig_text": "create.sh: exit code: <n>",
+  "example": "Exit code: 56\ncreating the jitsi rig on vexa-lite-net (alias jitsi.local)…\ncreated the jitsi rig: http://jitsi.local:8443  (from the host: http://127. … ds\nvexa-jitsi-jvb\tUp 30 seconds\nvexa-jitsi-jicofo\tUp 31 seconds\nvexa-jitsi-prosody\tExited (1) 28 seconds ago\n=== web ===\nhttp://127.0.0.1:8443 -> 0",
+  "first_seen": "2026-11-26T22:41:49.625Z",
+  "fix_steps": [],
+  "fix_trajectories": [
+   {
+    "count": 1,
+    "steps": [
+     "bash:docker ps -a --format <STR> && grep jitsi && echo <STR> && docker logs --tail <N> vexa-jitsi-prosody 2>&1 && tail <N> && echo <STR> && docker logs --tail <N> vexa-jitsi-jicofo 2>&1 && tail <N>",
+     "bash:python3 - <<<HEREDOC> && grep -n <STR> <PATH.sh>",
+     "bash:create.sh --recreate 2>&1 && tail <N> && svc up jitsi 2>&1 && tail <N> && sleep <N> && echo <STR> && docker ps -a --format <STR> && grep jitsi && echo <STR> && curl -s -m <N> -o <PATH> -w <STR> <URL:127.0.0.1>",
+     "bash:echo <STR> && docker logs --tail <N> vexa-jitsi-prosody 2>&1 && tail <N> && echo <STR> && docker logs --tail <N> vexa-jitsi 2>&1 && tail <N>",
+     "bash:sed -i <STR> <PATH.sh> && python3 - <<<HEREDOC> && grep -n -A2 JICOFO_AUTH_PASSWORD=<V> <PATH.sh> && head <N> && create.sh --recreate 2>&1 && tail <N> && svc up jitsi 2>&1 && tail <N> && sleep <N> && docker ps -a --format <STR> && grep jitsi && curl -s -m <N> -o <PATH> -w <STR> <URL:127.0.0.1>",
+     "bash:docker exec vexa-jitsi sh -c <STR> && echo <STR> && docker exec vexa-jitsi sh -c <STR>",
+     "bash:python3 - <<<HEREDOC> && create.sh --recreate 2>&1 && tail <N> && svc up jitsi 2>&1 && tail <N> && sleep <N> && docker ps --format <STR> && grep jitsi && curl -s -m <N> -o <PATH> -w <STR> <URL:127.0.0.1> && docker exec vexa-lite curl -s -m <N> -o <PATH> -w <STR> <URL:jitsi.local>"
+    ]
+   },
+   {
+    "count": 1,
+    "steps": [
+     "bash:echo <STR> && docker logs --tail <N> vexa-jitsi-prosody 2>&1 && tail <N> && echo <STR> && docker logs --tail <N> vexa-jitsi 2>&1 && tail <N>",
+     "bash:sed -i <STR> <PATH.sh> && python3 - <<<HEREDOC> && grep -n -A2 JICOFO_AUTH_PASSWORD=<V> <PATH.sh> && head <N> && create.sh --recreate 2>&1 && tail <N> && svc up jitsi 2>&1 && tail <N> && sleep <N> && docker ps -a --format <STR> && grep jitsi && curl -s -m <N> -o <PATH> -w <STR> <URL:127.0.0.1>",
+     "bash:docker exec vexa-jitsi sh -c <STR> && echo <STR> && docker exec vexa-jitsi sh -c <STR>",
+     "bash:python3 - <<<HEREDOC> && create.sh --recreate 2>&1 && tail <N> && svc up jitsi 2>&1 && tail <N> && sleep <N> && docker ps --format <STR> && grep jitsi && curl -s -m <N> -o <PATH> -w <STR> <URL:127.0.0.1> && docker exec vexa-lite curl -s -m <N> -o <PATH> -w <STR> <URL:jitsi.local>"
+    ]
+   }
+  ],
+  "id": "KE-009",
+  "intent": "http",
+  "last_seen": "2026-11-26T22:43:01.753Z",
+  "n_sessions": 1,
+  "prevention": "",
+  "recovery_rate": 1.0,
+  "repeated": false,
+  "script": null,
+  "sessions": [
+   "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9"
+  ],
+  "skill": null,
+  "status": "new",
+  "tools": [
+   "Bash"
+  ]
+ },
+ {
+  "cause": "",
+  "command_example": "python3 - <<'PYEOF'\nimport pathlib\np = pathlib.Path(\"vexa_agent.py\"); s = p.read_text()\n# the 9B is always loaded (no cold start) and decides in ~3s; the 35B takes ~12s.\ns = s.replace('    ap.add_argu",
+  "count": 2,
+  "error_sig_hash": "5cb045a5f2e5",
+  "error_sig_text": "python3: exit code: <n>",
+  "example": "Exit code: 143\nSignal: SIGTERM\npatched\ncompile OK\n",
+  "first_seen": "2026-11-26T22:50:40.736Z",
+  "fix_steps": [],
+  "fix_trajectories": [
+   {
+    "count": 1,
+    "steps": [
+     "bash:KEY=<V> tail <N> <PATH.log> && echo <STR> && -F= <STR> <PATH> && curl -s -m <N> -H <STR> <URL:127.0.0.1> && python3 -c <STR>"
+    ]
+   },
+   {
+    "count": 1,
+    "steps": [
+     "bash:python3 <PATH.py> --meeting-id zai-rjrn-jrs --platform google_meet --chat --notify --announce --beat <N> --min-gap <N> > <PATH.log> 2>&1 && echo <STR> && sleep <N> && tail <N> <PATH.log> && echo --- stderr --- && tail <N> <PATH.log>"
+    ]
+   }
+  ],
+  "id": "KE-010",
+  "intent": "run",
+  "last_seen": "2026-11-27T04:11:39.561Z",
+  "n_sessions": 1,
+  "prevention": "",
+  "recovery_rate": 1.0,
+  "repeated": false,
+  "script": null,
+  "sessions": [
+   "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9"
+  ],
+  "skill": null,
+  "status": "new",
+  "tools": [
+   "Bash"
+  ]
+ },
+ {
+  "cause": "",
+  "command_example": "pgrep -af \"vexa_agent[.]py\" | head -2; ls -la /tmp/loop3.log 2>/dev/null; tail -3 /tmp/loop3.log 2>/dev/null",
+  "count": 2,
+  "error_sig_hash": "c2608554ca96",
+  "error_sig_text": "pgrep: exit code: <n>",
+  "example": "Exit code: 1",
+  "first_seen": "2026-11-26T22:58:04.926Z",
+  "fix_steps": [],
+  "fix_trajectories": [
+   {
+    "count": 1,
+    "steps": [
+     "bash:KEY=<V> docker exec vexa-lite-postgres psql -U postgres -d vexa -t -c <STR> 2>&1 && tr -s <STR> && cut -c1-160 && echo <STR> && -F= <STR> <PATH> && curl -s -m <N> -H <STR> <URL:127.0.0.1> && head -c <N>",
+     "bash:svc up vexa 2>&1 && tail <N> && sleep <N> && docker exec vexa-lite-postgres psql -U postgres -d vexa -t -c <STR> 2>&1 && tr -s <STR> && cut -c1-200"
+    ]
+   }
+  ],
+  "id": "KE-011",
+  "intent": "read",
+  "last_seen": "2026-11-27T00:00:53.236Z",
+  "n_sessions": 1,
+  "prevention": "",
+  "recovery_rate": 0.5,
+  "repeated": false,
+  "script": null,
+  "sessions": [
+   "commandcode:68c59547-f7d9-46f1-a831-689fb898d7c9"
+  ],
+  "skill": null,
+  "status": "new",
+  "tools": [
+   "Bash"
   ]
  }
 ]
