@@ -893,6 +893,7 @@ function attemptsFor(label) {
 // CHG-18 / CHG-19 / CHG-22 — run directory, resume, breaker, outcome record.
 // --------------------------------------------------------------------------
 const REPLAYED = []       // phase titles actually served from the resume cache
+const EXECUTED = []       // phase titles this attempt ran for real (not replayed)
 const OUTPUTS = []        // every agent result, for the CHG-16 reducer
 const BREAKER_ENTRIES = []
 
@@ -1020,10 +1021,12 @@ if (tripped) {
     run.failPhase(carried.from, 'its failures counted toward the breaker trip in ' + title)
   }
 } else {
-  run.completePhase(title, input.artifact)
+  // The phase just ran for real, so whatever a resume cached after it was
+  // computed from output that no longer exists; input.keep names what is still good.
+  run.completePhase(title, input.artifact, { keep: input.keep })
   if (${JSON.stringify(nextPhase)}) run.startPhase(${JSON.stringify(nextPhase)})
 }
-process.stdout.write(JSON.stringify({ tripped: tripped, info: breaker.trippedInfo(title), entry: breaker.asBlockedEntry(title) }))`, undefined, { artifact, failed, carried: carried || null })
+process.stdout.write(JSON.stringify({ tripped: tripped, info: breaker.trippedInfo(title), entry: breaker.asBlockedEntry(title) }))`, undefined, { artifact, failed, carried: carried || null, keep: [...REPLAYED, ...EXECUTED] })
   if (!r) {
     // The phase bridge was lost or its output discarded. The breaker must not
     // depend on it (QA round 3: a tampered phase output let a run with every
@@ -1048,10 +1051,30 @@ process.stdout.write(JSON.stringify({ tripped: tripped, info: breaker.trippedInf
   return r
 }
 
-function replayed(title) {
+/**
+ * The cached artifact of `title` when a resume may replay it, else null.
+ *
+ * A recorded phase is only as good as what it was computed from, so two things
+ * make it stale. (1) A phase executed earlier in THIS attempt: everything after
+ * it consumed that phase's output (Readiness reads the repair loop's), so the
+ * rest of the chain re-runs. On the Hay Mesa HU 6 run a resume with a higher
+ * maxRepairRounds ran the second repair round and then replayed the Readiness
+ * verdict written after the first. (2) A phase that records the arguments that
+ * shaped it (`shape`) and finds the current ones different.
+ */
+function replayed(title, shape) {
   if (!RUN || !RUN.resumed || !(title in RUN.resumed)) return null
+  if (EXECUTED.length) {
+    log(`phase "${title}" is recorded but not replayed — "${EXECUTED[0]}" ran again in this attempt, and this phase was computed from its earlier output`)
+    return null
+  }
+  const c = RUN.resumed[title]
+  if (shape !== undefined && c && c._shape !== undefined && JSON.stringify(c._shape) !== JSON.stringify(shape)) {
+    log(`phase "${title}" is recorded but not replayed — it was run with ${JSON.stringify(c._shape)} and this run has ${JSON.stringify(shape)}`)
+    return null
+  }
   if (!REPLAYED.includes(title)) REPLAYED.push(title)
-  return RUN.resumed[title]
+  return c
 }
 
 /**
@@ -1065,8 +1088,8 @@ function replayed(title) {
  * the recorded one — a repair loop records `Repair 1`, `Repair 2` so each round
  * resumes independently, while both display under the one declared `Repair`.
  */
-async function runPhase(title, next, fn, uiTitle) {
-  const cached = replayed(title)
+async function runPhase(title, next, fn, uiTitle, shape) {
+  const cached = replayed(title, shape)
   if (cached) {
     log(`phase "${title}" replayed from run ${RUN.runId} — no agent ran`)
     for (const a of cached.agents || []) keep(a.result)
@@ -1086,6 +1109,10 @@ async function runPhase(title, next, fn, uiTitle) {
   const nl0 = NULL_RESULTS.length
   const artifact = await fn()
   artifact._ledger = { learningsLoaded: LEARNINGS_LOADED.slice(ll0), retries: RETRIES.slice(rt0) }
+  // The arguments that shaped this phase travel with it, so a resume under
+  // different ones can tell the record is not what it would produce now.
+  if (shape !== undefined) artifact._shape = shape
+  EXECUTED.push(title)
   for (const a of artifact.agents || []) keep(a.result)
   // Every dispatch in this phase that ended null — including refuters and
   // verifiers, whose null used to reach neither failures.jsonl nor the breaker,
@@ -2004,6 +2031,22 @@ return out`, TIERS.transcribe.model)
     }
   }
   return shas
+}
+
+/**
+ * The hash of spec.md as it is on disk now, or null (absent, empty, or the read
+ * did not run). Read-only: unlike confirmFiles it registers nothing, writes
+ * nothing and never drops the file from HANDOFF_FILES.
+ */
+async function specShaNow() {
+  const p = handoffPath('spec.md')
+  if (!p) return null
+  const r = await sealedBridge('spec-sha', null, `const fs = require('fs')
+try {
+  const b = fs.readFileSync(${JSON.stringify(p)})
+  return { sha: b.length ? crypto.createHash('sha256').update(b).digest('hex') : null }
+} catch (e) { return { sha: null } }`, TIERS.transcribe.model)
+  return r && typeof r.sha === 'string' && /^[0-9a-f]{64}$/.test(r.sha) ? r.sha : null
 }
 
 /**
@@ -3849,6 +3892,22 @@ async function runWorkflow() {
     return { status: 'stopped', reason: `run ${RUN.runId} recorded a Plan written by the planners, not an approved one. To build from the committed spec.md and plan.md, start a FRESH run with approvedPlan: true (no resume).` }
   }
   const MODE_APPROVED = planReplays ? recordedApproved : APPROVED
+  // WHO MAY CHANGE THE APPROVED SPEC. On an approved run spec.md is the person's
+  // document, and a resume refuses one that changed since the approval. But the
+  // run's own phases may legitimately edit it: a project's rules ask the builder
+  // to propose new texts there, and the stage commit puts them on the run's
+  // branch. Each stage after Plan therefore records what spec.md hashed to when
+  // the stage ended (specAfter), and a resume compares the file with the last
+  // such record instead of with the approval. An edit made by a person after the
+  // run stopped still differs from it and is still refused.
+  const runStage = (title, next, fn, uiTitle, shape) => runPhase(title, next, async () => {
+    const artifact = await fn()
+    if (MODE_APPROVED && SPEC_DIR && artifact && typeof artifact === 'object') {
+      const sha = await specShaNow()
+      if (sha) artifact.specAfter = sha
+    }
+    return artifact
+  }, uiTitle, shape)
   if (SPEC_DIR || INTENT_ARG.value || STRICT) {
     if (!RUN || !repoRoot()) {
       status = 'stopped'
@@ -4058,6 +4117,21 @@ ${asText(architecture)}`),
     ))
     return { agents, files, pauseRequired: PAUSE }
   })
+  if (MODE_APPROVED && planReplays && planArtifact.files && planArtifact.files['spec.md']) {
+    // The hash spec.md had when the last recorded stage ended (see runStage); the
+    // approval's own when no stage after Plan was recorded. Set on the replayed
+    // Plan record in memory, so every later check of spec.md (adoptFiles at
+    // Build) compares with the same baseline.
+    let baseline = planArtifact.files['spec.md']
+    let from = null
+    for (const [t, a] of Object.entries(RUN.resumed)) {
+      if (t !== 'Plan' && a && typeof a.specAfter === 'string') { baseline = a.specAfter; from = t }
+    }
+    if (from && baseline !== planArtifact.files['spec.md']) {
+      log(`spec.md was changed by this run's own stage "${from}" after the approval — recorded there, so a resume accepts it. A later edit by anyone else is still refused.`)
+    }
+    planArtifact.files['spec.md'] = baseline
+  }
   await adoptFiles('Plan', planArtifact.files)
   if (MODE_APPROVED && planReplays) {
     // A resumed approved run builds only from the files it approved.
@@ -4217,7 +4291,7 @@ ${asText(architecture)}`),
     const stop = missingInputs('Design', ['spec.md', 'plan.md'])
     if (stop) return stop
   }
-  const designArtifact = await runPhase('Design', 'Build', async () => {
+  const designArtifact = await runStage('Design', 'Build', async () => {
     if (!needsUx) return { agents: [] }
     const ux = await dispatch(
       withPolicy(`Produce the UX specification for these requirements:\n${criteriaText}
@@ -4330,7 +4404,7 @@ Report a BUILD MANIFEST, not prose. The reviewers that follow you read the code 
     // retry: false — a builder mutates the tree; see dispatch().
     { agentType: BUILDERS[surface].agentType, label: `build:${surface}`, phase: 'Build', ...(IN_CHECKOUT ? {} : { isolation: 'worktree' }), schema: BUILD_MANIFEST_SCHEMA, retry: false, ...tier('build') },
   )
-  const buildArtifact = await runPhase('Build', 'Test', async () => {
+  const buildArtifact = await runStage('Build', 'Test', async () => {
     if (IN_CHECKOUT) {
       const out = []
       for (const surface of buildOrder) {
@@ -4405,7 +4479,7 @@ Report a BUILD MANIFEST, not prose. The reviewers that follow you read the code 
     // breaker would then never see the failure that it exists to count.
     const lensFailures = []
     const raw = {}
-    return runPhase(title, next, async () => {
+    return runStage(title, next, async () => {
       // Refuters that returned nothing are failures of this stage too (C-1):
       // they land in NULL_RESULTS, which runPhase merges for its own record —
       // so they are put on the artifact here, where a later stage can carry them.
@@ -4604,7 +4678,7 @@ ${buildCommit ? `- The code under test is commit ${buildCommit.commit} on the cu
     const findingsFor = m => target.filter(f => ownersOf(f).includes(m))
     const surfaceOf = m => String(m.label).replace(/^build:/, '')
 
-    const repairArtifact = await runPhase(`Repair ${k}`, `Re-verify ${k}`, async () => {
+    const repairArtifact = await runStage(`Repair ${k}`, `Re-verify ${k}`, async () => {
       const fixOne = m =>
         dispatch(
           withPolicy(`REPAIR, round ${k} of ${MAX_REPAIR_ROUNDS}. Independent reviewers confirmed the blocking findings below against the change you built. Fix them.
@@ -4670,7 +4744,7 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
       : ''
     // A repair can edit plan.md too.
     await recheckPlan(`Re-verify ${k}`)
-    const reArtifact = await runPhase(`Re-verify ${k}`, AFTER_LOOP, async () => {
+    const reArtifact = await runStage(`Re-verify ${k}`, AFTER_LOOP, async () => {
       const reLenses = LENSES.filter(l => lensKeys.includes(l.key) || (refreshEvidence && l.key === 'qa'))
       const out = await pipeline(
         reLenses,
@@ -5119,7 +5193,7 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
   // Phase 6 — Readiness, on the readiness tier. Recommendation only, for a
   // HUMAN to approve. No deploy authority here.
   // -------------------------------------------------------------------------
-  const readinessArtifact = await runPhase('Readiness', null, async () => {
+  const readinessArtifact = await runStage('Readiness', null, async () => {
     const [readiness, docs] = await parallel([
       () =>
         dispatch(
@@ -5183,7 +5257,9 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
         ),
     ])
     return { agents: [{ label: 'readiness', result: readiness }, { label: 'docs', result: docs }] }
-  })
+    // The repair bound shapes what Readiness was handed (the loop record, the
+    // findings that survived it), so a resume under another bound re-assesses.
+  }, undefined, { maxRepairRounds: MAX_REPAIR_ROUNDS, repair: args?.repair !== false })
 
   // The final commit, and the check that what is delivered is what was
   // verified: nothing outside the spec directory may change after the commit

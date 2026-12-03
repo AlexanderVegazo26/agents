@@ -288,6 +288,52 @@ test('pruneRuns leaves a run with an unreadable manifest alone rather than guess
   assert.strictEqual(listRuns(cwd).length, 1)
 })
 
+console.log('\nsupersede — a phase run again makes what was computed from its old output stale')
+
+function recordedRun(titles) {
+  const cwd = tmpRepo()
+  const run = openRun({ workflow: 'sdlc-feature', cwd, logger: quiet })
+  for (const t of titles) { run.startPhase(t); run.completePhase(t, { token: `old-${t}` }) }
+  return { cwd, run }
+}
+
+test('completePhase with keep drops every recorded phase the caller did not vouch for, and keeps their artifacts as evidence', () => {
+  const { cwd, run } = recordedRun(['Plan', 'Build', 'Repair 1', 'Readiness'])
+  const resumed = openRun({ workflow: 'sdlc-feature', cwd, resumeFrom: run.runId, logger: quiet })
+  // This attempt replayed Plan..Repair 1, then ran "Repair 2" for real.
+  resumed.completePhase('Repair 2', { token: 'new-repair-2' }, { keep: ['Plan', 'Build', 'Repair 1'] })
+  const m = JSON.parse(fs.readFileSync(path.join(run.dir, 'manifest.json'), 'utf8'))
+  assert.deepStrictEqual(m.phases.map(p => p.title), ['Plan', 'Build', 'Repair 1', 'Repair 2'])
+  assert.ok(!resumed.wasResumed('Readiness') && resumed.resumed('Readiness') === undefined, 'the stale phase is still in the cache')
+  const files = fs.readdirSync(run.dir)
+  assert.ok(files.includes('superseded.phase-4-readiness.json'), files.join(','))
+  assert.ok(!files.includes('phase-4-readiness.json'), 'the stale artifact still looks like a phase of the run')
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(run.dir, 'superseded.phase-4-readiness.json'), 'utf8')).token, 'old-Readiness')
+  // Phases it vouched for are untouched.
+  assert.ok(resumed.wasResumed('Repair 1') && files.includes('phase-3-repair-1.json'))
+})
+
+test('completePhase with keep replaces the earlier record of the SAME title, once', () => {
+  const { cwd, run } = recordedRun(['Plan', 'Readiness'])
+  const resumed = openRun({ workflow: 'sdlc-feature', cwd, resumeFrom: run.runId, logger: quiet })
+  resumed.completePhase('Readiness', { token: 'new-Readiness' }, { keep: ['Plan'] })
+  const m = JSON.parse(fs.readFileSync(path.join(run.dir, 'manifest.json'), 'utf8'))
+  assert.deepStrictEqual(m.phases.map(p => p.title), ['Plan', 'Readiness'])
+  const art = JSON.parse(fs.readFileSync(path.join(run.dir, m.phases[1].artifact), 'utf8'))
+  assert.strictEqual(art.token, 'new-Readiness')
+  const again = openRun({ workflow: 'sdlc-feature', cwd, resumeFrom: run.runId, logger: quiet })
+  assert.strictEqual(again.resumed('Readiness').token, 'new-Readiness', 'a later resume replays the NEW record')
+})
+
+test('without keep a replayed phase is still not recorded again (the in-process replay API)', () => {
+  const { cwd, run } = recordedRun(['Plan'])
+  const resumed = openRun({ workflow: 'sdlc-feature', cwd, resumeFrom: run.runId, logger: quiet })
+  resumed.completePhase('Plan', { token: 'echo' })
+  const m = JSON.parse(fs.readFileSync(path.join(run.dir, 'manifest.json'), 'utf8'))
+  assert.strictEqual(m.phases.length, 1)
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(run.dir, m.phases[0].artifact), 'utf8')).token, 'old-Plan')
+})
+
 console.log('\nattempts — a resume is a new attempt, and failures carry theirs')
 
 test('a fresh run is attempt 1; beginAttempt on a resume makes it 2 and persists', () => {

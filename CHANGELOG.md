@@ -226,6 +226,27 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Fixed
 
+- **A resume replayed work whose inputs had changed, and refused a spec the run
+  itself had edited.** Two bugs found resuming a real approved run.
+  (1) Resumed with a higher `maxRepairRounds`, the run executed repair round 2
+  and then replayed Readiness from the cache, so the go/no-go still described the
+  state after round 1. A recorded phase is now replayed only while nothing
+  before it ran again in this attempt: the first phase that executes makes
+  everything recorded after it stale, and it is re-run. Readiness also records
+  the repair bound (`_shape` in its artifact), so a resume under a *lower* bound
+  re-assesses too. The superseded artifact is kept as
+  `superseded.phase-N-<title>.json` (evidence, and not matched by `phase-*.json`),
+  and the manifest lists each title once. (2) The Build of an approved run
+  legitimately edits `spec.md` (a project's rules ask it to propose new texts
+  there) and the stage commit keeps the edit, but a resume compared the file
+  with the hash recorded at approval and stopped with "spec.md changed since run
+  ... approved it". Each stage after Plan now records the hash `spec.md` had when
+  it ended (`specAfter`) and a resume compares with the last such record, so an
+  edit by a person after the run stopped is still refused. `plan.md` is
+  unchanged: the approved plan is settled before Build, an edit to it is still a
+  `plan.edited` gate, and a resume still refuses it. Not ported: the
+  `commandcode-suite/` and `.kimi-code/` runtimes have no run recorder or resume.
+
 - **`sdlc-feature`: no plan step without an owner, and what blocks is what a
   finding is about.** On an unattended run on a real repository, the builders
   split by surface each did their slice and asked whose the rest was. The

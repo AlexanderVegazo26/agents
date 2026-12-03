@@ -851,6 +851,7 @@ function attemptsFor(label) {
 // CHG-18 / CHG-19 / CHG-22 — run directory, resume, breaker, outcome record.
 // --------------------------------------------------------------------------
 const REPLAYED = []       // phase titles actually served from the resume cache
+const EXECUTED = []       // phase titles this attempt ran for real (not replayed)
 const OUTPUTS = []        // every agent result, for the CHG-16 reducer
 const BREAKER_ENTRIES = []
 
@@ -978,10 +979,12 @@ if (tripped) {
     run.failPhase(carried.from, 'its failures counted toward the breaker trip in ' + title)
   }
 } else {
-  run.completePhase(title, input.artifact)
+  // The phase just ran for real, so whatever a resume cached after it was
+  // computed from output that no longer exists; input.keep names what is still good.
+  run.completePhase(title, input.artifact, { keep: input.keep })
   if (${JSON.stringify(nextPhase)}) run.startPhase(${JSON.stringify(nextPhase)})
 }
-process.stdout.write(JSON.stringify({ tripped: tripped, info: breaker.trippedInfo(title), entry: breaker.asBlockedEntry(title) }))`, undefined, { artifact, failed, carried: carried || null })
+process.stdout.write(JSON.stringify({ tripped: tripped, info: breaker.trippedInfo(title), entry: breaker.asBlockedEntry(title) }))`, undefined, { artifact, failed, carried: carried || null, keep: [...REPLAYED, ...EXECUTED] })
   if (!r) {
     // The phase bridge was lost or its output discarded. The breaker must not
     // depend on it (QA round 3: a tampered phase output let a run with every
@@ -1006,10 +1009,30 @@ process.stdout.write(JSON.stringify({ tripped: tripped, info: breaker.trippedInf
   return r
 }
 
-function replayed(title) {
+/**
+ * The cached artifact of `title` when a resume may replay it, else null.
+ *
+ * A recorded phase is only as good as what it was computed from, so two things
+ * make it stale. (1) A phase executed earlier in THIS attempt: everything after
+ * it consumed that phase's output (Readiness reads the repair loop's), so the
+ * rest of the chain re-runs. On the Hay Mesa HU 6 run a resume with a higher
+ * maxRepairRounds ran the second repair round and then replayed the Readiness
+ * verdict written after the first. (2) A phase that records the arguments that
+ * shaped it (`shape`) and finds the current ones different.
+ */
+function replayed(title, shape) {
   if (!RUN || !RUN.resumed || !(title in RUN.resumed)) return null
+  if (EXECUTED.length) {
+    log(`phase "${title}" is recorded but not replayed — "${EXECUTED[0]}" ran again in this attempt, and this phase was computed from its earlier output`)
+    return null
+  }
+  const c = RUN.resumed[title]
+  if (shape !== undefined && c && c._shape !== undefined && JSON.stringify(c._shape) !== JSON.stringify(shape)) {
+    log(`phase "${title}" is recorded but not replayed — it was run with ${JSON.stringify(c._shape)} and this run has ${JSON.stringify(shape)}`)
+    return null
+  }
   if (!REPLAYED.includes(title)) REPLAYED.push(title)
-  return RUN.resumed[title]
+  return c
 }
 
 /**
@@ -1023,8 +1046,8 @@ function replayed(title) {
  * the recorded one — a repair loop records `Repair 1`, `Repair 2` so each round
  * resumes independently, while both display under the one declared `Repair`.
  */
-async function runPhase(title, next, fn, uiTitle) {
-  const cached = replayed(title)
+async function runPhase(title, next, fn, uiTitle, shape) {
+  const cached = replayed(title, shape)
   if (cached) {
     log(`phase "${title}" replayed from run ${RUN.runId} — no agent ran`)
     for (const a of cached.agents || []) keep(a.result)
@@ -1044,6 +1067,10 @@ async function runPhase(title, next, fn, uiTitle) {
   const nl0 = NULL_RESULTS.length
   const artifact = await fn()
   artifact._ledger = { learningsLoaded: LEARNINGS_LOADED.slice(ll0), retries: RETRIES.slice(rt0) }
+  // The arguments that shaped this phase travel with it, so a resume under
+  // different ones can tell the record is not what it would produce now.
+  if (shape !== undefined) artifact._shape = shape
+  EXECUTED.push(title)
   for (const a of artifact.agents || []) keep(a.result)
   // Every dispatch in this phase that ended null — including refuters and
   // verifiers, whose null used to reach neither failures.jsonl nor the breaker,

@@ -234,8 +234,14 @@ class Run {
    * @param {string} title
    * @param {{agents?: Array<object>, [k: string]: unknown}} artifact
    */
-  completePhase(title, artifact) {
-    if (this.resumedPhases.has(title)) return artifact
+  completePhase(title, artifact, opts = {}) {
+    // `keep` is the caller's statement that it EXECUTED this phase just now, and
+    // the list of phases it vouches for: those it replayed from cache or ran
+    // itself during this attempt. Without it the phase is a replay's own echo
+    // and nothing is written.
+    const keep = Array.isArray(opts && opts.keep) ? opts.keep : null
+    if (this.resumedPhases.has(title) && !keep) return artifact
+    if (keep) this.supersede(title, keep)
     // A phase that failed on an earlier attempt and now succeeds replaces its
     // failed entry rather than sitting beside it, so a title appears once.
     const failedAt = this.manifest.phases.findIndex(p => p.title === title && p.status === 'failed')
@@ -255,6 +261,31 @@ class Run {
     this._cache.set(title, payload)
     this._phaseStartMs = Date.now()
     return payload
+  }
+
+  /**
+   * Drop what an execution of `title` makes stale: its own earlier record, and
+   * every completed phase the caller neither replayed nor ran in this attempt.
+   * Those phases consumed the output of work that has just been redone (a
+   * Readiness verdict written before a second repair round), so a later resume
+   * must not replay them. Their artifacts are not deleted — a verdict that was
+   * once given is evidence — but renamed so nothing that reads `phase-*.json`
+   * counts them as part of the run.
+   */
+  supersede(title, keep) {
+    const stale = this.manifest.phases.filter(p => p.status === 'complete' && p.artifact &&
+      (p.title === title || !keep.includes(p.title)))
+    for (const p of stale) {
+      try {
+        fs.renameSync(path.join(this.dir, p.artifact), path.join(this.dir, `superseded.${p.artifact}`))
+      } catch (e) {
+        if (e.code !== 'ENOENT') this._recordingFailed(`supersede ${p.artifact}`, e)
+      }
+      this._cache.delete(p.title)
+      this.resumedPhases.delete(p.title)
+    }
+    if (stale.length) this.manifest.phases = this.manifest.phases.filter(p => !stale.includes(p))
+    return stale.map(p => p.title)
   }
 
   /**
