@@ -13,7 +13,7 @@ import re
 import shutil
 import time
 
-from common import REPO, ROOT, PROPOSALS, REGISTRY, config, load_json, write_json
+from common import REPO, PROPOSALS, REGISTRY, config, load_json, write_json
 from score import INLINE_CODE
 
 TODAY = time.strftime("%Y-%m-%d")

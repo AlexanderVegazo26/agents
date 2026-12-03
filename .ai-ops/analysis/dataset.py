@@ -4,7 +4,6 @@ Token estimates: each assistant message's usage is split evenly across the tool 
 so summing over events never double counts a message.
 """
 import collections
-import glob
 import os
 import time
 

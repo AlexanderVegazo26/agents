@@ -1,6 +1,5 @@
 """Error mining (3.6): group failures by signature, find recoveries, keep authored fields stable."""
 import collections
-import time
 
 from common import now_iso
 

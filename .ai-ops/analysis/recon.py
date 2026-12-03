@@ -1,7 +1,6 @@
 """Phase 0 recon -> .ai-ops/RECON.md. Deterministic: same repo state, same file (except versions/dates)."""
 import collections
 import glob
-import json
 import os
 import platform
 import re

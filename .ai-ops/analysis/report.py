@@ -5,8 +5,8 @@ import json
 import os
 import time
 
-from common import ROOT, REGISTRY, REPORTS, DATA, config, load_json, write_json
-from dataset import Dataset, median
+from common import REGISTRY, REPORTS, DATA, config, load_json, write_json
+from dataset import Dataset
 import mine_sequences
 import mine_errors
 import mine_outputs

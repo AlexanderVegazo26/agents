@@ -51,7 +51,7 @@ def mode():
 
 def budget_take(sid, kind, key, text):
     """Return text if this hint may be injected (not seen this session, under the char cap); log it."""
-    from common import config, now_iso
+    from common import config
     import store
     st = store.session_state(sid)
     seen = st.setdefault("seen", [])

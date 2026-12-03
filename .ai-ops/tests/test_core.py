@@ -1,9 +1,7 @@
 """Unit tests: normalization, redaction, error signatures, miner, classification, scoring.
 Run: python3 -m unittest discover -s .ai-ops/tests -t .ai-ops   (stdlib only)"""
-import json
 import os
 import random
-import re
 import string
 import sys
 import tempfile

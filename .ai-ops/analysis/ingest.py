@@ -11,7 +11,7 @@ import json
 import os
 import time
 
-from common import DATA, REPO, config, load_json, write_json, rel, repo_identity, _aliases
+from common import DATA, config, load_json, write_json, rel, repo_identity, _aliases
 import store
 import transcript
 
