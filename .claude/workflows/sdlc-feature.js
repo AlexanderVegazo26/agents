@@ -138,7 +138,9 @@ const RUNTIME_DIR =
 const RESUME_ID = resumeIdOf(args?.resume)
 const RECORDING = args?.record !== false
 
-const REQUIRE_HEAD = `const path = require('path')\nconst DIR = ${JSON.stringify(RUNTIME_DIR)}\n`
+// Windows: a bare program name (git, node) is never resolved from the working directory, which is
+// the repository under review. NDC_ORIG keeps the caller's own setting for a command run on their behalf.
+const REQUIRE_HEAD = `const path = require('path')\nconst DIR = ${JSON.stringify(RUNTIME_DIR)}\nconst NDC_ORIG = process.env.NoDefaultCurrentDirectoryInExePath\nprocess.env.NoDefaultCurrentDirectoryInExePath = '1'\n`
 
 // Declared before `bridge()` uses it: the policy step runs at module scope,
 // before the run is opened, so a later `let` would put this in the temporal
@@ -1725,22 +1727,34 @@ async function commitStage(stage, checkSince = null, opts = {}) {
     message: stageCommitMessage(stage),
     stage, record: `${RUN.dir}/stage-commits.json`, reuse: opts.reuse === true,
     exclude: Array.isArray(opts.exclude) ? opts.exclude.map(String).filter(Boolean) : [],
-    noHooks: CI_COMMIT_GUARD ? `${RUN.dir}/no-hooks` : null,
+    noHooks: CI_COMMIT_GUARD,
   })}
 const fs = require('fs')
 const { execFileSync } = require('child_process')
 const readRec = () => { try { return JSON.parse(fs.readFileSync(CFG.record, 'utf8')) || {} } catch (e) { return {} } }
-if (CFG.reuse) {
-  const prev = readRec()[CFG.stage]
-  if (prev && /^[0-9a-f]{40}$/.test(String(prev.commit))) return { commit: prev.commit, tree: prev.tree, empty: prev.empty === true, matches: null, changed: [], reused: true }
-}
 let guard = []
 if (CFG.noHooks) {
-  const dir = path.resolve(CFG.noHooks)
-  try { fs.mkdirSync(dir, { recursive: true }) } catch (e) { return { error: 'the empty hooks directory could not be made: ' + String(e.message || e).slice(0, 200) } }
+  // A fresh empty directory OUTSIDE the repository and the run directory (which a builder can
+  // write to), removed when this step ends.
+  const os = require('os')
+  let dir = ''
+  try { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-nohooks-')) } catch (e) { return { error: 'the empty hooks directory could not be made: ' + String(e.message || e).slice(0, 200) } }
+  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }) } catch (e) { /* the OS cleans tmp */ } })
   guard = ['-c', 'core.hooksPath=' + dir, '-c', 'core.fsmonitor=false']
 }
 const run = (...a) => execFileSync('git', guard.concat(a), { cwd: CFG.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+let reuseRefused = false
+if (CFG.reuse) {
+  const prev = readRec()[CFG.stage]
+  if (prev && /^[0-9a-f]{40}$/.test(String(prev.commit))) {
+    // Only a commit on this branch's history, with this stage's own subject (or the HEAD an empty
+    // stage recorded): the record is a file in the run directory, and anything can write it.
+    let ok = false
+    try { run('merge-base', '--is-ancestor', prev.commit, 'HEAD'); ok = prev.empty === true || run('log', '-1', '--format=%s', prev.commit) === CFG.message.split('\\n')[0] } catch (e) { ok = false }
+    if (ok) return { commit: prev.commit, tree: prev.tree, empty: prev.empty === true, matches: null, changed: [], reused: true }
+    reuseRefused = true
+  }
+}
 const errText = e => String((e && e.stderr) || (e && e.message) || e).slice(0, 600)
 try { run.apply(null, ['add', '-A', '--', '.', ':(exclude).claude'].concat(CFG.exclude.map(p => ':(exclude,literal)' + p))) } catch (e) { return { error: 'git add failed: ' + errText(e) } }
 let empty = false
@@ -1760,7 +1774,7 @@ if (CFG.since) {
   } catch (e) { matches = null }
 }
 try { const all = readRec(); all[CFG.stage] = { commit, tree, empty }; fs.writeFileSync(CFG.record, JSON.stringify(all)) } catch (e) { /* a resume then commits again, as before */ }
-return { commit, tree, empty, matches, changed: changed.slice(0, 50) }`, TIERS.transcribe.model)
+return { commit, tree, empty, matches, changed: changed.slice(0, 50), reuseRefused }`, TIERS.transcribe.model)
   if (!r || typeof r !== 'object') {
     verification.errors.push(`${stage}: the commit step did not run`)
     log(`stage commit after ${stage} did not run — the change stays uncommitted`)
@@ -1771,6 +1785,7 @@ return { commit, tree, empty, matches, changed: changed.slice(0, 50) }`, TIERS.t
     log(`stage commit after ${stage} failed — ${r.error}`)
     return null
   }
+  if (r.reuseRefused) verification.errors.push(`${stage}: the commit recorded for it on the earlier attempt was not reused (not on this branch's history, or not this stage's commit), so it was committed again`)
   const rec = { stage, commit: r.commit, tree: r.tree, empty: r.empty === true }
   verification.commits.push(rec)
   if (checkSince) {
@@ -3207,7 +3222,11 @@ if (!recorded) {
   fs.writeFileSync(input.launcherFile, LAUNCHER)
   // The log can hold what the command prints, secrets included: owner-only.
   fs.writeFileSync(input.logFile, '', { mode: 0o600 })
-  const child = cp.spawn(process.execPath, [input.launcherFile, input.cfgFile], { detached: true, stdio: 'ignore', windowsHide: true })
+  // The bridge sets NoDefaultCurrentDirectoryInExePath for its own git calls; the caller's command runs as the caller set it.
+  const childEnv = Object.assign({}, process.env)
+  if (typeof NDC_ORIG === 'string') childEnv.NoDefaultCurrentDirectoryInExePath = NDC_ORIG
+  else delete childEnv.NoDefaultCurrentDirectoryInExePath
+  const child = cp.spawn(process.execPath, [input.launcherFile, input.cfgFile], { detached: true, stdio: 'ignore', windowsHide: true, env: childEnv })
   child.on('error', () => {})
   child.unref()
   if (!Number.isInteger(child.pid) || child.pid <= 1) return { ok: false, error: 'the launcher did not start' }
@@ -3328,31 +3347,40 @@ function ciDataLine(t, n) {
  *            directories, and the upstream branch's sha from `git ls-remote`.
  *  - after:  after them: HEAD, config and hooks compared with `before`; the status only when
  *            neither changed (a changed config can make even `git status` run a program).
- *  - post:   after the repair commit: HEAD, the files changed since `before`, the upstream again.
- * Every git call runs with an empty hooks directory and no fsmonitor, without a prompt.
+ *  - post:   on every branch after the builders: HEAD, the files changed since `before`, the
+ *            configuration, hooks and nested repositories again, and every remote's refs.
+ * `before` also lists gitlinks and nested `.git` entries, and every remote's heads and tags
+ * (`git ls-remote --heads --tags`); it is saved in the run directory, so a resume compares
+ * against the tree as it was before the first builder. Every git call runs with a fresh empty
+ * hooks directory in the OS temp directory and no fsmonitor, without a prompt. None of this
+ * is a boundary against a builder with a shell: it detects the common ways a repair could
+ * make a later commit or push run its code, and ref movement on the remotes.
  */
 const CI_GIT_BODY = `const { execFileSync } = require('child_process')
 const fs = require('fs')
+const os = require('os')
 const env = Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' })
-const noHooks = path.resolve(input.noHooks)
-try { fs.mkdirSync(noHooks, { recursive: true }) } catch (e) { /* git finds no hooks in a missing directory either */ }
+// Hooks off: a fresh empty directory OUTSIDE the repository and the run directory, removed when
+// this step ends (a fixed path inside them is one a builder can fill in advance).
+const noHooks = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-nohooks-'))
+process.on('exit', () => { try { fs.rmSync(noHooks, { recursive: true, force: true }) } catch (e) { /* the OS cleans tmp */ } })
 const raw = (args, timeout) => execFileSync('git', args, { cwd: input.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: env, timeout: timeout || 30000, maxBuffer: 64 * 1024 * 1024 })
 const git = (args, timeout) => raw(['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + noHooks].concat(args), timeout)
 const h = t => crypto.createHash('sha256').update(t).digest('hex')
 const NUL = String.fromCharCode(0)
 const errText = e => String((e && e.stderr) || (e && e.message) || e).replace(/\\s+/g, ' ').slice(0, 200)
 const head = () => git(['rev-parse', 'HEAD']).trim()
+const readSaved = () => { if (!input.savePath) return null; try { return JSON.parse(fs.readFileSync(input.savePath, 'utf8')) } catch (e) { return null } }
+const save = v => { if (input.savePath) { try { fs.writeFileSync(input.savePath, JSON.stringify(v)) } catch (e) { /* compared live next time */ } } }
 const status = () => {
-  if (input.savePath) { try { return JSON.parse(fs.readFileSync(input.savePath, 'utf8')) } catch (e) { /* first time */ } }
   const entries = {}
-  for (const rec of git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', '.', ':(exclude).claude']).split(NUL).filter(Boolean).slice(0, 2000)) {
+  for (const rec of git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all', '--', '.', ':(exclude).claude']).split(NUL).filter(Boolean).slice(0, 2000)) {
     const p = rec.slice(3)
     const full = path.join(input.root, p)
     let c = 'gone'
     try { const st = fs.lstatSync(full); c = st.isSymbolicLink() ? 'link:' + h(fs.readlinkSync(full)) : st.isFile() ? h(fs.readFileSync(full)) : 'dir' } catch (e) { /* deleted */ }
     entries[p] = rec.slice(0, 2) + ' ' + c
   }
-  if (input.savePath) { try { fs.writeFileSync(input.savePath, JSON.stringify(entries)) } catch (e) { /* compared live next time */ } }
   return entries
 }
 const config = () => {
@@ -3386,37 +3414,77 @@ const hooks = () => {
   for (const d of Array.from(new Set(dirs.map(x => path.resolve(input.root, x))))) walk(d, d.split(path.sep).join('/'), 0)
   return map
 }
-const upstream = () => {
-  let branch = ''
-  let remote = ''
-  let merge = ''
-  try { branch = git(['symbolic-ref', '--short', '-q', 'HEAD']).trim() } catch (e) { return { checked: false, why: 'HEAD is not on a branch' } }
-  try { remote = git(['config', '--get', 'branch.' + branch + '.remote']).trim(); merge = git(['config', '--get', 'branch.' + branch + '.merge']).trim() } catch (e) { return { checked: false, why: 'the branch ' + branch + ' has no upstream' } }
-  if (!remote || !merge) return { checked: false, why: 'the branch ' + branch + ' has no upstream' }
-  try {
-    const line = git(['ls-remote', remote, merge], 30000).split('\\n').find(l => l.split('\\t')[1] === merge)
-    return { checked: true, remote: remote, ref: merge, sha: line ? line.split('\\t')[0] : '' }
-  } catch (e) { return { checked: false, remote: remote, ref: merge, why: 'git ls-remote ' + remote + ' failed: ' + errText(e) } }
+// Gitlinks in the index, and every nested .git (directory or file) in the tree: a nested repository
+// brings its own configuration, and the outer repository's git commands can run its filters.
+const gitlinks = () => git(['ls-files', '-s', '-z']).split(NUL).filter(r => r.indexOf('160000 ') === 0).map(r => r.slice(r.indexOf('\\t') + 1)).sort().slice(0, 200)
+const nested = () => {
+  const found = []
+  const walk = (d, rel, depth) => {
+    let names = []
+    try { names = fs.readdirSync(d) } catch (e) { return }
+    for (const n of names) {
+      if (found.length >= 200) return
+      const r = rel ? rel + '/' + n : n
+      if (n === '.git') { if (rel) found.push(r); continue }
+      if (!rel && n === '.claude') continue
+      if (n === 'node_modules') continue
+      let st = null
+      try { st = fs.lstatSync(path.join(d, n)) } catch (e) { continue }
+      if (st.isDirectory() && depth < 8) walk(path.join(d, n), r, depth + 1)
+    }
+  }
+  walk(input.root, '', 0)
+  return found.sort()
+}
+const refs = () => {
+  let remotes = []
+  try { remotes = git(['remote']).split('\\n').map(x => x.trim()).filter(Boolean).slice(0, 10) } catch (e) { return { checked: false, why: 'git remote failed: ' + errText(e) } }
+  if (!remotes.length) return { checked: false, why: 'no remote is configured' }
+  const out = {}
+  for (const r of remotes) {
+    try {
+      for (const l of git(['ls-remote', '--heads', '--tags', r], 30000).split('\\n').filter(Boolean)) { const tab = l.indexOf('\\t'); out[r + ' ' + l.slice(tab + 1)] = l.slice(0, tab) }
+    } catch (e) { return { checked: false, remotes: remotes, why: 'git ls-remote ' + r + ' failed: ' + errText(e) } }
+  }
+  return { checked: true, remotes: remotes, refs: out }
 }
 const diffKeys = (a, b) => Array.from(new Set(Object.keys(a || {}).concat(Object.keys(b || {})))).filter(k => (a || {})[k] !== (b || {})[k])
+// Checked BEFORE any status or add: configuration, hooks, and nested repositories.
+const tamperOf = b => {
+  const t = { config: diffKeys(b.config, config()).map(k => k.replace(/ #\\d+$/, '')), hooks: diffKeys(b.hooks, hooks()), nested: [] }
+  const gl = gitlinks()
+  const nr = nested()
+  t.nested = gl.filter(x => (b.gitlinks || []).indexOf(x) < 0).map(x => 'gitlink ' + x).concat(nr.filter(x => (b.nested || []).indexOf(x) < 0).map(x => 'nested repository ' + x))
+  return t
+}
+const tampered = t => t.config.length > 0 || t.hooks.length > 0 || t.nested.length > 0
 try {
-  if (input.mode === 'pre') return { ok: true, status: status() }
-  if (input.mode === 'before') return { ok: true, head: head(), status: status(), config: config(), hooks: hooks(), upstream: upstream() }
+  if (input.mode === 'pre') { const saved = readSaved(); if (saved) return { ok: true, status: saved }; const st = status(); save(st); return { ok: true, status: st } }
+  if (input.mode === 'status') return { ok: true, status: status() }
+  if (input.mode === 'before') {
+    const saved = readSaved()
+    if (saved && saved.ok === true) return Object.assign({}, saved, { reused: true })
+    const v = { ok: true, head: head(), config: config(), hooks: hooks(), gitlinks: gitlinks(), nested: nested() }
+    v.status = status()
+    v.refs = refs()
+    save(v)
+    return v
+  }
   if (input.mode === 'after') {
-    const tamper = { config: diffKeys(input.before.config, config()).map(k => k.replace(/ #\\d+$/, '')), hooks: diffKeys(input.before.hooks, hooks()) }
-    const clean = !tamper.config.length && !tamper.hooks.length
-    return { ok: true, head: head(), tamper: tamper, status: clean ? status() : null }
+    const t = tamperOf(input.before)
+    return { ok: true, head: head(), tamper: t, status: tampered(t) ? null : status() }
   }
   if (input.mode === 'post') {
     const now = head()
+    const t = tamperOf(input.before)
     const files = now === input.base ? [] : git(['diff', '--name-only', '-z', input.base, now, '--', '.', ':(exclude).claude']).split(NUL).filter(Boolean).slice(0, 200)
-    return { ok: true, head: now, files: files, upstream: upstream() }
+    return { ok: true, head: now, tamper: t, files: files, refs: refs() }
   }
   return { ok: false, error: 'unknown mode' }
 } catch (e) { return { ok: false, error: errText(e) } }`
 
 async function ciGit(mode, extra = {}) {
-  const r = await sealedBridge(`ci-git-${mode}`, { root: repoRoot(), noHooks: `${RUN.dir}/no-hooks`, mode, ...extra }, CI_GIT_BODY, TIERS.transcribe.model)
+  const r = await sealedBridge(`ci-git-${mode}`, { root: repoRoot(), mode, ...extra }, CI_GIT_BODY, TIERS.transcribe.model)
   return r && r.ok === true ? r : null
 }
 
@@ -3426,6 +3494,26 @@ async function ciGit(mode, extra = {}) {
  * builders. Paths the CI command wrote (in `before` but not as they were in `pre`) are its own
  * output — coverage, test results — and never part of the repair commit.
  */
+/** Every remote's heads and tags, before vs after the builders: a push anywhere on them shows. */
+function ciPushState(b, p) {
+  if (!b || !p || !b.checked || !p.checked) return { state: 'unverified', why: ciDataLine((p && p.why) || (b && b.why) || 'the remotes could not be read', 200) }
+  const keys = Array.from(new Set([...Object.keys(b.refs || {}), ...Object.keys(p.refs || {})]))
+  const changed = keys.filter(k => (b.refs || {})[k] !== (p.refs || {})[k])
+  const remotes = (p.remotes || []).map(r => ciDataLine(r, 80))
+  return changed.length ? { state: 'pushed', remotes, refs: changed.slice(0, 20).map(k => ciDataLine(k, 200)) } : { state: 'no-ref-changed', remotes }
+}
+
+/** What the push check can say: never more than that no ref on the remotes changed. */
+function ciPushText(p) {
+  if (!p) return 'push status unverified (no push check was recorded)'
+  if (p.state === 'no-ref-changed') return `no ref on ${p.remotes.join(', ')} changed while the repair ran (git ls-remote of heads and tags; a push to an explicit URL would not show)`
+  if (p.state === 'pushed') return `refs CHANGED on ${p.remotes.join(', ')} while the repair ran: ${p.refs.join('; ')}`
+  return `push status unverified (${p.why})`
+}
+
+/** The limit every CI repair gate and the Readiness prompt state, so no one reads more into them. */
+const CI_LIMITS = 'This workflow never pushes and never re-runs the command; it DETECTS common tampering (git configuration, hooks, nested repositories) and ref movement on the remotes. It is not a security boundary against a builder with a shell: a person inspects the repository (hooks, git config, nested repositories) before pushing.'
+
 function ciRepairDelta(pre, before, after) {
   const differ = (a, b) => Object.keys({ ...(a || {}), ...(b || {}) }).filter(p => (a || {})[p] !== (b || {})[p])
   const ciPaths = pre ? differ(pre, before.status) : Object.keys(before.status || {})
@@ -3448,8 +3536,8 @@ function ciDecisionLine(rec) {
     'repair-disabled': 'args.ciRepair is false, so no CI repair was attempted',
     'no-repair-produced': 'no builder produced a CI repair',
     'no-change': 'the CI repair changed no file',
-    'repair-local': `a CI repair is committed locally at ${String(rec.repairCommit || '').slice(0, 12)}, ${rec.push && rec.push.state === 'not-pushed' ? 'NOT pushed (its upstream did not move)' : `its push status is unverified (${rec.push && rec.push.why ? rec.push.why : 'no upstream to check'})`}, and not re-run: a person reviews it, pushes it, and CI runs on it`,
-    'repair-pushed': `a CI repair is committed at ${String(rec.repairCommit || '').slice(0, 12)} and its upstream MOVED during the repair: it may have been pushed, unreviewed`,
+    'repair-local': `a CI repair is committed locally at ${String(rec.repairCommit || '').slice(0, 12)}, not pushed or re-run by this workflow; ${ciPushText(rec.push)}: a person inspects and reviews it, pushes it, and CI runs on it`,
+    'repair-pushed': `a CI repair is committed at ${String(rec.repairCommit || '').slice(0, 12)} and ${ciPushText(rec.push)}: it may have been published unreviewed`,
     'repair-tampered': 'the CI repair changed git configuration or hooks, or they could not be checked, so nothing was committed: a person inspects the repository before any commit or push',
     'repair-uncommitted': 'the CI repair changed files but its commit was not recorded: it is in the working tree, not pushed by this workflow',
   }[rec.branch]
@@ -4611,21 +4699,30 @@ ${criteriaText}${lens.key === 'qa' ? refreshBrief : ''}`),
       // told apart from what the repair changes.
       const pre = await ciGit('pre', { savePath: `${RUN.dir}/ci-1.pre-status.json` })
       const run = await runCiCommand(ranOn)
+      // And after it: what the command itself wrote is never committed, by the repair or by Readiness.
+      const postCi = await ciGit('status')
       // A step that did not run is a failure, not a result: bridge() does not count it
       // (it is no dispatch), so the phase would be recorded complete and a resume would
       // replay "no run" for ever. The label feeds failures.jsonl; the failPhase below is
       // what makes the resume re-enter runCiCommand, whose start step reuses a start file.
-      return { agents: [], attempt: 1, ranOn, run, preStatus: pre ? pre.status : null, ...(run ? {} : { failed: ['ci-step'] }) }
+      const ciOutput = pre && postCi ? Object.keys({ ...pre.status, ...postCi.status }).filter(p => pre.status[p] !== postCi.status[p]).slice(0, 200) : []
+      return { agents: [], attempt: 1, ranOn, run, preStatus: pre ? pre.status : null, ciOutput, ...(run ? {} : { failed: ['ci-step'] }) }
     }, 'CI')
-    const first = art.run && typeof art.run === 'object' ? art.run : null
+    // Rebuilt from typed fields: a replayed artifact is whatever is on disk, and these reach gate text.
+    const rawRun = art.run && typeof art.run === 'object' ? art.run : null
+    const first = rawRun ? {
+      exitCode: Number.isInteger(rawRun.exitCode) ? rawRun.exitCode : null,
+      signal: typeof rawRun.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(rawRun.signal) ? rawRun.signal : null,
+      timedOut: rawRun.timedOut === true, lost: rawRun.lost === true, killFailed: rawRun.killFailed === true,
+      spawnError: rawRun.spawnError ? ciDataLine(rawRun.spawnError, 300) : null,
+      detail: rawRun.detail ? ciDataLine(rawRun.detail, 300) : null,
+      ms: Number.isFinite(rawRun.ms) ? rawRun.ms : 0, bytes: Number.isFinite(rawRun.bytes) ? rawRun.bytes : 0,
+      tail: typeof rawRun.tail === 'string' ? rawRun.tail : '', logFile: `${RUN.dir}/ci-1.log`,
+    } : null
+    ciRecord.ciOutputPaths = (Array.isArray(art.ciOutput) ? art.ciOutput : []).map(p => String(p)).slice(0, 200)
     if (!first) {
       ciReadinessStale = true
       await failRecordedPhase('CI', 'the step that runs args.ciCommand returned nothing, so the phase has no result to replay')
-    } else {
-      // Cleaned again here too: a replayed artifact is whatever is on disk, and these reach gate text.
-      first.signal = typeof first.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(first.signal) ? first.signal : null
-      first.detail = first.detail ? ciDataLine(first.detail, 300) : null
-      first.spawnError = first.spawnError ? ciDataLine(first.spawnError, 300) : null
     }
     // No log text in the record or the outcome (the full log is on disk at logFile): the
     // tail is untrusted and may be sensitive, and it reaches only the repair builders.
@@ -4688,10 +4785,12 @@ ${criteriaText}${lens.key === 'qa' ? refreshBrief : ''}`),
         const logBlock = ciLogBlock(RUN.runId, typeof cleanedTail === 'string' ? cleanedTail : '[the log tail was withheld: the cleaning step did not run]', first.bytes)
         const ciRepairArtifact = await runPhase('CI repair', 'Readiness', async () => {
           // Git's own view before the builders: what the repair is measured against.
-          const before = await ciGit('before')
+          // Saved before any builder runs, so a resume compares against the tree as it was then.
+          const before = await ciGit('before', { savePath: `${RUN.dir}/ci-1.before.json` })
           const done = []
           // The builders share one tree, so they take turns, each told what the earlier ones changed.
-          for (const m of manifests) {
+          // No snapshot, no repair: nothing could say what the builders did.
+          for (const m of before ? manifests : []) {
             const surface = String(m.label).replace(/^build:/, '')
             // An earlier builder read the same untrusted log: its report is data, cleaned and fenced.
             const earlier = done.filter(x => x.result).map(x => `- ${ciDataLine(x.label, 80)}: ${ciDataLine((x.result.filesChanged || []).map(f => f && f.path).join(', ') || '(no files)', 300)} — ${ciDataLine(x.result.summary, 300)}`)
@@ -4726,14 +4825,16 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
             done.push({ label: `ci-repair:${surface}`, result })
           }
           // What happened is decided from git, not from the manifests' filesChanged.
-          const after = before ? await ciGit('after', { before: { config: before.config, hooks: before.hooks } }) : null
+          const snap = before ? { config: before.config, hooks: before.hooks, gitlinks: before.gitlinks, nested: before.nested } : null
+          const after = before ? await ciGit('after', { before: snap }) : null
+          const tamperedBy = t => !!t && (t.config.length > 0 || t.hooks.length > 0 || t.nested.length > 0)
           const decision = { checked: !!(before && after) }
           if (!before || !after) {
             decision.branch = 'repair-tampered'
-            decision.why = 'git could not be asked what the CI repair changed (the snapshot step did not run), so its configuration and hooks could not be checked'
-          } else if (after.tamper.config.length || after.tamper.hooks.length) {
+            decision.why = before ? 'git could not be asked what the CI repair changed (the snapshot step did not run), so its configuration and hooks could not be checked' : 'git could not be asked for the state before the CI repair (the snapshot step did not run), so no builder was dispatched'
+          } else if (tamperedBy(after.tamper)) {
             decision.branch = 'repair-tampered'
-            decision.tamper = { config: after.tamper.config.slice(0, 20), hooks: after.tamper.hooks.slice(0, 20) }
+            decision.tamper = after.tamper
           } else {
             const delta = ciRepairDelta(art.preStatus || null, before, after)
             decision.ciPaths = delta.ciPaths.slice(0, 50)
@@ -4741,27 +4842,29 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
             if (!delta.changed) decision.branch = 'no-change'
             else {
               const c = await commitStage('CI repair', null, { exclude: delta.ciPaths })
-              const post = await ciGit('post', { base: before.head })
               decision.commitRec = c ? { commit: c.commit, tree: c.tree, empty: c.empty } : null
-              decision.repairCommit = post && post.head !== before.head ? post.head : null
-              decision.files = post ? post.files : []
-              if (!decision.repairCommit) decision.branch = c ? 'no-change' : 'repair-uncommitted'
-              else {
-                const up0 = before.upstream || {}
-                const up1 = (post && post.upstream) || {}
-                decision.push = up0.checked && up1.checked
-                  ? (up0.sha === up1.sha
-                    ? { state: 'not-pushed', remote: up1.remote, ref: up1.ref, sha: up1.sha }
-                    : { state: 'pushed', remote: up1.remote, ref: up1.ref, from: up0.sha, to: up1.sha })
-                  : { state: 'unverified', why: ciDataLine(up1.why || up0.why || 'the upstream could not be read', 200) }
-                decision.branch = decision.push.state === 'pushed' ? 'repair-pushed' : 'repair-local'
-              }
+              decision.committed = !!c
             }
           }
+          // On EVERY branch: HEAD, the files, configuration and hooks again (a program git ran while
+          // the workflow looked can change them), and every remote's refs.
+          const post = before ? await ciGit('post', { base: before.head, before: snap }) : null
+          decision.repairCommit = post && post.head !== before.head ? post.head : null
+          decision.files = post ? post.files : []
+          if (decision.branch !== 'repair-tampered' && post && tamperedBy(post.tamper)) {
+            decision.branch = 'repair-tampered'
+            decision.tamper = post.tamper
+            decision.late = true
+          }
+          if (!decision.branch) decision.branch = decision.repairCommit ? 'repair-local' : decision.committed ? 'no-change' : 'repair-uncommitted'
+          decision.push = before ? ciPushState(before.refs, post && post.refs) : { state: 'unverified', why: 'no snapshot before the repair' }
+          if (decision.branch === 'repair-local' && decision.push.state === 'pushed') decision.branch = 'repair-pushed'
           return { agents: done, decision }
         }, 'CI')
         const ciRepairs = (ciRepairArtifact.agents || []).filter(a => a.result).map(a => ({ label: a.label, ...a.result }))
-        ciRecord.repairs = ciRepairs.map(m => ({ label: m.label, filesChanged: (m.filesChanged || []).map(f => f.path), summary: String(m.summary || '').slice(0, 500), siblingCases: Array.isArray(m.siblingCases) ? m.siblingCases : [] }))
+        // What the builders wrote goes into the outcome and the Readiness prompt: cleaned like any untrusted text.
+        const cleanDeep = v => JSON.parse(JSON.stringify(v === undefined ? null : v), (k, x) => (typeof x === 'string' ? ciDataLine(x, 300) : x))
+        ciRecord.repairs = ciRepairs.map(m => ({ label: ciDataLine(m.label, 80), filesChanged: (Array.isArray(m.filesChanged) ? m.filesChanged : []).slice(0, 50).map(f => ciDataLine(f && f.path, 200)), summary: ciDataLine(m.summary, 500), siblingCases: Array.isArray(m.siblingCases) ? cleanDeep(m.siblingCases.slice(0, 20)) : [] }))
         for (const g of gapsOf(ciRepairs)) {
           if (!planGaps.some(x => x.gap === g.gap)) planGaps.push(g)
         }
@@ -4769,10 +4872,28 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
         // A replayed phase made its commit in the attempt that recorded it.
         if (replayed('CI repair') && d.commitRec && !verification.commits.some(c => c.stage === 'CI repair')) verification.commits.push({ stage: 'CI repair', ...d.commitRec })
         ciRecord.outcome = 'red'
-        ciRecord.repairCommit = d.repairCommit || null
-        ciRecord.push = d.push || null
-        ciRecord.ciOutputPaths = d.ciPaths || []
-        const ciOut = (d.ciPaths || []).length ? ` Left uncommitted, because the CI command wrote them: ${d.ciPaths.slice(0, 10).map(p => ciDataLine(p, 120)).join(', ')}${d.ciPaths.length > 10 ? ', ...' : ''}${(d.ciTouched || []).length ? ` (the repair also changed ${d.ciTouched.slice(0, 5).map(p => ciDataLine(p, 120)).join(', ')}, which is therefore not in the commit)` : ''}.` : ''
+        ciRecord.repairCommit = typeof d.repairCommit === 'string' && /^[0-9a-f]{40}$/.test(d.repairCommit) ? d.repairCommit : null
+        // Cleaned again: a replayed decision is whatever is on disk, and it reaches gates and Readiness.
+        const push = d.push && typeof d.push === 'object' ? d.push : { state: 'unverified', why: 'no push check was recorded' }
+        ciRecord.push = {
+          state: ['no-ref-changed', 'pushed', 'unverified'].includes(push.state) ? push.state : 'unverified',
+          remotes: (Array.isArray(push.remotes) ? push.remotes : []).slice(0, 10).map(r => ciDataLine(r, 80)),
+          refs: (Array.isArray(push.refs) ? push.refs : []).slice(0, 20).map(r => ciDataLine(r, 200)),
+          why: push.why ? ciDataLine(push.why, 200) : null,
+        }
+        const ciPaths = (Array.isArray(d.ciPaths) ? d.ciPaths : []).map(p => String(p))
+        ciRecord.ciOutputPaths = Array.from(new Set([...ciRecord.ciOutputPaths, ...ciPaths])).slice(0, 200)
+        const ciOut = ciPaths.length ? ` Left uncommitted, because the CI command wrote them: ${ciPaths.slice(0, 10).map(p => ciDataLine(p, 120)).join(', ')}${ciPaths.length > 10 ? ', ...' : ''}${(d.ciTouched || []).length ? ` (the repair also changed ${d.ciTouched.slice(0, 5).map(p => ciDataLine(p, 120)).join(', ')}, which is therefore not in the commit)` : ''}.` : ''
+        const pushText = ciPushText(ciRecord.push)
+        const headNow = ciRecord.repairCommit ? `HEAD MOVED during the repair, to ${ciRecord.repairCommit.slice(0, 12)}` : 'HEAD is still the verified commit'
+        // A changed ref is its own gate, whatever else the repair did.
+        if (ciRecord.push.state === 'pushed') {
+          verification.errors.push(`CI: ${pushText}: something may have been published that no lens reviewed`)
+          ciGate('ci.repair_pushed', 'treating the CI repair as unpublished',
+            `CI was red at ${redAt}: the CI command ${ciHow(first)}. ${pushText.charAt(0).toUpperCase()}${pushText.slice(1)}. This workflow pushes nothing, so something else did: no lens reviewed what is now on the remote. ${CI_LIMITS}`,
+            `${headNow}; the first run's log, unredacted, is at ${first.logFile}`,
+            'a person checking what those refs now hold and reviewing it at once, reverting it there if it is not wanted')
+        }
         if (!ciRepairs.length && d.branch === 'no-change') {
           ciRecord.branch = 'no-repair-produced'
           verification.errors.push('CI: red, and no builder produced a CI repair manifest')
@@ -4789,44 +4910,37 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
             'a human fixing what the log shows, then re-running the command')
         } else if (d.branch === 'repair-tampered') {
           ciRecord.branch = 'repair-tampered'
-          const what = d.tamper
-            ? `the CI repair changed git ${[d.tamper.config.length ? `configuration (${d.tamper.config.slice(0, 8).map(k => ciDataLine(k, 160)).join('; ')})` : '', d.tamper.hooks.length ? `hooks (${d.tamper.hooks.slice(0, 8).map(k => ciDataLine(k, 160)).join('; ')})` : ''].filter(Boolean).join(' and ')}`
-            : d.why
-          verification.errors.push(`CI: red at ${redAt}, and ${what}; nothing was committed`)
+          const t = d.tamper && typeof d.tamper === 'object' ? d.tamper : null
+          const list = (xs, n) => (Array.isArray(xs) ? xs : []).slice(0, n).map(k => ciDataLine(k, 160)).join('; ')
+          const what = t
+            ? `the CI repair changed ${[(t.config || []).length ? `git configuration (${list(t.config, 8)})` : '', (t.hooks || []).length ? `git hooks (${list(t.hooks, 8)})` : '', (t.nested || []).length ? `nested repositories (${list(t.nested, 8)})` : ''].filter(Boolean).join(' and ')}${d.late ? ', seen only after the repair commit (a program git ran while the workflow looked made the change)' : ''}`
+            : ciDataLine(d.why, 300)
+          const committed = d.late && ciRecord.repairCommit
+          verification.errors.push(`CI: red at ${redAt}, and ${what}; ${committed ? `the repair was committed at ${ciRecord.repairCommit.slice(0, 12)} before that was seen` : 'nothing was committed'}`)
           ciGate('ci.repair_tampered', 'committing or pushing the CI repair',
-            `CI was red at ${redAt}: the CI command ${ciHow(first)}. ${what.charAt(0).toUpperCase()}${what.slice(1)}. NOTHING was committed, and neither was the Readiness stage: a commit or a push from this repository could now run what the repair installed. The repair is in the working tree. The log is at ${first.logFile}`,
-            'the working tree holds the repair, uncommitted; HEAD is the verified commit plus nothing',
-            'a person inspecting `git config --list --show-origin` and the hooks directories, undoing what the repair changed there, then reviewing the working tree before any commit or push')
+            `CI was red at ${redAt}: the CI command ${ciHow(first)}. ${what.charAt(0).toUpperCase()}${what.slice(1)}. ${committed ? `The repair was committed at ${ciRecord.repairCommit.slice(0, 12)} before that was seen; the Readiness stage was not committed.` : 'NOTHING was committed, and neither was the Readiness stage.'} A commit or a push from this repository could now run what the repair installed. ${pushText.charAt(0).toUpperCase()}${pushText.slice(1)}. ${CI_LIMITS} The log is at ${first.logFile}`,
+            `${headNow}; the working tree holds whatever the repair left uncommitted`,
+            'a person inspecting `git config --list --show-origin`, the hooks directories and any nested repository, undoing what the repair changed there, then reviewing the working tree before any commit or push')
         } else if (d.branch === 'repair-uncommitted') {
           ciRecord.branch = 'repair-uncommitted'
           verification.errors.push(`CI: red at ${redAt}, and the CI repair could not be committed; it is in the working tree`)
           ciGate('ci.red', 'declaring the change green in CI',
-            `CI was red at ${redAt}: the CI command ${ciHow(first)}. The CI repair changed files but its commit was not recorded; it is in the working tree, not pushed by this workflow.${ciOut} The log is at ${first.logFile}`,
+            `CI was red at ${redAt}: the CI command ${ciHow(first)}. The CI repair changed files but its commit was not recorded; it is in the working tree, not pushed by this workflow. ${pushText.charAt(0).toUpperCase()}${pushText.slice(1)}.${ciOut} ${CI_LIMITS} The log is at ${first.logFile}`,
             'the working tree holds the repair, uncommitted',
-            'a person reviewing the working tree, committing and pushing it, and letting CI run on it')
+            'a person inspecting and reviewing the working tree, committing and pushing it, and letting CI run on it')
         } else {
           // Committed like every repair, and NOT bound as the verified commit: no lens has
           // reviewed it, so the final drift check names it for a person. The command is not
           // run again, and the workflow pushes nothing: that is the person's call, after reading it.
           ciRecord.branch = d.branch
-          const at = String(d.repairCommit).slice(0, 12)
-          const files = (d.files || []).slice(0, 15).map(p => ciDataLine(p, 120)).join(', ') || '(none listed)'
-          const p = d.push || { state: 'unverified', why: 'no push check was recorded' }
-          if (d.branch === 'repair-pushed') {
-            verification.errors.push(`CI: red at ${redAt}; the CI repair is commit ${at} and the upstream ${p.remote} ${p.ref} moved during the repair (${String(p.from || '(none)').slice(0, 12)} -> ${String(p.to || '(none)').slice(0, 12)}): it may have been pushed without review`)
-            ciGate('ci.repair_pushed', 'treating the CI repair as unpublished',
-              `CI was red at ${redAt}: the CI command ${ciHow(first)}. The CI repair is commit ${at} (files: ${files}), and the upstream ${p.remote} ${p.ref} MOVED while it was made, from ${String(p.from || '(absent)').slice(0, 12)} to ${String(p.to || '(absent)').slice(0, 12)}. This workflow pushes nothing, so something else did: no lens reviewed what is now published.${ciOut} The log is at ${first.logFile}`,
-              `the CI repair is commit ${at} on top of the verified commit; the first run's log, unredacted, is at ${first.logFile} (${first.bytes} bytes)`,
-              'a person checking what the upstream now holds and reviewing it at once, reverting it there if it is not wanted')
-          } else {
-            const pushText = p.state === 'not-pushed'
-              ? `NOT pushed: its upstream ${p.remote} ${p.ref} is still at ${String(p.sha || '(absent)').slice(0, 12)}, as before the repair`
-              : `push status unverified (${p.why}); this workflow did not push it`
-            verification.errors.push(`CI: red at ${redAt} (${ciHow(first)}); the CI repair is committed locally at ${at}, ${pushText}, and not re-run, so no CI result covers it`)
+          const at = ciRecord.repairCommit ? ciRecord.repairCommit.slice(0, 12) : '(unknown)'
+          const files = (Array.isArray(d.files) ? d.files : []).slice(0, 15).map(p => ciDataLine(p, 120)).join(', ') || '(none listed)'
+          if (d.branch === 'repair-local') {
+            verification.errors.push(`CI: red at ${redAt} (${ciHow(first)}); the CI repair is committed locally at ${at}, not pushed or re-run by this workflow; ${pushText}; no CI result covers it`)
             ciGate('ci.repair_local', 'pushing the CI repair and running args.ciCommand on it',
-              `CI was red at ${redAt}: the CI command ${ciHow(first)}. One CI repair is committed locally at ${at} (files: ${files}), ${pushText}. This workflow never pushes a CI repair or re-runs the command on it: no lens reviewed the repair, and the command may push.${ciOut} The log is at ${first.logFile}`,
+              `CI was red at ${redAt}: the CI command ${ciHow(first)}. One CI repair is committed locally at ${at} (files: ${files}). This workflow did not push it and did not re-run the command on it: no lens reviewed the repair, and the command may push. ${pushText.charAt(0).toUpperCase()}${pushText.slice(1)}.${ciOut} ${CI_LIMITS} The log is at ${first.logFile}`,
               `the CI repair is commit ${at} on top of the verified commit; the first run's log, unredacted, is at ${first.logFile} (${first.bytes} bytes)`,
-              'a person reviewing the CI repair, then pushing it and running the CI command on it')
+              'a person inspecting the repository and reviewing the CI repair, then pushing it and running the CI command on it')
           }
         }
       }
@@ -4905,7 +5019,7 @@ UNVERIFIED FINDINGS — raised by a lens, but the refuter returned NOTHING, so n
 
 REPAIR LOOP RECORD — blocking findings the builder repaired and an independent lens re-verified:\n${JSON.stringify(repairRounds, null, 2)}${ciRecord ? `
 
-CI RESULT — the caller's own command (args.ciCommand), run by this workflow after the repair loop. A red, timed-out or unrun CI is not Confirmed ready; a pass binds only to the commit each run names.${/^repair-(local|pushed|tampered|uncommitted)$/.test(String(ciRecord.branch)) ? ` The CI repair (${ciRecord.repairCommit ? `commit ${ciRecord.repairCommit}` : 'uncommitted, in the working tree'}) is code NO lens reviewed and NOT re-run: no CI result covers it, so classify it Claimed-not-verified and say a person must review it${ciRecord.branch === 'repair-pushed' ? ' — and that its upstream moved during the repair, so it may already be published' : ciRecord.branch === 'repair-tampered' ? ' — and that it changed git configuration or hooks, so nothing was committed' : ciRecord.push && ciRecord.push.state === 'not-pushed' ? ', and push it: it is verified NOT pushed' : ', and push it: whether it was pushed is unverified'}.` : ''} The log text is not here (it is the repository's untrusted build output); each run names its log file:\n${JSON.stringify(ciRecord, null, 2)}` : ''}
+CI RESULT — the caller's own command (args.ciCommand), run by this workflow after the repair loop. A red, timed-out or unrun CI is not Confirmed ready; a pass binds only to the commit each run names.${/^repair-(local|pushed|tampered|uncommitted)$/.test(String(ciRecord.branch)) ? ` The CI repair (${ciRecord.repairCommit ? `commit ${ciRecord.repairCommit}` : 'uncommitted, in the working tree'}) is code NO lens reviewed and NOT re-run: no CI result covers it, so classify it Claimed-not-verified, and say what its gate says: ${ciRecord.branch === 'repair-tampered' ? 'it changed git configuration, hooks or nested repositories, ' : ''}${ciPushText(ciRecord.push)}. ${CI_LIMITS} You run after the workflow's last check: nothing re-checks the repository after you.` : ''} The log text is not here (it is the repository's untrusted build output); each run names its log file:\n${JSON.stringify(ciRecord, null, 2)}` : ''}
 
 OPEN ASSUMPTIONS / QUESTIONS FROM REQUIREMENTS:\n${[...reqs.assumptions, ...reqs.openQuestions].join('\n') || '(none)'}
 
@@ -4952,7 +5066,7 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
   const ciTampered = !!ciRecord && ciRecord.branch === 'repair-tampered'
   if (STAGE_COMMITS && ciTampered) verification.errors.push('Readiness: not committed — the CI repair changed git configuration or hooks (see ci.repair_tampered)')
   if (STAGE_COMMITS && !ciTampered) {
-    const fin = await commitStage('Readiness', verification.verifiedCommit)
+    const fin = await commitStage('Readiness', verification.verifiedCommit, { exclude: ciRecord && Array.isArray(ciRecord.ciOutputPaths) ? ciRecord.ciOutputPaths : [] })
     verification.finalCommit = fin ? fin.commit : null
     if (verification.deliveredMatchesVerified === false) {
       keep([

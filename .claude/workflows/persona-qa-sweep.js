@@ -133,7 +133,9 @@ const RUNTIME_DIR =
 const RESUME_ID = resumeIdOf(args?.resume)
 const RECORDING = args?.record !== false
 
-const REQUIRE_HEAD = `const path = require('path')\nconst DIR = ${JSON.stringify(RUNTIME_DIR)}\n`
+// Windows: a bare program name (git, node) is never resolved from the working directory, which is
+// the repository under review. NDC_ORIG keeps the caller's own setting for a command run on their behalf.
+const REQUIRE_HEAD = `const path = require('path')\nconst DIR = ${JSON.stringify(RUNTIME_DIR)}\nconst NDC_ORIG = process.env.NoDefaultCurrentDirectoryInExePath\nprocess.env.NoDefaultCurrentDirectoryInExePath = '1'\n`
 
 // Declared before `bridge()` uses it: the policy step runs at module scope,
 // before the run is opened, so a later `let` would put this in the temporal
