@@ -2823,11 +2823,20 @@ function invariantRule(ids) {
 
 function refuteFindings(result, lensKey, criteriaText, phaseLabel = 'Cross-check') {
   if (!result?.findings?.length) return []
+  // The cross-check's own marks are set here and only here. A lens's finding
+  // is model output: a `crossChecked: false` or `unverified: true` it carried
+  // in would take a Must Fix out of the repair loop (isBlocking), so any copy
+  // the lens supplied is dropped before the finding is spread.
+  const raised = result.findings.map(f => {
+    if (!f || typeof f !== 'object') return f
+    const { crossChecked, unverified, refuted, why, ...rest } = f
+    return rest
+  })
   // A Nit is not handed to a refuter (see skipsRefuter): it is kept, marked
   // crossChecked: false, and goes to readiness in its own section for the PR.
-  const nits = result.findings.filter(skipsRefuter)
+  const nits = raised.filter(skipsRefuter)
     .map(f => ({ ...f, lens: lensKey, refuted: false, crossChecked: false, why: null }))
-  const toRefute = result.findings.filter(f => !skipsRefuter(f))
+  const toRefute = raised.filter(f => !skipsRefuter(f))
   if (!toRefute.length) return nits
   return parallel(
     toRefute.map(f => () =>
@@ -3654,7 +3663,10 @@ function blocksByItself(f) {
 // names a Nit skips the refuter: Low, Medium, an unknown or a missing severity
 // is still cross-checked, and so is a Nit whose subject makes it blocking (a
 // surviving mutant, a plan step not done), because blocking is decided by the
-// subject as well as the severity.
+// subject as well as the severity. The severity must START with the Nit (after
+// bullets or emphasis): "Nit / Should" skips, "Should / Nit" and "Should Fix
+// (nit)" do not. Whether the security lens's Low and Informational count as
+// Nits is the team's call; until it is made they are refuted.
 const NIT_SEVERITY_RE = /^[^a-z]*nit(?:pick)?\b/i
 function skipsRefuter(f) {
   return !!f && NIT_SEVERITY_RE.test(String(f.severity || '')) && !blocksByItself(f)
@@ -5222,9 +5234,11 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
     // The files each stage handed the next. Only files confirmed on disk are
     // listed; a stage whose file is absent was handed the inline text instead.
     handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT, approvedPlan: MODE_APPROVED },
-    // `confirmed` keeps every surviving finding, unverified ones flagged, so a
-    // consumer that reads only this list still sees them; `unverified` names
-    // the subset no refuter checked.
+    // `confirmed` keeps every surviving finding, unverified ones and Nits
+    // flagged, so a consumer that reads only this list still sees them — it is
+    // NOT the count a refuter confirmed (that is findingCounts.confirmed).
+    // `unverified` names the subset whose refuter returned nothing;
+    // `notCrossChecked` the Nits no refuter was asked about.
     findings: { confirmed, unverified, notCrossChecked, refutedCount: findingCounts.refuted },
     // Still the prose a caller relays verbatim, as before: the report when the
     // answer came in the two-verdict shape (independent review).
@@ -5239,8 +5253,22 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
       ...planGaps.map(g => `Plan gap escalated by ${g.builder}: ${g.gap}`),
       ...(ciRecord && /^(red|unverified)$/.test(String(ciRecord.outcome)) ? [ciDecisionLine(ciRecord)] : []),
       ...decisionsFor(reqs).filter(l => !l.startsWith('CONTRADICTION: ')),
+      // A Nit goes straight to the PR. This list is relayed verbatim, so the
+      // Nits reach the person who opens the PR without depending on readiness
+      // choosing to copy findings it was told never block.
+      ...nitDecisionLines(notCrossChecked),
     ],
   }
+}
+
+const NIT_LINES_MAX = 20
+function nitDecisionLines(nits) {
+  if (!nits.length) return []
+  const one = s => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+  const lines = nits.slice(0, NIT_LINES_MAX).map(f =>
+    `Nit for the PR, not cross-checked (${one(f.lens)}): ${one(f.summary)}${f.file ? ` — ${one(f.file)}${f.line ? `:${one(f.line)}` : ''}` : ''}`)
+  if (nits.length > NIT_LINES_MAX) lines.push(`Nit for the PR: ${nits.length - NIT_LINES_MAX} more in findings.notCrossChecked`)
+  return lines
 }
 
 // Every exit — stop, crash or clean finish — reaches the outcome record,
