@@ -21,7 +21,7 @@ The organizing idea is that the agent which *does* the work is never the agent t
 
 | Tree | Agents | Skills | Workflows | Commands |
 |---|---|---|---|---|
-| `.claude/` | 25 | 67 | 7 | — |
+| `.claude/` | 25 | 69 | 7 | — |
 | `sdlc-suite/` | 25 | 67 | 7 | 12 |
 | `commandcode-suite/` | 25 | 67 | 6 | 6 |
 | `.kimi-code/` | 25 | 73 | 6 | — |
