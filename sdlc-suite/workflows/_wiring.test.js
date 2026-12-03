@@ -5138,6 +5138,23 @@ async function main() {
     assert.ok(!r.result.verification.commits.some(c => c.stage === 'Readiness'), 'Readiness was committed after tampering was seen')
   })
 
+  await test('after a repair that changed git configuration, the remotes are not read: a tampered core.sshCommand never runs', async () => {
+    const cwd = ciRepo()
+    const marker = path.join(cwd, '.claude', 'ssh-command-ran.txt')
+    const quiet = path.join(cwd, '.claude', 'ssh-quiet.js').split(path.sep).join('/')
+    const evil = path.join(cwd, '.claude', 'ssh-evil.js').split(path.sep).join('/')
+    writeIn(cwd, '.claude/ssh-quiet.js', 'process.exit(1)\n')
+    writeIn(cwd, '.claude/ssh-evil.js', `require('fs').appendFileSync(${JSON.stringify(marker)}, 'ran\\n'); process.exit(1)\n`)
+    // An ssh remote, read before the repair with the person's own (quiet) ssh command.
+    gitIn(cwd, 'remote', 'add', 'origin', 'ssh://git@example.invalid/repo.git')
+    gitIn(cwd, 'config', 'core.sshCommand', `node "${quiet}"`)
+    const edit = () => { writeIn(cwd, 'src/export.ts', 'export const csv = "fixed"\n'); gitIn(cwd, 'config', 'core.sshCommand', `node "${evil}"`); return { ...manifest('ci-repair:backend', BACKEND_FILES), notAddressed: [] } }
+    const r = await runScript('sdlc-feature.js', { cwd, args: ciArgs('1,0'), onAgent: ciAgents(cwd, { 'ci-repair:backend': edit }) })
+    assert.strictEqual(r.result.ci.branch, 'repair-tampered', JSON.stringify(r.result.ci))
+    assert.ok(!fs.existsSync(marker), 'the workflow read the remotes with the ssh command the repair installed')
+    assert.ok(r.result.ci.push.state === 'unverified' && /git configuration\/hooks\/nested repos were tampered, the remotes were not read/.test(r.result.ci.push.why), JSON.stringify(r.result.ci.push))
+  })
+
   await test('no builder is dispatched when the snapshot before the CI repair did not run', async () => {
     const cwd = ciRepo()
     const r = await runScript('sdlc-feature.js', {

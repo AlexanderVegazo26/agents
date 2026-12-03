@@ -3478,7 +3478,10 @@ try {
     const now = head()
     const t = tamperOf(input.before)
     const files = now === input.base ? [] : git(['diff', '--name-only', '-z', input.base, now, '--', '.', ':(exclude).claude']).split(NUL).filter(Boolean).slice(0, 200)
-    return { ok: true, head: now, tamper: t, files: files, refs: refs() }
+    // Never read the remotes under configuration, hooks or nesting the repair changed: ls-remote would
+    // run a tampered core.sshCommand, credential helper or url rewrite.
+    const skip = input.skipRefs === true || tampered(t)
+    return { ok: true, head: now, tamper: t, files: files, refs: skip ? { checked: false, why: 'git configuration/hooks/nested repos were tampered, the remotes were not read' } : refs() }
   }
   return { ok: false, error: 'unknown mode' }
 } catch (e) { return { ok: false, error: errText(e) } }`
@@ -4848,7 +4851,7 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
           }
           // On EVERY branch: HEAD, the files, configuration and hooks again (a program git ran while
           // the workflow looked can change them), and every remote's refs.
-          const post = before ? await ciGit('post', { base: before.head, before: snap }) : null
+          const post = before ? await ciGit('post', { base: before.head, before: snap, skipRefs: decision.branch === 'repair-tampered' }) : null
           decision.repairCommit = post && post.head !== before.head ? post.head : null
           decision.files = post ? post.files : []
           if (decision.branch !== 'repair-tampered' && post && tamperedBy(post.tamper)) {
