@@ -5,7 +5,7 @@
   "count": 5,
   "error_sig_hash": "9eba135dbc32",
   "error_sig_text": "no such file or directory",
-  "example": "Exit code 2\n#!/usr/bin/env bash\n# gateway_restart.sh — the one way to restart the Hermes gateway (2026-11-18).\n#\n#   running  -> `hermes gateway resta … try next window\"; exit 3\nfi\n------\nsed: can't read ~/.hermes/patches/telegram-dashboard-login/apply.py: No such file or directory",
+  "example": "Exit code 2\n#!/usr/bin/env bash\n# gateway_restart.sh — the one way to restart the Hermes gateway (2026-11-18).\n#\n#   running  -> `hermes gateway resta …  — live work; will retry next window\"; exit 3\nfi\n------\nsed: can't read ~/.hermes/patches/telegram-dashboard-login/apply.py: No such file or direct",
   "first_seen": "2026-11-08T17:39:01.664Z",
   "fix_steps": [],
   "fix_trajectories": [
@@ -88,7 +88,7 @@
   "count": 3,
   "error_sig_hash": "eed5f1523caa",
   "error_sig_text": "modulenotfounderror: no module named <str>",
-  "example": "Exit code 1\nllm-ask: refusing non-loopback endpoint file://localhost/v1 (file contents and the key would leave this machine). Do not override this you … ander-vegazo/.hermes/hermes-agent/hermes_yaml.py\", line 10, in <module>\n    from ruamel.yaml import YAML\nModuleNotFoundError: No module named 'ruam",
+  "example": "Exit code 1\nllm-ask: refusing non-loopback endpoint file://localhost/v1 (file contents and the key would leave this machine). Do not override this you … ml\n  File \"~/.hermes/hermes-agent/hermes_yaml.py\", line 10, in <module>\n    from ruamel.yaml import YAML\nModuleNotFoundError: No module named 'ruam",
   "first_seen": "2026-11-26T06:40:10.795Z",
   "fix_steps": [],
   "fix_trajectories": [
