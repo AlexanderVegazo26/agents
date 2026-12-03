@@ -17,6 +17,7 @@
    "msg": "Known error KE-002 (seen 2× in 2 sessions). Past recovery in this repo: ToolSearch"
   }
  },
+ "families": {},
  "first_sig": {},
  "known_bad": [],
  "known_hashes": [
