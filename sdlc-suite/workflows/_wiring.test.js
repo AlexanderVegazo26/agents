@@ -1287,6 +1287,54 @@ async function main() {
     })
   })
 
+  // Refuters only for Must and Should; a Nit goes straight to the PR (team
+  // decision, 2026-12-03). The refuter stub says "refuted" to everything, so a
+  // Nit that reached one would vanish instead of reaching readiness.
+  await test('a Nit skips the refuter and reaches readiness as not cross-checked; Should, Low and a blocking-subject Nit are still refuted', () => {
+    const NIT = { severity: 'Nit', summary: 'NIT-A: rename the loop variable', evidence: 'src/export.ts:3' }
+    const NIT_PICK = { severity: '**Nitpick**', summary: 'NIT-C: trailing comma', evidence: 'src/export.ts:4' }
+    const SHOULD = { severity: 'Should Fix', summary: 'SHOULD-B: the export ignores the locale', evidence: 'src/export.ts:9' }
+    const LOW = { severity: 'Low', summary: 'LOW-D: header casing', evidence: 'src/csv.ts:3' }
+    const NIT_MUTANT = { severity: 'Nit', summary: 'Nit — surviving mutant at src/export.ts:7', evidence: 'stryker report' }
+    const NO_SEV = { summary: 'NOSEV-E: no severity given', evidence: 'src/export.ts:1' }
+    const cwd = tmpdir('nit-skip')
+    return runScript('sdlc-feature.js', {
+      cwd,
+      args: { initiative: 'x', policy: POLICY_JSON },
+      onAgent: featureAgents({
+        'verify:review': { verdict: 'six', findings: [NIT, NIT_PICK, SHOULD, LOW, NIT_MUTANT, NO_SEV] },
+      }),
+    }).then(r => {
+      const refuted = r.calls.filter(c => c.label === 'refute:review').map(c => c.prompt)
+      for (const f of [NIT, NIT_PICK]) {
+        assert.ok(!refuted.some(p => p.includes(f.summary)), `${f.summary} was sent to a refuter`)
+      }
+      for (const f of [SHOULD, LOW, NIT_MUTANT, NO_SEV]) {
+        assert.ok(refuted.some(p => p.includes(f.summary)), `${f.summary} skipped the refuter`)
+      }
+      assert.strictEqual(refuted.length, 4)
+
+      const sums = r.result.findings.notCrossChecked.map(f => f.summary).sort()
+      assert.deepStrictEqual(sums, [NIT.summary, NIT_PICK.summary].sort())
+      assert.ok(r.result.findings.notCrossChecked.every(f => f.lens === 'review' && f.refuted === false && f.crossChecked === false))
+
+      const rp = r.calls.find(c => c.label === 'readiness').prompt
+      const nitAt = rp.indexOf('NIT FINDINGS — NOT cross-checked')
+      const confirmedAt = rp.indexOf('CONFIRMED FINDINGS')
+      const unverifiedAt = rp.indexOf('UNVERIFIED FINDINGS')
+      assert.ok(nitAt > 0 && confirmedAt >= 0 && unverifiedAt > confirmedAt, 'readiness lost a findings section')
+      assert.ok(rp.slice(nitAt).includes(NIT.summary) && rp.slice(nitAt).includes(NIT_PICK.summary), 'a Nit is missing from the NIT section')
+      assert.ok(!rp.slice(confirmedAt, nitAt).includes(NIT.summary), 'a Nit is listed as confirmed by a refuter')
+      assert.ok(/review \(code-reviewer\): RAN — raised 6 finding\(s\): 0 confirmed, 0 unverified, 4 refuted, 2 Nit\(s\) not cross-checked/.test(rp),
+        'the coverage line does not count the Nits')
+
+      const o = readJson(path.join(runDirs(cwd)[0], 'outcome.json'))
+      const nitRows = o.refutations.filter(x => x.crossChecked === false).map(x => x.summary).sort()
+      assert.deepStrictEqual(nitRows, [NIT.summary, NIT_PICK.summary].sort())
+      assert.ok(o.refutations.filter(x => x.crossChecked !== false).every(x => x.refuted === true))
+    })
+  })
+
   await test('a repair that never closes stops at the bound and becomes a blocked gate', () => {
     return runScript('sdlc-feature.js', {
       cwd: tmpdir('repair-exhausted'),

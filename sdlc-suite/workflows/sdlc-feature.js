@@ -8,7 +8,7 @@ export const meta = {
     { title: 'Build', detail: 'build tier (Sonnet/medium): software-engineer / ui-engineer / database-engineer execute plan.md; plan gaps escalate, never improvised' },
     { title: 'Test', detail: 'test tier (Sonnet) designs and interprets; qa-runner on the testLoop tier (Haiku) runs the loops' },
     { title: 'Review', detail: 'review tier (Opus/high) code review and performance, security tier (Opus/high) security — handed the test report' },
-    { title: 'Cross-check', detail: 'every finding handed to a refuter before it is reported' },
+    { title: 'Cross-check', detail: 'every Must and Should finding handed to a refuter before it is reported; a Nit is listed, not cross-checked' },
     { title: 'Repair', detail: 'the builder fixes confirmed blocking findings in its own change — at most 2 rounds' },
     { title: 'Re-verify', detail: 'the lenses that raised a blocking finding re-check the repair, then the refuter; QA also re-runs its cases when the run writes evidence' },
     { title: 'CI', detail: 'opt-in, checkout builds only (args.ciCommand): the caller\'s own command runs after the repair loop; a red result gets one CI repair, committed locally and never pushed or re-run by the workflow' },
@@ -2393,7 +2393,7 @@ function renderTestReport(raw, findings, criteria) {
   lines.push('## Findings, after independent cross-check', '')
   if (!findings.length) lines.push('(none)')
   for (const f of findings) {
-    const state = f.refuted ? 'REFUTED' : f.unverified ? 'UNVERIFIED' : 'confirmed'
+    const state = f.refuted ? 'REFUTED' : f.unverified ? 'UNVERIFIED' : f.crossChecked === false ? 'NIT, not cross-checked' : 'confirmed'
     lines.push(`- [${state}] (${f.severity}) ${f.summary}${f.file ? ` — ${f.file}${f.line ? `:${f.line}` : ''}` : ''}`)
     lines.push(`  evidence: ${f.evidence}`)
   }
@@ -2823,8 +2823,14 @@ function invariantRule(ids) {
 
 function refuteFindings(result, lensKey, criteriaText, phaseLabel = 'Cross-check') {
   if (!result?.findings?.length) return []
+  // A Nit is not handed to a refuter (see skipsRefuter): it is kept, marked
+  // crossChecked: false, and goes to readiness in its own section for the PR.
+  const nits = result.findings.filter(skipsRefuter)
+    .map(f => ({ ...f, lens: lensKey, refuted: false, crossChecked: false, why: null }))
+  const toRefute = result.findings.filter(f => !skipsRefuter(f))
+  if (!toRefute.length) return nits
   return parallel(
-    result.findings.map(f => () =>
+    toRefute.map(f => () =>
       dispatch(
         withPolicy(`Try to REFUTE this finding. Default to refuted=true if you cannot substantiate it from actual evidence.
 
@@ -2860,7 +2866,7 @@ Criteria for context:\n${criteriaText}`),
         ? { ...f, lens: lensKey, refuted: false, unverified: true, why: null }
         : { ...f, lens: lensKey, refuted: v.refuted === true, why: v.reasoning })),
     ),
-  )
+  ).then(checked => [...checked, ...nits])
 }
 
 // ---------------------------------------------------------------------------
@@ -3642,11 +3648,23 @@ function blocksByItself(f) {
   return BLOCKING_RE.test(String(f.severity || '')) || BLOCKING_SUBJECT_RE.test(String(f.summary || ''))
 }
 
+// Refuters only for Must and Should; a Nit goes straight to the PR (the team's
+// decision, 2026-12-03). A refuter per Nit spent a dispatch on a finding that
+// never blocks and that a person reads in the PR anyway. Only a severity that
+// names a Nit skips the refuter: Low, Medium, an unknown or a missing severity
+// is still cross-checked, and so is a Nit whose subject makes it blocking (a
+// surviving mutant, a plan step not done), because blocking is decided by the
+// subject as well as the severity.
+const NIT_SEVERITY_RE = /^[^a-z]*nit(?:pick)?\b/i
+function skipsRefuter(f) {
+  return !!f && NIT_SEVERITY_RE.test(String(f.severity || '')) && !blocksByItself(f)
+}
+
 // An UNVERIFIED finding (its refuter returned nothing) is kept, never dropped —
 // but it is not sent to a builder under the words "independent reviewers
 // confirmed", because nobody did. It goes to readiness in its own section.
 function isBlocking(f) {
-  return !!f && !f.refuted && !f.unverified && blocksByItself(f)
+  return !!f && !f.refuted && !f.unverified && f.crossChecked !== false && blocksByItself(f)
 }
 
 // Findings are compared by content, not object identity: a replayed phase
@@ -4532,6 +4550,7 @@ ${buildCommit ? `- The code under test is commit ${buildCommit.commit} on the cu
   // the repair loop, which appends each re-verification's own.
   refutations = allFindings.map(f => ({
     lens: f.lens, severity: f.severity, summary: f.summary, refuted: f.refuted === true, why: f.why ?? null,
+    ...(f.crossChecked === false ? { crossChecked: false } : {}),
   }))
 
   // -------------------------------------------------------------------------
@@ -4704,7 +4723,7 @@ ${criteriaText}${lens.key === 'qa' ? refreshBrief : ''}`),
     confirmed = kept.concat(reFindings.filter(f => !f.refuted && !keptKeys.has(findingKey(f))))
     seenFindings.push(...reFindings)
     for (const f of reFindings) {
-      refutations.push({ lens: f.lens, severity: f.severity, summary: f.summary, refuted: f.refuted === true, why: f.why ?? null })
+      refutations.push({ lens: f.lens, severity: f.severity, summary: f.summary, refuted: f.refuted === true, why: f.why ?? null, ...(f.crossChecked === false ? { crossChecked: false } : {}) })
     }
     // In RE-verification a blocking finding stays open unless it was refuted —
     // even if its refuter died. The lens has positively said "still present";
@@ -5055,11 +5074,13 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
   // After repair, and every count from the same final state: `confirmed` is
   // what survived the last re-verification; `refuted` and `byLens` include each
   // re-verification's findings, so the three numbers agree with one another.
-  const verified = confirmed.filter(f => !f.unverified)
+  const verified = confirmed.filter(f => !f.unverified && f.crossChecked !== false)
   const unverified = confirmed.filter(f => f.unverified)
+  const notCrossChecked = confirmed.filter(f => f.crossChecked === false)
   findingCounts = {
     confirmed: verified.length,
     unverified: unverified.length,
+    notCrossChecked: notCrossChecked.length,
     refuted: seenFindings.filter(f => f.refuted).length,
     byLens: LENSES.reduce((acc, l) => {
       acc[l.key] = seenFindings.filter(f => f.lens === l.key).length
@@ -5079,7 +5100,7 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
     const brief = b.truncated
       ? `its brief was PARTIAL${(b.omittedFiles || []).length ? ` (${b.omittedFiles.length} changed file(s) not listed in it)` : ''}`
       : 'its brief was complete'
-    return `- ${l.key} (${l.agentType.replace(/^sdlc-suite:/, '')}): RAN — raised ${raised.length} finding(s): ${verified.filter(f => f.lens === l.key).length} confirmed, ${unverified.filter(f => f.lens === l.key).length} unverified, ${raised.filter(f => f.refuted).length} refuted; ${brief}`
+    return `- ${l.key} (${l.agentType.replace(/^sdlc-suite:/, '')}): RAN — raised ${raised.length} finding(s): ${verified.filter(f => f.lens === l.key).length} confirmed, ${unverified.filter(f => f.lens === l.key).length} unverified, ${raised.filter(f => f.refuted).length} refuted, ${notCrossChecked.filter(f => f.lens === l.key).length} Nit(s) not cross-checked; ${brief}`
   }).join('\n')
 
   // -------------------------------------------------------------------------
@@ -5107,6 +5128,8 @@ ${coverageText}
 CONFIRMED FINDINGS (an independent refuter checked each; after the bounded repair loop):\n${JSON.stringify(verified, null, 2)}
 
 UNVERIFIED FINDINGS — raised by a lens, but the refuter returned NOTHING, so no one has confirmed or dismissed them. Treat each as open and classify it Claimed-not-verified, never Confirmed:\n${JSON.stringify(unverified, null, 2)}
+
+NIT FINDINGS — NOT cross-checked: only Must and Should findings go to a refuter, and a Nit goes straight to the PR. List each in the report as a Nit its lens raised and no one checked; it never blocks a verdict and is never Confirmed:\n${JSON.stringify(notCrossChecked, null, 2)}
 
 REPAIR LOOP RECORD — blocking findings the builder repaired and an independent lens re-verified:\n${JSON.stringify(repairRounds, null, 2)}${ciRecord ? `
 
@@ -5202,7 +5225,7 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
     // `confirmed` keeps every surviving finding, unverified ones flagged, so a
     // consumer that reads only this list still sees them; `unverified` names
     // the subset no refuter checked.
-    findings: { confirmed, unverified, refutedCount: findingCounts.refuted },
+    findings: { confirmed, unverified, notCrossChecked, refutedCount: findingCounts.refuted },
     // Still the prose a caller relays verbatim, as before: the report when the
     // answer came in the two-verdict shape (independent review).
     readinessRecommendation: requireResult('readiness',
