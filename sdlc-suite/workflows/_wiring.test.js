@@ -5667,6 +5667,15 @@ async function main() {
     }
   })
 
+  // ------------------------------------------------ skipMock, mutation wording, and the two resume fixes
+  console.log('\nmutation wording')
+
+  await test('the mutation schema says the CHANGED LINES, never the changed files', () => {
+    const src = wfSource()
+    assert.ok(!/Mutation testing on the changed files/.test(src), 'the result schema still says changed files')
+    assert.ok(/Mutation testing on the changed LINES/.test(src), 'the result schema does not say changed lines')
+  })
+
   await test('the local breaker threshold is pinned to _failure.js', () => {
     const block = fs.readFileSync(path.join(SRC, '_runtime.block.js'), 'utf8')
     const m = /const BREAKER_THRESHOLD_LOCAL = (\d+)/.exec(block)

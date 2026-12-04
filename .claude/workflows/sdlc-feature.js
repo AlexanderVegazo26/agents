@@ -2587,7 +2587,7 @@ const QA_SCHEMA = {
     },
     mutation: {
       type: 'object',
-      description: 'Mutation testing on the changed files, when the repository has it set up.',
+      description: 'Mutation testing on the changed LINES (the ranges the change added or modified, not whole files), when the repository has it set up.',
       properties: {
         tool: { type: 'string' },
         score: { type: 'number', description: 'mutation score, 0-100, over the measured mutants only' },
@@ -2595,7 +2595,7 @@ const QA_SCHEMA = {
         noCoverage: { type: 'number', description: 'mutants no test covers; they count as surviving' },
         measured: { type: 'number', description: 'mutants the score is computed over: killed, timed out, survived, no coverage' },
         skipped: { type: 'number', description: 'mutants generated but not measured: static ones the tool skipped, and invalid ones (compile or runtime errors)' },
-        scope: { type: 'string' },
+        scope: { type: 'string', description: 'what was mutated: the changed line ranges, per file' },
       },
     },
   },

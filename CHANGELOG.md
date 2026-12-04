@@ -226,6 +226,12 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Fixed
 
+- **`sdlc-feature`: the mutation schema says changed lines.** The Test lens's
+  `mutation` result schema said "mutation testing on the changed files", which
+  leaked into a spec as an acceptance criterion; it now says the changed lines,
+  which is what the lenses are told to mutate. Text only. Not ported:
+  `commandcode-suite/` and `.kimi-code/` have no mutation stage.
+
 - **`sdlc-feature`: no plan step without an owner, and what blocks is what a
   finding is about.** On an unattended run on a real repository, the builders
   split by surface each did their slice and asked whose the rest was. The
