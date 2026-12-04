@@ -111,7 +111,16 @@ test('the run\'s duration is the agents\' wall clock, not the session\'s last tu
 
 test('bridge steps and refuters are counted by label', () => {
   assert.deepStrictEqual(s.bridges, { agents: 2, pctTokens: (100 * 1000) / 1900, usd: 1 })
-  assert.deepStrictEqual(s.refuters, { agents: 2, usd: 2, models: ['sonnet'], refuted: 1, confirmed: 3, unverified: 0 })
+  assert.deepStrictEqual(s.refuters, { agents: 2, usd: 2, models: ['sonnet'], refuted: 1, confirmed: 3, unverified: 0, notCrossChecked: 0 })
+})
+
+test('a Nit no refuter saw and an unverified finding are not counted as confirmed', () => {
+  const nit = { severity: 'Nit', crossChecked: false }
+  const lost = { severity: 'Should Fix', unverified: true }
+  const r = summarize(RUN, { ...WF, result: { ...WF.result, findings: { confirmed: [{}, nit, lost], unverified: [lost], notCrossChecked: [nit], refutedCount: 1 } } })
+  assert.strictEqual(r.refuters.confirmed, 1)
+  assert.strictEqual(r.refuters.unverified, 1)
+  assert.strictEqual(r.refuters.notCrossChecked, 1)
 })
 
 test('a fixed finding is one targeted that did not remain', () => {

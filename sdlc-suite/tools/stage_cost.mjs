@@ -122,7 +122,13 @@ export function summarize(run, wf) {
 
   const result = workflowResult(wf)
   const f = result.findings && typeof result.findings === 'object' ? result.findings : {}
-  const confirmed = Array.isArray(f.confirmed) ? f.confirmed.length : null
+  // `findings.confirmed` is every finding that survived, unverified ones and
+  // Nits included. Only the rest were confirmed by a refuter, so they are
+  // counted apart: a Nit skips the refuter and an unverified refuter said nothing.
+  const confirmed = Array.isArray(f.confirmed)
+    ? f.confirmed.filter(x => !(x && typeof x === 'object' && (x.unverified || x.crossChecked === false))).length
+    : null
+  const notCrossChecked = Array.isArray(f.notCrossChecked) ? f.notCrossChecked.length : 0
   const unverified = Array.isArray(f.unverified) ? f.unverified.length : null
   const refuted = Number.isFinite(f.refutedCount) ? f.refutedCount : null
   const rr = result.repairRounds && typeof result.repairRounds === 'object' ? result.repairRounds : null
@@ -160,6 +166,7 @@ export function summarize(run, wf) {
       refuted,
       confirmed,
       unverified,
+      notCrossChecked,
     },
     repair: rr
       ? {
@@ -198,7 +205,8 @@ export function toMarkdown(s) {
   const rf = s.refuters
   lines.push(`- Refuters: ${rf.agents} on ${rf.models.join(', ') || '—'}, USD ${usd(rf.usd)}` +
     (rf.refuted !== null ? `; ${rf.refuted} finding(s) refuted, ${rf.confirmed ?? '?'} confirmed` : '') +
-    (rf.unverified ? `, ${rf.unverified} unverified` : '') + '.')
+    (rf.unverified ? `, ${rf.unverified} unverified` : '') +
+    (rf.notCrossChecked ? `, ${rf.notCrossChecked} Nit(s) not sent to a refuter` : '') + '.')
   if (s.repair) {
     lines.push(`- Repair: ${s.repair.rounds} of ${s.repair.max ?? '?'} round(s), outcome \`${s.repair.outcome ?? '?'}\`, ${s.repair.fixed} finding(s) fixed.`)
   }
