@@ -5773,6 +5773,20 @@ async function main() {
     assert.ok(/AC-99/.test(fs.readFileSync(path.join(d, 'spec.md'), 'utf8')), 'spec.md was rewritten')
   })
 
+  await test('acceptSpecChange on a fully recorded run assesses Readiness again: its verdict judged the old criteria', async () => {
+    const { cwd, d } = await pausedRun()
+    commitAll(cwd, 'approve')
+    const r1 = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, approvedPlan: true }, onAgent: featureAgents() })
+    assert.strictEqual(r1.result.status, 'completed', JSON.stringify(r1.result).slice(0, 300))
+    addCriterion(d)
+    commitAll(cwd, 'AC-99')
+    const r2 = await runScript('sdlc-feature.js', { cwd, args: resumeArgs(r1.result.runId, { acceptSpecChange: true }), onAgent: featureAgents() })
+    assert.strictEqual(r2.result.status, 'completed', JSON.stringify(r2.result).slice(0, 400))
+    assert.ok(r2.result.requirements.criteria.some(c => c.id === 'AC-99'))
+    assert.ok(r2.calls.some(c => c.label === 'readiness'), 'Readiness was replayed although the criteria it judged changed')
+    assert.ok(!r2.result.resumedPhases.includes('Readiness'), r2.result.resumedPhases.join(','))
+  })
+
   await test('acceptSpecChange covers spec.md only: a changed plan.md still stops, and an uncommitted spec.md is not accepted', async () => {
     const a = await approvedStoppedRun()
     fs.appendFileSync(path.join(a.d, 'plan.md'), '\nextra step\n')
@@ -5792,6 +5806,7 @@ async function main() {
     addCriterion(b.d)   // not committed
     const ru = await runScript('sdlc-feature.js', { cwd: b.cwd, args: resumeArgs(b.runId, { acceptSpecChange: true }), onAgent: featureAgents() })
     assert.strictEqual(ru.result.status, 'stopped', JSON.stringify(ru.result).slice(0, 300))
+    assert.ok(/acceptSpecChange: .*must be committed/.test(ru.result.reason), ru.result.reason)
     assert.ok(!ru.calls.some(c => !c.label.startsWith('bridge:')), 'an agent ran over an uncommitted spec.md')
   })
 

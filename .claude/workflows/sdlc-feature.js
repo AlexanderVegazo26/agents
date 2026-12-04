@@ -5155,8 +5155,8 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
   // -------------------------------------------------------------------------
   // A recorded verdict was written from the results of the phases before it. When one of them ran again
   // in this attempt (a repair round, CI, anything a resume re-executed), replaying it describes other
-  // work: mark it failed in the record and assess again. Nothing ran again: it is replayed as before.
-  if (PHASE_EXECUTED && RUN && RUN.resumed && Object.prototype.hasOwnProperty.call(RUN.resumed, 'Readiness')) {
+  // work (or an accepted spec change: it judged the old criteria): mark it failed in the record and assess again. Nothing ran again: it is replayed as before.
+  if ((PHASE_EXECUTED || SPEC_CHANGE_ACCEPTED) && RUN && RUN.resumed && Object.prototype.hasOwnProperty.call(RUN.resumed, 'Readiness')) {
     log('Readiness was recorded before a phase that ran again in this attempt — assessing it again')
     await failRecordedPhase('Readiness', 'a phase before it ran again on a resume, so the recorded verdict describes other work')
     delete RUN.resumed.Readiness
