@@ -247,6 +247,12 @@ CHECKS: list[Check] = [
            "own paths; skips without a gitleaks binary (CI's secrets job requires one). Seen red "
            "by deleting the project-name allowlist's `condition = \"AND\"`: that rule was dead, "
            "its regex alone excused every hit."),
+    Check("ai-ops",
+          [PY, "-m", "unittest", "discover", "-s", ".ai-ops/tests", "-p", "test_*.py"],
+          "ai-ops activity ledger: normalization, redaction properties, miner known answers, every "
+          "hook against fixtures, kill switch, latency. Seen red by cutting previews before "
+          "redacting: an encoded home path straddling the cut reached a committed registry.",
+          covers=[".ai-ops/tests/test_core.py", ".ai-ops/tests/test_hooks.py", ".ai-ops/tests/test_harnesses.py"]),
     _suite("scripts/test_test_agent.py",
            "This runner: a failure must name the check, file:line and rerun command, an unlisted "
            "test file must fail, every check must get a fresh HOME."),
