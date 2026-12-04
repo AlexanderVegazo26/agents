@@ -382,9 +382,72 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
   schema gains an optional `siblingCases` (`finding`, `class`, `cases[{case,
   test}]`), kept in each repair round's record, which Readiness sees. Ordinary
   builds are unaffected.
+- **Workflow bridge steps no longer resolve programs from the repository
+  directory on Windows.** Every workflow's bridge sets
+  `NoDefaultCurrentDirectoryInExePath=1` for its own process, so a `git.exe` (or
+  any bare tool name) planted in the repository root is never what runs. The
+  flag only steers the bridge's own lookups: every command run on the caller's
+  behalf — `/sdlc-maintain` health commands, `/sdlc-feature`'s CI command, and the
+  repository's own hooks during the stage commits before a CI repair — gets the
+  caller's own value back, so `gradlew`, `mvnw` or `build.cmd` in the repository
+  root still resolve.
+- **`/sdlc-feature`: CI inside the loop, opt-in, and a red CI's repair stays
+  local.** `args.ciCommand` (the caller's own command, opaque; it may push and
+  wait for CI) runs **once** after the repair loop, and only on a checkout build
+  with stage commits, a run directory and a recorded Test commit (anything else,
+  `"commitStages": false` included, is skipped with a reason), under
+  `args.ciTimeoutMinutes` (default 45, 0.5 to 120). One step starts it detached
+  and short poll steps read its files (`args.ciPollSeconds`, default 80, 15 to
+  85, so a poll with its bounded process lookup and kill stays under the host
+  shell tool's 120 s default timeout). Before spawning, the start step records a
+  nonce in the run's manifest and writes it into the start record and, through
+  the launcher, the status; a resume uses the files only when they carry it, and
+  never starts a second command, even after a crash between spawning and writing
+  the start record. Leftover start, status, `.timedout`, config or launcher files
+  in a run that never started the command are no result. The launcher kills the
+  command's process tree at the deadline itself; a poll never kills a process it
+  cannot match to its own launcher (a stale pid is "lost", `ci.unverified`), and
+  Windows tools are addressed under `%SystemRoot%\System32`. Red or timed out is
+  a blocking `ci red` finding: the last 8 KB of the log (its partial first line
+  dropped, terminal escapes and format characters removed before redaction,
+  secrets redacted, every line neutralised, cleaned again when a resume replays
+  it) goes to the builders in a content-fenced block, and is kept, cleaned, in the
+  CI phase's record; no gate, error or `outcome.json` field carries log text, and
+  a status `signal` survives only as a signal name. The builders make **one** CI
+  repair, each seeing the earlier ones' reports neutralised and fenced. It is
+  **never pushed or re-run by the workflow itself** (team decision, 2026-12-02).
+  What it did is read from git, not from the manifests, against a snapshot saved
+  before the builders: a repair that changed git configuration, hooks or nested
+  repositories (gitlinks, nested `.git`) is `ci.repair_tampered` and is not
+  committed, and neither is Readiness; one that changed nothing is `ci.red`;
+  otherwise it is committed locally (`ci.repair_local`, naming the commit and its
+  files), and the CI command's own output is left out of that commit and of the
+  Readiness commit. Every commit after the dispatch runs with a fresh empty hooks
+  directory in the OS temp directory. On every branch every remote's heads and
+  tags are compared before and after: any change is `ci.repair_pushed`, otherwise
+  the gate says "no ref on <remotes> changed" or that the push status is
+  unverified. **This is detection, not a security boundary**: the repair builders
+  keep Bash and git, and the gates and Readiness say a person inspects hooks,
+  git config and nested repositories before pushing. The repair is not bound as
+  the verified commit. Stage commits carry `Run:` and `Stage:` lines in their
+  body; a resume reuses a replayed stage's commit only when it is on the branch
+  and carries both (or finds it on the branch by them), and otherwise leaves that
+  stage's evidence unbound instead of binding it to the current HEAD, so
+  `verification.drift` names the repair on a resume too. A moved remote ref counts
+  as the repair's push only when it points at a commit built on the verified one;
+  other movement is reported as unrelated. A repair whose post-commit check did
+  not run is `ci.repair_unchecked`. `args.ciRepair:
+  false` makes the first red a
+  `ci.red` gate. When the CI step returned nothing, its phase and Readiness are
+  both left failed, so a resume recomputes the readiness verdict. The run
+  directory gets a `.gitignore` of `*`. New phases `CI` and `CI repair`, a `ci`
+  field in `outcome.json` (`null` from the other workflows), and the record in
+  Readiness's evidence. Evidence: accessibility violations, a fixture collision
+  between two spec files and a build killed by its time limit that only CI found,
+  the morning after.
 
   `commandcode-suite/workflows/` and `.kimi-code/workflows/*.py` are ported by
-  hand and are not updated by this change.
+  hand and are not updated by these changes.
 
 - **`tools/stage_cost.mjs`: what a run cost, stage by stage.** From the two
   files a headless run leaves (the session's `claude -p` JSON and the Workflow

@@ -334,9 +334,25 @@ function configUntrustedReason(cwd, absPath, { trustHead = false, run = execFile
   return null
 }
 
+/**
+ * The environment as the caller set it. A workflow bridge sets NoDefaultCurrentDirectoryInExePath
+ * for its own program lookups and keeps the caller's value in SDLC_NDC_ORIG ('<unset>' when there
+ * was none); a command run on the caller's behalf gets their value back — on Windows, `gradlew`,
+ * `mvnw` or `build.cmd` in the repository root resolves only that way.
+ */
+function callerEnv(env = process.env) {
+  const out = { ...env }
+  if (Object.prototype.hasOwnProperty.call(out, 'SDLC_NDC_ORIG')) {
+    if (out.SDLC_NDC_ORIG === '<unset>') delete out.NoDefaultCurrentDirectoryInExePath
+    else out.NoDefaultCurrentDirectoryInExePath = out.SDLC_NDC_ORIG
+    delete out.SDLC_NDC_ORIG
+  }
+  return out
+}
+
 function scrubbedEnv(env = process.env) {
   const out = {}
-  for (const [k, v] of Object.entries(env)) if (ENV_KEEP.has(k) || !SECRET_ENV.test(k)) out[k] = v
+  for (const [k, v] of Object.entries(callerEnv(env))) if (ENV_KEEP.has(k) || !SECRET_ENV.test(k)) out[k] = v
   return out
 }
 
@@ -499,7 +515,7 @@ function exitCodeFor(r) {
 }
 
 module.exports = {
-  detect, loadConfig, redact, cap, confinedPath, configUntrustedReason, scrubbedEnv,
+  detect, loadConfig, redact, cap, confinedPath, configUntrustedReason, scrubbedEnv, callerEnv,
   checkCi, checkHealth, checkLogs, readTail, exitCodeFor, CONFIG_REL,
 }
 

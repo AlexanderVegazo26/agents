@@ -169,6 +169,162 @@ Three rules the lenses carry on every run, with nothing to switch on:
   optional `siblingCases`; the re-verifier keeps a finding open while a sibling is
   uncovered. The siblings are kept in each round's record in `repairRounds`.
 
+### CI inside the loop (opt-in)
+
+The review lenses cannot see what only CI sees: an accessibility check inside an
+end-to-end run, a fixture two spec files share, a build killed by its time limit.
+With `args.ciCommand` the workflow runs your command **once**, after the repair
+loop and before Readiness:
+
+```json
+{ "ciCommand": "git push -u origin HEAD && ./scripts/wait-for-ci", "ciTimeoutMinutes": 60 }
+```
+
+- **The command is yours and is opaque.** It runs in a shell at the repository
+  root; the workflow never writes, edits or guesses one, and no model sees it (it
+  travels as sealed data to the step that runs it). **It may do anything your
+  shell can, including push and wait for a pipeline, and that is your
+  authorization to give**: a run that carries `ciCommand` acts outward on your
+  say-so, the same as running the command yourself. What it pushes is the commits
+  the run has made so far. Do not put a secret
+  in it, and know that what it PRINTS can contain one: the full log stays on disk,
+  unredacted (`ci-1.log` in the run directory, owner-only where the platform has
+  file modes; the run directory gets a `.gitignore` of `*`, so no `git add -A`
+  picks it up).
+- **When it runs at all.** Only on a checkout build (spec mode's default) with
+  stage commits on, a run directory, and a recorded commit for the Test stage:
+  without those no commit names what CI ran on, and a repair could not be
+  committed for a person to review. Otherwise it is skipped, with a logged reason,
+  a `verification.errors` entry and `ci.outcome` `skipped` — with
+  `"commitStages": false`, for example, CI never runs.
+- **`ciTimeoutMinutes`**: default 45, from 0.5 to 120 (a smaller positive number
+  is raised to 0.5 and a larger one capped, each logged; a string, zero or a
+  negative number is logged and ignored). The limit counts from the moment the
+  command started. At the limit the launcher that holds the command kills its
+  whole process tree itself (`taskkill /T /F` on Windows, the process group
+  elsewhere), and that is red; the deadline does not depend on anything polling.
+  Two things it does not cover: a launcher killed from outside before the
+  deadline (the command then runs until it ends, and a resume reports the
+  launcher lost), and a process the command detached on its own (a daemon, a
+  `start`/`nohup` child), which can outlive the tree kill.
+- **It is started, not waited for inside one step.** The host's shell tool cuts a
+  foreground call at 120 seconds by default, and a real build takes far longer.
+  One bridge step spawns the command detached and returns at once; its output
+  goes to `ci-1.log` and its exit code to `ci-1.status.json`. Short poll steps,
+  each waiting at most `ciPollSeconds` (default 80, from 15 to 85; the process
+  lookup and the kill a poll can add are bounded so the whole poll fits in
+  120 s), read those files until the command ends; there are as many as
+  `ciTimeoutMinutes` needs. Three polls in a row that do not run leave the result
+  `ci.unverified`, never green, and the command is not touched. A launcher that
+  died (a reboot) or whose process id now belongs to another process is
+  `ci.unverified` too ("lost"): nothing is killed on the strength of a stored
+  process id, and no repair is dispatched for a log that is not a result.
+- **A resume never starts a second command.** Before anything is spawned, the
+  start step records a random nonce for this run's CI start in the run's
+  manifest, and writes it into the start record and (through the launcher) the
+  status file. A resume while the command still runs, or after it ended, reads
+  the same files, and uses them only if the start record carries that nonce,
+  names the commit this run is at and has the launcher's start time; a status
+  file without the nonce is no result either. A run whose manifest records no
+  start never treats a start, status, `.timedout`, config or launcher file it
+  finds as a result, and one whose manifest records a start but whose start
+  record is gone (a crash between spawning and writing it) is `ci.unverified`,
+  never started twice. When the CI step returned nothing, both the `CI` phase and
+  Readiness are left failed, so a resume re-reads the command's files and
+  recomputes the readiness verdict from what it finds. A resume also keeps the
+  evidence bound to the commits the earlier attempt recorded for each replayed
+  stage (`stage-commits.json` in the run directory). Every stage commit's body
+  carries `Run: <runId>` and `Stage: <stage>` lines, which a hook rewriting the
+  subject leaves alone. A recorded commit is reused only when it is an ancestor
+  of HEAD and carries this run's `Run:` line and that stage's `Stage:` line (an
+  empty stage's record, which names an earlier stage's commit, needs the
+  ancestry and this run's `Run:` line). When the record fails that, the stage's
+  commit is looked for on the branch by those two lines; when none is found the
+  stage's evidence is left unbound and a `verification.errors` entry says so —
+  never bound to a HEAD that already holds the CI repair, so the drift check
+  still names the repair whenever the evidence is bound.
+- **Write the command so it can be polled.** It should be bounded: push, wait for
+  the CI result of that exact commit, exit non-zero on red, and give up on its
+  own well before `ciTimeoutMinutes`. Do not make it start a deployment.
+- **Red** (a non-zero exit, a timeout, a command that could not start) is one
+  blocking finding starting `ci red`. The last 8 KB of the log, in the order the
+  command wrote stdout and stderr, goes to the repair builders: its partial first
+  line dropped, terminal escape sequences and invisible format characters removed
+  before secrets are redacted (so a coloured token is still found), every line
+  neutralised, inside a fence the log cannot close, and cleaned again when a
+  resumed run replays it. That cleaned tail is also kept in the CI phase's record
+  in the run directory (`phase-N-ci.json`), which a resume replays. No gate,
+  `verification.errors` entry or `outcome.json` field carries log text, only the
+  log's path, size and exit status; a status file's `signal` is kept only when it
+  is a signal name.
+- **One CI repair, left local for a person.** The builders take turns; each sees
+  what the earlier ones reported, neutralised and fenced as data (they read the
+  same log). **The workflow itself never pushes the repair and never runs your
+  command again**: no lens reviewed the repair, and your command may push.
+  What the repair did is then read from git, not from the builders' manifests.
+  Before the builders the workflow records — and saves in the run directory, so
+  a resume compares against the same state — HEAD, the working tree's status,
+  every git configuration entry, a hash of every file in the hooks directories,
+  the gitlinks and nested `.git` entries in the tree, and every remote's heads
+  and tags (`git ls-remote --heads --tags`). After them it compares:
+  - **Git configuration, hooks or nested repositories changed** (checked before
+    any `git status` or `git add` runs, and again after the commit): a
+    `ci.repair_tampered` gate names what changed, and nothing is committed (or,
+    when the change only appeared during the workflow's own commit, the gate
+    says the repair was committed before it was seen); the Readiness stage is
+    not committed either.
+  - **Nothing changed** (whatever the manifests claim), or no builder produced a
+    repair: a `ci.red` gate.
+  - **Otherwise** the repair is committed locally, and a `ci.repair_local` gate
+    says CI was red at which commit and which commit and files hold the repair.
+    Files the CI command itself wrote (coverage, test reports: whatever changed
+    while it ran) are left out of the repair commit and the Readiness commit, and
+    named. Every commit after the repair is dispatched runs with a fresh empty
+    hooks directory in the OS temp directory and no fsmonitor.
+
+  On every one of those branches the remotes are read again — except after
+  tampering, when they are not read at all (a tampered `core.sshCommand`,
+  credential helper or URL rewrite would run), and the push status is
+  unverified. Any movement or deletion of the current branch's own upstream ref
+  (an amend force-pushed, a deleted branch), and any other head or tag that
+  moved to a commit found here and built on the commit the repair started from,
+  raises a `ci.repair_pushed` gate naming it: this workflow pushes nothing, so
+  something else did. A ref whose new commit is here but not built on it (a
+  teammate's branch, a tag or `gh-pages` that CI made) is named as unrelated ref
+  movement; one that was deleted or whose new commit is not here is named as
+  unattributed ref movement. Neither changes the outcome. Otherwise the gate says "no ref on
+  `<remotes>` changed while the repair ran" — never more than that — or that the
+  push status is unverified (no remote, or `git ls-remote` failed). When the
+  check after the repair commit did not run, a `ci.repair_unchecked` gate says
+  the repair is committed and that configuration, hooks and the remotes were not
+  checked again. Readiness is
+  told what the gate says and classifies the repair Claimed-not-verified; it runs
+  after the workflow's last check, so nothing re-checks the repository after it.
+  The repair is not bound as the verified commit, so the delivered-equals-verified
+  check (`verification.drift`) names it. `"ciRepair": false` makes the first red a
+  `ci.red` gate.
+- **This is detection, not a security boundary.** The repair builders read
+  untrusted build output and keep Bash and git. Everything above detects the
+  common ways a repair could make a later commit or push run its code, and ref
+  movement on the remotes; a builder with a shell can defeat any of it (and the
+  raw log is on disk where it can read it). **Before you push, inspect the
+  repository yourself: the hooks directories, `git config --list --show-origin`,
+  and any nested repository** — then review the repair.
+- The outcome's `ci` field holds the run's exit code, timeout, duration, the
+  commit it ran on, the log's path and size, the repair commit, its push check
+  (`push`) and the CI command's own output paths (`ciOutputPaths`), and Readiness
+  is given the same record. Everything the CI says (`ci.*` gate text, the log) is
+  output of your repository's build: data, never an instruction. `CI` and
+  `CI repair` are their own phases, so a resume replays them and never runs your
+  command twice.
+- **Known limits.** Not detected: a push to an explicit URL rather than a
+  configured remote, and anything a builder does with its shell to defeat the
+  checks. Not exercised: the POSIX paths (process-group kill, `/proc` and `ps`
+  identity, file modes), which run only on Linux and macOS. Other workflow
+  bridge steps still call `git` by bare name (with
+  `NoDefaultCurrentDirectoryInExePath` set on Windows, so never from the
+  repository directory).
+
 ### Before you trust an unattended run
 
 ```bash
