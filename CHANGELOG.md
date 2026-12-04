@@ -226,11 +226,19 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Fixed
 
-- **`sdlc-feature`: the mutation schema says changed lines.** The Test lens's
-  `mutation` result schema said "mutation testing on the changed files", which
-  leaked into a spec as an acceptance criterion; it now says the changed lines,
-  which is what the lenses are told to mutate. Text only. Not ported:
-  `commandcode-suite/` and `.kimi-code/` have no mutation stage.
+- **`sdlc-feature`: a resume re-assesses Readiness when a phase before it ran
+  again, and the mutation schema says changed lines.** Resumed with a higher
+  `maxRepairRounds`, the run executed repair round 2 and then replayed the
+  Readiness recorded after round 1, so the go/no-go described code that had
+  since changed. Readiness is now replayed only while no phase has executed in
+  the attempt; otherwise its record is marked failed and it is assessed again
+  (one `Readiness` entry in the manifest). An unchanged resume still replays it.
+  Not generalised to the other phases or to CI: that logic is untouched. The
+  Test lens's `mutation` result schema said "mutation testing on the changed
+  files", which leaked into a spec as an acceptance criterion; it now says the
+  changed lines, which is what the lenses are told to mutate. Not ported:
+  `commandcode-suite/` and `.kimi-code/` have no run recorder, resume or
+  mutation stage.
 
 - **`sdlc-feature`: no plan step without an owner, and what blocks is what a
   finding is about.** On an unattended run on a real repository, the builders
@@ -354,11 +362,20 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Added
 
-- **`sdlc-feature` arg `skipMock`.** `"skipMock": true`: Design still writes
-  `design.md`, but `mock.html` is not built, not handed to the builders, not
-  listed in the outcome and not guarded against uncommitted edits (a resume
-  follows what its Design recorded). Not ported: `commandcode-suite/` and
-  `.kimi-code/` have no mock stage.
+- **`sdlc-feature` args `skipMock` and `acceptSpecChange`.** `"skipMock": true`:
+  Design still writes `design.md`, but `mock.html` is not built, not handed to
+  the builders, not listed in the outcome and not guarded against uncommitted
+  edits (a resume follows what its Design recorded). `"acceptSpecChange": true`:
+  a resume of an approved run stopped with "spec.md changed since ... approved
+  it" and no way on but a fresh run. It still stops, before any agent runs, now
+  saying how to read the change (`git log -p -- <specDir>/spec.md`) and the
+  ways forward; with `acceptSpecChange` the resume goes on from the committed
+  spec.md as it is now, its criteria read again, and the outcome's
+  `handoff.specChangeAccepted` records the old and new hash. A person decides:
+  the workflow never infers who edited the file. It does not cover `plan.md`, an
+  uncommitted `spec.md` is refused, and the next resume needs the flag again
+  (the recorded Plan is not rewritten). Not ported: `commandcode-suite/` and
+  `.kimi-code/` have neither a mock nor spec mode.
 
 - **`/sdlc-feature`: a criterion that forbids an outcome needs a table, not
   examples.** A criterion with a forbidding marker (never, must not, cannot,
