@@ -5676,6 +5676,52 @@ async function main() {
     assert.ok(/Mutation testing on the changed LINES/.test(src), 'the result schema does not say changed lines')
   })
 
+  // ------------------------------------------------ skipMock, mutation wording, and the two resume fixes
+  console.log('\nmutation wording, skipMock')
+
+  await test('the mutation schema says the CHANGED LINES, never the changed files', () => {
+    const src = wfSource()
+    assert.ok(!/Mutation testing on the changed files/.test(src), 'the result schema still says changed files')
+    assert.ok(/Mutation testing on the changed LINES/.test(src), 'the result schema does not say changed lines')
+  })
+
+  const mockWriter = prompt => {
+    const m = /EXACTLY this absolute path: (.+?) \(create the parent directory/.exec(prompt)
+    fs.mkdirSync(path.dirname(m[1]), { recursive: true })
+    fs.writeFileSync(m[1], '<p>MOCK</p>')
+    return 'mock note: five states'
+  }
+
+  await test('args.skipMock: design.md is still written, mock.html is not built, and nothing downstream asks for it', async () => {
+    const base = await runScript('sdlc-feature.js', { cwd: tmpdir('mock-default'), args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ mock: mockWriter }) })
+    assert.ok(byLabel(base, 'mock'), 'control: the default run builds the mock')
+    assert.ok(base.result.design.mock && /mock\.html$/.test(base.result.design.mock), 'control: the default run hands the mock on')
+    assert.ok(/STATIC MOCK/.test(byLabel(base, 'build:frontend').prompt), 'control: the default builder is pointed at the mock')
+
+    const cwd = tmpdir('mock-skipped')
+    const r = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'x', policy: POLICY_JSON, skipMock: true }, onAgent: featureAgents({ mock: mockWriter }) })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 300))
+    assert.ok(byLabel(r, 'ux-spec'), 'the UX spec is still produced')
+    assert.ok(!byLabel(r, 'mock'), 'a mock was built although skipMock was set')
+    const dir = path.join(runDirs(cwd)[0], 'handoff')
+    assert.ok(fs.existsSync(path.join(dir, 'design.md')), 'design.md was not written')
+    assert.ok(!fs.existsSync(path.join(dir, 'mock.html')), 'mock.html exists')
+    assert.strictEqual(r.result.design.mock, null)
+    assert.ok(r.result.handoff.files['design.md'] && !r.result.handoff.files['mock.html'], JSON.stringify(r.result.handoff.files))
+    assert.ok(!/STATIC MOCK|mock\.html/.test(byLabel(r, 'build:frontend').prompt), 'a builder was pointed at a mock that does not exist')
+  })
+
+  await test('args.skipMock in spec mode: an uncommitted mock.html does not refuse the run (it would not be overwritten)', async () => {
+    const mk = () => { const g = gitSpecRepo(); fs.writeFileSync(path.join(g.d, 'mock.html'), '<p>hand edit</p>'); return g }
+    const a = mk()
+    const refused = await runScript('sdlc-feature.js', { cwd: a.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC }, onAgent: featureAgents() })
+    assert.strictEqual(refused.result.status, 'stopped', 'control: without skipMock the uncommitted mock.html refuses the run')
+    const b = mk()
+    const r = await runScript('sdlc-feature.js', { cwd: b.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, skipMock: true }, onAgent: featureAgents() })
+    assert.strictEqual(r.result.status, 'awaiting-plan-approval', JSON.stringify(r.result).slice(0, 300))
+    assert.strictEqual(fs.readFileSync(path.join(b.d, 'mock.html'), 'utf8'), '<p>hand edit</p>', 'the hand-edited mock.html was touched')
+  })
+
   await test('the local breaker threshold is pinned to _failure.js', () => {
     const block = fs.readFileSync(path.join(SRC, '_runtime.block.js'), 'utf8')
     const m = /const BREAKER_THRESHOLD_LOCAL = (\d+)/.exec(block)

@@ -354,6 +354,12 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Added
 
+- **`sdlc-feature` arg `skipMock`.** `"skipMock": true`: Design still writes
+  `design.md`, but `mock.html` is not built, not handed to the builders, not
+  listed in the outcome and not guarded against uncommitted edits (a resume
+  follows what its Design recorded). Not ported: `commandcode-suite/` and
+  `.kimi-code/` have no mock stage.
+
 - **`/sdlc-feature`: a criterion that forbids an outcome needs a table, not
   examples.** A criterion with a forbidding marker (never, must not, cannot,
   should not, no one, nobody, nunca, jamás, no puede, no debe, ningún/ninguna,

@@ -1590,6 +1590,8 @@ const STRICT = !!SPEC_DIR || (args && typeof args === 'object' && args.strict ==
 // replan overwrites uncommitted edits on purpose.
 const APPROVED = !!(args && typeof args === 'object' && args.approvedPlan === true)
 const REPLAN = !!(args && typeof args === 'object' && args.replan === true)
+// skipMock: Design still writes design.md, but no mock.html is built, handed on or guarded.
+const SKIP_MOCK = !!(args && typeof args === 'object' && args.skipMock === true)
 // Pausing hands the person durable files to approve, so it exists only in spec mode.
 const PAUSE = !!SPEC_DIR && (args && typeof args === 'object' && typeof args.pauseAfterPlan === 'boolean' ? args.pauseAfterPlan : true)
 // WHERE BUILDERS WORK. 'worktrees': one isolated worktree per builder, in
@@ -3925,7 +3927,7 @@ async function runWorkflow() {
     // approvedPlan, spec.md and plan.md are the approval itself, but design.md
     // and mock.html are still overwritten by Design.
     if (!planReplays && !REPLAN) {
-      const guarded = APPROVED ? ['design.md', 'mock.html'] : ['spec.md', 'plan.md', 'design.md', 'mock.html']
+      const guarded = (APPROVED ? ['design.md', 'mock.html'] : ['spec.md', 'plan.md', 'design.md', 'mock.html']).filter(n => !(SKIP_MOCK && n === 'mock.html'))
       const edited = guarded.filter(n => pre.files[n] && /^(modified|untracked)$/.test(pre.files[n].state))
       if (edited.length) {
         status = 'stopped'
@@ -4212,7 +4214,7 @@ ${asText(architecture)}`),
   // -------------------------------------------------------------------------
   const needsUx = reqs.surfaces.includes('frontend')
   if (!needsUx) log('no frontend surface — Design has nothing to do and is recorded empty')
-  const mockPath = handoffPath('mock.html')
+  const mockPath = SKIP_MOCK ? null : handoffPath('mock.html')
   if (needsUx) {
     const stop = missingInputs('Design', ['spec.md', 'plan.md'])
     if (stop) return stop
@@ -4228,7 +4230,9 @@ Specify every interactive state — initial, loading, empty, success, error, per
       { agentType: 'ux-designer', label: 'ux-spec', phase: 'Design', ...tier('design') },
     )
     const agents = [{ label: 'ux-spec', result: ux }]
-    if (!mockPath) {
+    if (SKIP_MOCK) {
+      log('args.skipMock — no static mock is built; builders get the UX spec only')
+    } else if (!mockPath) {
       log('no run directory — the static mock has nowhere to live and is skipped; builders get the UX spec only')
     } else if (ux) {
       const mock = await dispatch(
