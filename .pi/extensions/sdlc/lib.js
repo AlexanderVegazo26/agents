@@ -71,7 +71,13 @@ import { spawnSync } from 'node:child_process';
  * a PTY for the child, and pi's print mode runs fine on a PTY. On older Node
  * we spawn directly with pipes. See the selftest for the pure helpers.
  */
-const NESTED_STDIO = ['pipe', 'pipe', 'pipe'];
+// stdin is 'ignore', never an open pipe: `pi -p` reads piped stdin as extra
+// prompt input and waits for EOF, so an open stdin pipe that nobody writes or
+// closes hangs the nested session before it ever calls the model (measured
+// 2026-12-04 on macOS + node 24: open pipe -> stuck, ended pipe or 'ignore' ->
+// answers). The prompt travels in argv. This is very likely the hang described
+// above as a socket-stdio deadlock; the PTY route already ignored stdin.
+const NESTED_STDIO = ['ignore', 'pipe', 'pipe'];
 const commandCache = new Map();
 
 /** Whether `cmd` is on PATH (cached; used once per process). */
@@ -117,7 +123,7 @@ export function resolveSpawnRoute(nodeMajor, hasScript) {
 }
 
 /** Flags runAgent passes that always take the next token as their value. */
-const VALUE_FLAGS = new Set(['--model', '--thinking']);
+const VALUE_FLAGS = new Set(['--model', '--thinking', '--skill']);
 
 /** Shell-token safety for values embedded in the static `script -c` command. */
 export function isSafeShellToken(token) {
@@ -125,8 +131,63 @@ export function isSafeShellToken(token) {
 }
 
 /** Strip CR (PTY line endings) and ANSI escapes from captured output. */
+/**
+ * Nested sessions run in JSON mode, not text mode. Text mode (`pi -p`) prints only the text parts of the
+ * LAST assistant message and still exits 0, so a session whose final turn held only thinking (local models
+ * often put the whole answer in their reasoning) or that wrote its report before a last empty turn printed
+ * nothing: 3 of 7 helper sessions in the 2026-12-04 local smoke run. JSON mode streams every finished
+ * message, and finalAnswerFromEvents picks the answer out of it.
+ */
+const PRINT_ARGS = ['-p', '--mode', 'json', '--approve', '--no-session'];
+
+/** Heads a free-text answer recovered from a session's reasoning, so whoever uses it knows what it is. */
+export const RECOVERED_HEADER = '[UNVERIFIED: this agent ended without a reply. The text below is its private reasoning, recovered by the sdlc extension. It may be incomplete notes rather than a finished result: do not treat it as a completed review or as evidence, and verify any claim in it before relying on it.]';
+
+function contentOf(message, type) {
+  const key = type === 'thinking' ? 'thinking' : 'text';
+  return (Array.isArray(message?.content) ? message.content : [])
+    .filter((c) => c?.type === type && typeof c[key] === 'string')
+    .map((c) => c[key])
+    .join('\n')
+    .trim();
+}
+
+/**
+ * Turn pi's JSON event stream into the session's answer: { parsed, text, source, stopReason, errorMessage }.
+ * source is 'final' (the last assistant message's text, what text mode prints), 'final-thinking' (that
+ * message had no text; its reasoning is returned, and runAgent marks it as unverified), 'unfinished' (the last turn stopped on a tool call: the session never ended) or
+ * 'none'. parsed is false when the output holds no assistant message at all (an
+ * older pi, or a crash before the first turn): the caller then keeps the raw output.
+ */
+export function finalAnswerFromEvents(raw) {
+  const assistant = [];
+  for (const line of String(raw).split('\n')) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
+    let ev;
+    try { ev = JSON.parse(t); } catch { continue; }
+    if (ev?.type === 'message_end' && ev.message?.role === 'assistant') assistant.push(ev.message);
+  }
+  if (!assistant.length) return { parsed: false, text: '', source: 'none', stopReason: null, errorMessage: null };
+  const last = assistant[assistant.length - 1];
+  const base = { parsed: true, stopReason: last.stopReason ?? null, errorMessage: last.errorMessage ?? null };
+  const finalText = contentOf(last, 'text');
+  if (finalText) return { ...base, text: finalText, source: 'final' };
+  // Recover only from a finished turn. A last turn that stopped on a tool call means the session never
+  // ended (killed or cut off), and that turn's reasoning is a plan, not an answer.
+  if (last.stopReason === 'toolUse') return { ...base, text: '', source: 'unfinished' };
+  // Reasoning from a finished turn is the only fallback, and runAgent marks it as unverified. Earlier
+  // replies are never used: each was followed by more tool calls, so it is mid-work ("let me check the
+  // file"), and passing it on would make a half-done review look finished.
+  const thinking = contentOf(last, 'thinking');
+  if (thinking) return { ...base, text: thinking, source: 'final-thinking' };
+  return { ...base, text: '', source: 'none' };
+}
+
 export function cleanOutput(text) {
   return String(text)
+    // BSD script (macOS) echoes the closed stdin's EOF as a leading "^D" plus backspaces.
+    .replace(/^\^D\x08+/, '')
     .replace(/\r\n?/g, '\n')
     .replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]/g, '');
 }
@@ -137,7 +198,7 @@ export function cleanOutput(text) {
  * (binary path, prompt) go through the environment so nothing user-shaped
  * ever touches the shell.
  */
-export function buildPtyInvocation(bin, extraArgs = []) {
+export function buildPtyInvocation(bin, extraArgs = [], platform = process.platform) {
   // A flag and its value are kept or dropped TOGETHER. Before 2026-11-13 each
   // token was filtered alone, so an unsafe model value left a bare `--model`
   // in front of "$PI_SDLC_PROMPT" and pi took the prompt as the model name.
@@ -153,10 +214,15 @@ export function buildPtyInvocation(bin, extraArgs = []) {
     if (complete && group.every((a) => isSafeShellToken(a))) safe.push(...group);
     else dropped += group.length;
   }
-  const cmd = `exec "${"$PI_SDLC_BIN"}" -p --approve --no-session ${safe.join(' ')} "${"$PI_SDLC_PROMPT"}"`;
-  return { file: 'script', args: ['-qec', cmd, '/dev/null'], dropped };
+  const cmd = `exec "${"$PI_SDLC_BIN"}" ${PRINT_ARGS.join(' ')} ${safe.join(' ')} "${"$PI_SDLC_PROMPT"}"`;
+  // macOS ships BSD script, which has no -c: it takes the command after the
+  // typescript file instead, and already exits with the child's status.
+  // Without this branch every dispatch on macOS + node >= 26 failed with
+  // "script: illegal option -- c" (the util-linux form below).
+  if (platform === 'darwin') return { file: 'script', args: ['-q', '/dev/null', '/bin/sh', '-c', cmd], dropped, cmd };
+  return { file: 'script', args: ['-qec', cmd, '/dev/null'], dropped, cmd };
 }
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -197,18 +263,76 @@ export function stripFrontmatter(src) {
  * `sdlc-suite/agents/<name>.md` (canonical, de-namespaced at load). `null`
  * when the name is `general-purpose` (no role file) or nothing is found.
  */
+/**
+ * Whether this copy of the extension should register its tools. The suite can
+ * be loaded twice in one session: globally (~/.pi/agent/settings.json
+ * "extensions") and from a project's own .pi/extensions/sdlc (this repository
+ * and its worktrees). Two copies would register `agent` and `workflow` twice.
+ * Rule: the same file registers once per process, and a project's own copy
+ * wins over any other copy, whichever loads first. If the project's copy is
+ * not loaded (project not trusted), neither copy registers there: trust the
+ * project (`pi --approve`) to get the tools.
+ */
+export function extensionLoadDecision(cwd, { here = HERE, exists = existsSync, registry = globalThis } = {}) {
+  const real = (p) => { try { return realpathSync(p); } catch { return path.resolve(p); } };
+  const self = real(here);
+  const loaded = (registry.__sdlcSuiteLoaded ||= new Set());
+  if (loaded.has(self)) return { register: false, reason: `already registered from ${self}` };
+  const projectDir = path.join(cwd, '.pi', 'extensions', 'sdlc');
+  if (exists(path.join(projectDir, 'index.js')) && real(projectDir) !== self) {
+    return { register: false, reason: `the project's own copy (${projectDir}) takes precedence` };
+  }
+  loaded.add(self);
+  return { register: true };
+}
+
+/**
+ * The skills a role declares: its frontmatter `skills: [a, b]` plus every
+ * bolded `name` bullet under its "Supporting Skills" heading (the ROUTING.md
+ * §5 contract: those are the skills the role must be able to load).
+ */
+export function roleSkillNames(frontmatter, body) {
+  const names = new Set();
+  const fm = String(frontmatter.skills || '').replace(/^\[|\]$/g, '');
+  for (const n of fm.split(',')) if (n.trim()) names.add(n.trim());
+  const section = /^##[^\n]*Supporting Skills[^\n]*\n([\s\S]*?)(?=^## |^---\s*$|(?![\s\S]))/m.exec(String(body));
+  if (section) for (const m of section[1].matchAll(/^\s*[-*]\s+\*\*`([a-z0-9][a-z0-9-]*)`\*\*/gm)) names.add(m[1]);
+  return [...names];
+}
+
+/**
+ * Skill directories for `names`, resolved like roles: the repository's own
+ * `.agents/skills` and `sdlc-suite/skills`, then the suite's. Names that are
+ * not skills (Supporting Skills sections also name agents) are skipped.
+ */
+export function resolveSkillDirs(anchor, names, { exists = existsSync, suiteRoot = SUITE_ROOT } = {}) {
+  const dirs = [];
+  for (const raw of names || []) {
+    const name = denamespace(raw).trim();
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) continue;
+    const found = [path.join(anchor, '.agents', 'skills', name), path.join(anchor, 'sdlc-suite', 'skills', name), path.join(suiteRoot, 'sdlc-suite', 'skills', name)]
+      .find((d) => exists(path.join(d, 'SKILL.md')));
+    if (found && !dirs.includes(found)) dirs.push(found);
+  }
+  return dirs;
+}
+
 export function resolveRole(anchor, name) {
   const bare = denamespace(name).trim();
   if (!bare || bare.includes('/') || bare.includes('..') || bare === 'general-purpose') return null;
+  // A repository's own role files win; the suite's canonical roles are the
+  // fallback, so a repo with no agent files (the extension loaded globally
+  // from ~/.pi/agent/settings.json) still resolves every suite role.
   const candidates = [
     path.join(anchor, '.claude', 'agents', `${bare}.md`),
     path.join(anchor, 'sdlc-suite', 'agents', `${bare}.md`),
+    path.join(SUITE_ROOT, 'sdlc-suite', 'agents', `${bare}.md`),
   ];
   for (const p of candidates) {
     if (!existsSync(p)) continue;
     const { frontmatter, body } = stripFrontmatter(denamespace(readFileSync(p, 'utf8')));
     const model = frontmatter.model && frontmatter.model !== 'inherit' ? frontmatter.model : null;
-    return { name: bare, systemPrompt: body, model, sourcePath: p };
+    return { name: bare, systemPrompt: body, model, sourcePath: p, skills: roleSkillNames(frontmatter, body) };
   }
   return null;
 }
@@ -270,7 +394,153 @@ export function nestedSessionEnv(base = process.env) {
   return env;
 }
 
-export function spawnPi({ prompt, extraArgs = [], cwd, timeoutMs }) {
+/**
+ * Optional tier → model map for pi dispatch. The agent files name Claude tiers
+ * (`model: opus`, `sonnet`, …), which pi resolves only when that provider is
+ * logged in. The map rewrites the `--model` value, so one machine can run the
+ * same roles on local models, cloud models, or a mix, without touching the
+ * generated agent files.
+ *
+ * Source, first match wins: `$PI_SDLC_MODEL_MAP` (inline JSON when it starts
+ * with `{`, otherwise a file path), then `<pi agent dir>/sdlc-models.json`.
+ * Shape: `{ "opus": "anthropic/claude-opus-5-5", "sonnet": "ollama/x" }`,
+ * optionally nested under `"tiers"`. Values that fail isSafeShellToken are
+ * dropped. A missing or unreadable source means no mapping (dbg says why).
+ *
+ * Applied in spawnPi only, never in runAgent: the Hermes port injects its own
+ * spawner through runAgent's `_spawn` and keeps its own model translation.
+ */
+export function loadModelMap(env = process.env, home = os.homedir()) {
+  const raw = env.PI_SDLC_MODEL_MAP;
+  try {
+    let src;
+    if (raw && raw.trim().startsWith('{')) {
+      src = raw;
+    } else {
+      const file = raw || path.join(env.PI_HOME || path.join(home, '.pi', 'agent'), 'sdlc-models.json');
+      if (!existsSync(file)) {
+        if (raw) dbg('loadModelMap', `PI_SDLC_MODEL_MAP points at a missing file: ${file}`);
+        return {};
+      }
+      src = readFileSync(file, 'utf8');
+    }
+    const obj = JSON.parse(src);
+    const map = obj && typeof obj === 'object' && obj.tiers && typeof obj.tiers === 'object' ? obj.tiers : obj;
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return {};
+    return Object.fromEntries(
+      Object.entries(map).filter(([k, v]) => !k.startsWith('$') && typeof v === 'string' && isSafeShellToken(v)),
+    );
+  } catch (e) {
+    dbg('loadModelMap', `ignored: ${e && e.message}`);
+    return {};
+  }
+}
+
+/** Rewrite the `--model` value through the map; everything else is untouched. */
+export function applyModelMap(extraArgs, map) {
+  const out = [...extraArgs];
+  const i = out.indexOf('--model');
+  if (i >= 0 && i + 1 < out.length && Object.prototype.hasOwnProperty.call(map, out[i + 1])) {
+    out[i + 1] = map[out[i + 1]];
+  }
+  return out;
+}
+
+/** Append one line to <pi agent dir>/sdlc-dispatch.log; never throws. */
+/**
+ * A nested session's result from its JSON-mode output: { exitCode, stdout, stderr, source }. stdout is the
+ * answer text, as text mode would print it but recovered when text mode would print nothing (see
+ * finalAnswerFromEvents). The exit code follows text mode, which JSON mode does not: an errored or aborted
+ * last turn is exit 1 with the error on stderr, and a reply cut off at the token limit is exit 1 too.
+ */
+export function answerFromRun({ raw, stderr = '', code, env = process.env }) {
+  const ans = finalAnswerFromEvents(raw);
+  if (!ans.parsed) return { exitCode: code, stdout: raw, stderr, source: 'raw' };
+  let exitCode = code;
+  let err = stderr;
+  if (ans.stopReason === 'error' || ans.stopReason === 'aborted') {
+    if (exitCode === 0) exitCode = 1;
+    err += `${err && !err.endsWith('\n') ? '\n' : ''}${ans.errorMessage || `Request ${ans.stopReason}`}\n`;
+    return { exitCode, stdout: '', stderr: err, source: ans.source };
+  }
+  if (ans.stopReason === 'length') {
+    if (exitCode === 0) exitCode = 1;
+    err += 'Response was truncated: the model reached its output token limit.\n';
+  }
+  if (ans.source === 'final-thinking') {
+    dispatchLog(`answer: the session's last reply had no text; recovered its reasoning (${ans.text.length} chars), marked unverified`, env);
+  }
+  return { exitCode, stdout: ans.text, stderr: err, source: ans.source };
+}
+
+/** With PI_SDLC_DEBUG set, keep the raw event stream of a session that produced no answer, for diagnosis. */
+function dumpRawOutput(pid, raw) {
+  if (!process.env.PI_SDLC_DEBUG) return;
+  const file = path.join(os.tmpdir(), `sdlc-empty-answer-${pid}.jsonl`);
+  try { writeFileSync(file, raw); dbg('empty-answer', `pid=${pid} raw events kept in ${file}`); } catch { /* best effort */ }
+}
+
+function dispatchLog(line, env = process.env) {
+  try {
+    const dir = env.PI_HOME || path.join(os.homedir(), '.pi', 'agent');
+    appendFileSync(path.join(dir, 'sdlc-dispatch.log'), `${new Date().toISOString()} ${line}\n`);
+  } catch { /* logging is best effort */ }
+}
+
+/**
+ * pi dispatch with the tier → model map applied. When a MAPPED model fails
+ * (non-zero exit that is not a timeout or spawn failure: no login, a
+ * subscription's hourly/weekly limit, a provider outage), retry once with no
+ * `--model`, i.e. on pi's default model, and record it in sdlc-dispatch.log.
+ * runAgent's own fallback only fires when the error text says "model", which
+ * quota and rate-limit errors usually do not. `_once` is injectable for the selftest.
+ */
+/**
+ * Local model sessions take turns. Ollama serves one request at a time and keeps one model resident, so
+ * "parallel" local sessions only queue inside Ollama, swap 18 GB models back and forth, and hit its 5-minute
+ * load timeout (two 500s in the 2026-12-04 smoke test). Queueing here instead costs nothing and keeps each
+ * session's timeout from running while it waits. Cloud sessions are not limited.
+ * PI_SDLC_LOCAL_PARALLEL sets the number of concurrent local sessions (default 1).
+ */
+const localSlots = { active: 0, waiting: [] };
+export function isLocalModelArgs(extraArgs) {
+  const i = extraArgs.indexOf('--model');
+  return i < 0 || /^ollama\//.test(String(extraArgs[i + 1] || '')); // no --model: pi's default, the local model here
+}
+export async function withLocalSlot(isLocal, fn, env = process.env, slots = localSlots) {
+  if (!isLocal) return fn();
+  const limit = Math.max(1, Number(env.PI_SDLC_LOCAL_PARALLEL) || 1);
+  if (slots.active >= limit) await new Promise((resolve) => slots.waiting.push(resolve));
+  slots.active++;
+  try { return await fn(); } finally {
+    slots.active--;
+    const next = slots.waiting.shift();
+    if (next) next();
+  }
+}
+
+export async function spawnPi({ prompt, extraArgs: requestedArgs = [], cwd, timeoutMs, skills = null, _once = spawnPiOnce, _env = process.env, _slots = localSlots }) {
+  const map = loadModelMap(_env);
+  const skillArgs = Array.isArray(skills) ? ['--no-skills', ...skills.flatMap((d) => ['--skill', d])] : [];
+  const mappedArgs = applyModelMap(requestedArgs, map);
+  const extraArgs = [...mappedArgs, ...skillArgs];
+  if (skillArgs.length) dbg('spawnPi', `skills: ${skills.length} (${skills.map((d) => path.basename(d)).join(', ')})`);
+  const once = (args) => withLocalSlot(isLocalModelArgs(args), () => _once({ prompt, extraArgs: args, cwd, timeoutMs }), _env, _slots);
+  const mapped = mappedArgs.join(' ') !== requestedArgs.join(' ');
+  if (mapped) dbg('spawnPi', `model map: ${requestedArgs.join(' ')} -> ${mappedArgs.join(' ')}`);
+  const run = await once(extraArgs);
+  if (!mapped || run.exitCode === 0 || run.timedOut || run.spawnError) return run;
+  const i = extraArgs.indexOf('--model');
+  const model = extraArgs[i + 1];
+  const reason = String(run.stderr || run.stdout || '').trim().split('\n').filter(Boolean).pop() || `exit ${run.exitCode}`;
+  const fallbackArgs = extraArgs.filter((_, k) => k !== i && k !== i + 1);
+  dispatchLog(`fallback: mapped model ${model} failed (${reason.slice(0, 200)}); retrying on pi's default model`, _env);
+  const retry = await once(fallbackArgs);
+  dispatchLog(`fallback: default-model retry for ${model} ${retry.exitCode === 0 ? 'succeeded' : `failed (exit ${retry.exitCode})`}`, _env);
+  return retry;
+}
+
+function spawnPiOnce({ prompt, extraArgs = [], cwd, timeoutMs }) {
   return new Promise((resolve) => {
     const t0 = Date.now();
     const bin = findPiBinary();
@@ -293,7 +563,7 @@ export function spawnPi({ prompt, extraArgs = [], cwd, timeoutMs }) {
       env = { ...nestedSessionEnv(), PI_SDLC_BIN: bin, PI_SDLC_PROMPT: prompt, NO_COLOR: '1' };
     } else {
       file = bin;
-      args = ['-p', '--approve', '--no-session', ...extraArgs, prompt];
+      args = [...PRINT_ARGS, ...extraArgs, prompt];
       env = nestedSessionEnv();
     }
     let child;
@@ -333,10 +603,11 @@ export function spawnPi({ prompt, extraArgs = [], cwd, timeoutMs }) {
       clearTimeout(timer);
       // PTY output arrives CRLF-terminated and possibly ANSI-colored; the
       // direct pipe route is left untouched.
-      const out = usePty ? cleanOutput(stdout) : stdout;
-      const err = usePty ? cleanOutput(stderr) : stderr;
-      dbg('close', `pid=${child.pid} code=${code} after=${Date.now() - t0}ms stdoutLen=${out.length} stderrTail=${JSON.stringify(err.slice(-200))}`);
-      resolve({ exitCode: code ?? -1, stdout: out, stderr: err, timedOut });
+      const raw = usePty ? cleanOutput(stdout) : stdout;
+      const result = answerFromRun({ raw, stderr: usePty ? cleanOutput(stderr) : stderr, code: code ?? -1 });
+      dbg('close', `pid=${child.pid} code=${code} exit=${result.exitCode} after=${Date.now() - t0}ms rawLen=${raw.length} answer=${result.source}/${result.stdout.length} stderrTail=${JSON.stringify(result.stderr.slice(-200))}`);
+      if (!result.stdout && raw) dumpRawOutput(child.pid, raw);
+      resolve({ ...result, timedOut });
     });
   });
 }
@@ -384,12 +655,19 @@ export async function runAgent({ anchor, prompt, opts = {}, log = () => {}, time
   if (role?.model) extra.push('--model', role.model);
   if (opts.effort && ['low', 'medium', 'high'].includes(opts.effort)) extra.push('--thinking', opts.effort);
 
-  let run = await _spawn({ prompt: full, extraArgs: extra, cwd: anchor, timeoutMs });
+  // A role session loads only the skills its role declares, not every skill pi can discover (114 in this
+  // repository: ~15k tokens, half a local model's 32K window, re-read on every turn). `skills` is a separate
+  // field so only spawnPi turns it into pi flags; other runtimes' spawn functions ignore it.
+  // PI_SDLC_ALL_SKILLS=1 restores pi's normal discovery.
+  const skills = role && process.env.PI_SDLC_ALL_SKILLS !== '1' ? resolveSkillDirs(anchor, role.skills) : null;
+  const spawnOnce = (args) => _spawn({ prompt: full, extraArgs: args, cwd: anchor, timeoutMs, skills });
+
+  let run = await spawnOnce(extra);
   if (run.exitCode !== 0 && role?.model && /model/i.test(`${run.stderr}\n${run.stdout}`)) {
     log(`${label}: model "${role.model}" (from the agent file) is unavailable in this environment — retrying on the default model`);
     const i = extra.indexOf('--model');
     if (i >= 0) extra.splice(i, 2);
-    run = await _spawn({ prompt: full, extraArgs: extra, cwd: anchor, timeoutMs });
+    run = await spawnOnce(extra);
   }
   if (run.spawnError) {
     log(`${label}: could not start a pi session — ${String(run.stderr).split('\n')[0]}`);
@@ -404,7 +682,7 @@ export async function runAgent({ anchor, prompt, opts = {}, log = () => {}, time
     // second different request is the scripts' job, not the host's.
     log(`${label}: pi session exited ${run.exitCode} — one transport retry`);
     await new Promise((r) => setTimeout(r, 2000));
-    run = await _spawn({ prompt: full, extraArgs: extra, cwd: anchor, timeoutMs });
+    run = await spawnOnce(extra);
     if (run.timedOut) { log(`${label}: transport retry timed out — no result`); return null; }
     if (run.exitCode !== 0) {
       log(`${label}: pi session failed again (exit ${run.exitCode}) — no result`);
@@ -415,6 +693,20 @@ export async function runAgent({ anchor, prompt, opts = {}, log = () => {}, time
   if (!text) {
     log(`${label}: empty output — no result`);
     return null;
+  }
+  if (run.source === 'final-thinking') {
+    // The session ended without a visible reply, and this text is its private reasoning. It can be a full
+    // answer, or half-formed notes that only look like one, so it never passes as a finished result:
+    // structured output must still parse to an object (the contract is the completeness check), and free
+    // text goes back behind a header saying what it is.
+    if (opts.schema) {
+      const recovered = parseJsonObject(text);
+      if (!recovered) { log(`${label}: no reply, and its reasoning holds no JSON object — no result`); return null; }
+      log(`${label}: no reply; the JSON object was recovered from its reasoning — treat as unverified`);
+      return recovered;
+    }
+    log(`${label}: no reply; returning its reasoning, marked unverified`);
+    return `${RECOVERED_HEADER}\n\n${text}`;
   }
   if (!opts.schema) return text;
   const parsed = parseJsonObject(text);
@@ -469,14 +761,18 @@ export function extractMeta(source) {
  * `${`, free of `..` and not protocol-relative. Everything else passes
  * through untouched; the scripts re-validate shape on their side.
  */
-export function resolveSuitePaths(anchor, args) {
+export function resolveSuitePaths(anchor, args, suiteRoot = SUITE_ROOT) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
   const out = { ...args };
   for (const key of ['runtimeDir', 'policyDefault', 'policy']) {
     const v = out[key];
     if (typeof v === 'string' && v && !path.isAbsolute(v) && !v.includes('${')
         && !v.includes('..') && !/^[\\/]{2}/.test(v)) {
-      out[key] = path.resolve(anchor, v);
+      // runtimeDir and policyDefault name SHIPPED suite files: they resolve
+      // against the suite, never the session's repo, so a global install
+      // works in any repository (and a repo cannot substitute its own
+      // runtime). `policy` is the caller's own file and stays repo-relative.
+      out[key] = path.resolve(key === 'policy' ? anchor : suiteRoot, v);
     }
   }
   return out;
@@ -902,18 +1198,64 @@ return probes
   check('isSafeShellToken accepts flag and value tokens', isSafeShellToken('--model') && isSafeShellToken('sonnet') && isSafeShellToken('qwen3.8-27b') && isSafeShellToken('high'));
   check('isSafeShellToken rejects shell metacharacters', !isSafeShellToken('a b') && !isSafeShellToken('$(rm -rf /)') && !isSafeShellToken('a;b') && !isSafeShellToken('a\n') && !isSafeShellToken(''));
   check('cleanOutput strips CRLF and ANSI', cleanOutput('PTY-OK\r\n') === 'PTY-OK\n' && cleanOutput('\x1b[31mred\x1b[0m line\r') === 'red line\n');
-  const inv = buildPtyInvocation('/opt/pi/bin/pi', ['--model', 'sonnet', '--thinking', 'high']);
+  const inv = buildPtyInvocation('/opt/pi/bin/pi', ['--model', 'sonnet', '--thinking', 'high'], 'linux');
   check('buildPtyInvocation uses script with a static command', inv.file === 'script' && inv.args[0] === '-qec' && inv.args[2] === '/dev/null');
   check('buildPtyInvocation passes dynamic values via env', inv.args[1].includes('$PI_SDLC_BIN') && inv.args[1].includes('$PI_SDLC_PROMPT') && inv.args[1].includes('--model sonnet --thinking high'));
-  const inv2 = buildPtyInvocation('/opt/pi/bin/pi', ['--model', 'a b; rm']);
+  const inv2 = buildPtyInvocation('/opt/pi/bin/pi', ['--model', 'a b; rm'], 'linux');
   check('buildPtyInvocation drops unsafe tokens', inv2.dropped === 2 && !inv2.args[1].includes('rm') && !inv2.args[1].includes('a b'));
   // The flag goes with its value: a bare `--model` would take the prompt as the model.
   check('buildPtyInvocation drops an unsafe value together with its flag', !inv2.args[1].includes('--model'), inv2.args[1]);
-  const inv3 = buildPtyInvocation('/opt/pi/bin/pi', ['--model', '$(x)', '--thinking', 'high']);
+  const inv3 = buildPtyInvocation('/opt/pi/bin/pi', ['--model', '$(x)', '--thinking', 'high'], 'linux');
   check('buildPtyInvocation keeps the safe pair after a dropped one', inv3.dropped === 2 && /--no-session --thinking high "\$PI_SDLC_PROMPT"$/.test(inv3.args[1]), inv3.args[1]);
-  const inv4 = buildPtyInvocation('/opt/pi/bin/pi', ['--thinking']);
+  const inv4 = buildPtyInvocation('/opt/pi/bin/pi', ['--thinking'], 'linux');
   check('buildPtyInvocation drops a value flag with no value', inv4.dropped === 1 && !inv4.args[1].includes('--thinking'), inv4.args[1]);
   check('nodeNeedsPtySpawn is a boolean', typeof nodeNeedsPtySpawn() === 'boolean');
+  const invMac = buildPtyInvocation('/opt/pi/bin/pi', ['--model', 'sonnet'], 'darwin');
+  check('buildPtyInvocation uses the BSD script form on macOS', JSON.stringify(invMac.args.slice(0, 4)) === JSON.stringify(['-q', '/dev/null', '/bin/sh', '-c']) && invMac.args[4] === invMac.cmd && invMac.cmd.includes('--model sonnet'));
+  check('cleanOutput strips the BSD script EOF echo', cleanOutput('^D\x08\x08{"ok":1}\r\n') === '{"ok":1}\n' && cleanOutput('a ^D\x08\x08 b') === 'a ^D\x08\x08 b');
+
+  // Nested sessions run in JSON mode; the answer is picked out of the event stream.
+  check('nested sessions run in JSON mode (PTY route)', invMac.cmd.includes('-p --mode json --approve --no-session'));
+  const ev = (content, extra = {}) => JSON.stringify({ type: 'message_end', message: { role: 'assistant', content, stopReason: 'stop', ...extra } });
+  const noise = [JSON.stringify({ type: 'session', id: 'x' }), JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'zz' } }), 'not json'];
+  const stream = (...msgs) => [...noise, ...msgs].join('\n');
+  const thinkingOnly = [{ type: 'thinking', thinking: 'the review: no findings' }];
+  let a = finalAnswerFromEvents(stream(ev([{ type: 'text', text: 'step' }, { type: 'toolCall', name: 'read' }], { stopReason: 'toolUse' }), ev([{ type: 'thinking', thinking: 'hm' }, { type: 'text', text: 'REPORT' }])));
+  check('answer: the last reply\'s text wins, as text mode prints it', a.parsed && a.source === 'final' && a.text === 'REPORT', JSON.stringify(a));
+  a = finalAnswerFromEvents(stream(ev(thinkingOnly)));
+  check('answer: a thinking-only last reply yields its reasoning', a.source === 'final-thinking' && a.text === 'the review: no findings', JSON.stringify(a));
+  a = finalAnswerFromEvents(stream(ev([{ type: 'text', text: 'FULL REPORT' }, { type: 'toolCall', name: 'bash' }], { stopReason: 'toolUse' }), ev([{ type: 'text', text: '  ' }])));
+  check('answer: an earlier mid-work reply is never used as the answer', a.source === 'none' && a.text === '', JSON.stringify(a));
+  // runAgent marks recovered reasoning: free text behind the header, structured output only if it parses.
+  const recoveredSpawn = (stdout) => async () => ({ exitCode: 0, stdout, stderr: '', timedOut: false, source: 'final-thinking' });
+  const recLog = [];
+  const recText = await runAgent({ anchor: dir, prompt: 'p', log: (m) => recLog.push(m), _spawn: recoveredSpawn('let me check the file first') });
+  check('recovered reasoning: free text comes back marked unverified', typeof recText === 'string' && recText.startsWith(RECOVERED_HEADER) && recText.endsWith('let me check the file first') && recLog.some((m) => /marked unverified/.test(m)), String(recText));
+  const recNoJson = await runAgent({ anchor: dir, prompt: 'p', opts: { schema: { type: 'object' } }, log: () => {}, _spawn: recoveredSpawn('I should output the findings as JSON') });
+  check('recovered reasoning: structured output without a JSON object is no result', recNoJson === null);
+  const recLog2 = [];
+  const recJson = await runAgent({ anchor: dir, prompt: 'p', opts: { schema: { type: 'object' } }, log: (m) => recLog2.push(m), _spawn: recoveredSpawn('so the answer is {"findings": []}') });
+  check('recovered reasoning: a parsable JSON object is returned and logged as unverified', recJson && Array.isArray(recJson.findings) && recLog2.some((m) => /unverified/.test(m)));
+  const normal = await runAgent({ anchor: dir, prompt: 'p', log: () => {}, _spawn: async () => ({ exitCode: 0, stdout: 'real reply', stderr: '', timedOut: false, source: 'final' }) });
+  check('a normal reply is returned unmarked', normal === 'real reply');
+  check('answer: no assistant message means unparsed', finalAnswerFromEvents('plain text output').parsed === false && finalAnswerFromEvents('').parsed === false);
+  check('answer: assistant messages with no content at all give an empty answer', finalAnswerFromEvents(stream(ev([]))).source === 'none');
+  a = finalAnswerFromEvents(stream(ev([{ type: 'text', text: 'earlier' }], { stopReason: 'toolUse' }), ev([{ type: 'thinking', thinking: 'plan: call the tool' }, { type: 'toolCall', name: 'bash' }], { stopReason: 'toolUse' })));
+  check('answer: a stream ending on a tool call is unfinished, not recovered', a.source === 'unfinished' && a.text === '', JSON.stringify(a));
+  const quiet = { PI_HOME: dir };
+  let r = answerFromRun({ raw: stream(ev([{ type: 'text', text: 'ok' }])), code: 0, env: quiet });
+  check('run result: a normal answer keeps exit 0', r.exitCode === 0 && r.stdout === 'ok' && r.stderr === '');
+  r = answerFromRun({ raw: stream(ev([], { stopReason: 'error', errorMessage: 'HTTP 500 from ollama' })), code: 0, env: quiet });
+  check('run result: an errored last turn is exit 1 with the error on stderr', r.exitCode === 1 && r.stdout === '' && r.stderr.includes('HTTP 500 from ollama'), JSON.stringify(r));
+  r = answerFromRun({ raw: stream(ev([{ type: 'text', text: 'partial' }], { stopReason: 'aborted' })), code: 143, env: quiet });
+  check('run result: an aborted turn keeps the signal exit code', r.exitCode === 143 && r.stderr.includes('Request aborted'));
+  r = answerFromRun({ raw: stream(ev([{ type: 'text', text: 'cut' }], { stopReason: 'length' })), code: 0, env: quiet });
+  check('run result: a truncated reply is exit 1, text kept', r.exitCode === 1 && r.stdout === 'cut' && /truncated/.test(r.stderr));
+  r = answerFromRun({ raw: stream(ev(thinkingOnly)), code: 0, env: quiet });
+  const dispatchText = fs2.existsSync(path.join(dir, 'sdlc-dispatch.log')) ? fs2.readFileSync(path.join(dir, 'sdlc-dispatch.log'), 'utf8') : '';
+  check('run result: a recovered answer is exit 0 and noted in the dispatch log', r.exitCode === 0 && r.stdout === 'the review: no findings' && /last reply had no text/.test(dispatchText));
+  r = answerFromRun({ raw: 'older pi text output\n', stderr: 'w', code: 0, env: quiet });
+  check('run result: unparsed output passes through untouched', r.exitCode === 0 && r.stdout === 'older pi text output\n' && r.source === 'raw');
 
   // Spawn-route decision: pure, so every branch is testable on any runtime.
   check('route: node < 26 is always direct', resolveSpawnRoute(20, true).route === 'direct' && resolveSpawnRoute(25, false).route === 'direct');
@@ -921,6 +1263,105 @@ return probes
   const noScript = resolveSpawnRoute(26, false);
   check('route: node >= 26 without script is refused', noScript.route === 'none' && typeof noScript.error === 'string');
   check('route: the refusal says what to fix', /script/.test(noScript.error) && /util-linux|node < 26/.test(noScript.error));
+
+  // Tier → model map (pi dispatch only).
+  const mm = loadModelMap({ PI_SDLC_MODEL_MAP: '{"tiers":{"opus":"anthropic/claude-opus-5-5","sonnet":"ollama/north","bad":"a b; rm","$schema":"x"}}' });
+  check('model map: inline JSON with tiers loads', mm.opus === 'anthropic/claude-opus-5-5' && mm.sonnet === 'ollama/north');
+  check('model map: unsafe values and $-keys are dropped', !('bad' in mm) && !('$schema' in mm));
+  check('model map: rewrites only the --model value', JSON.stringify(applyModelMap(['--model', 'opus', '--thinking', 'high'], mm)) === JSON.stringify(['--model', 'anthropic/claude-opus-5-5', '--thinking', 'high']));
+  check('model map: unmapped tier and no --model pass through', applyModelMap(['--model', 'haiku'], mm)[1] === 'haiku' && applyModelMap(['--thinking', 'low'], mm).length === 2);
+  check('model map: missing file or bad JSON means no mapping', Object.keys(loadModelMap({ PI_SDLC_MODEL_MAP: path.join(dir, 'nope.json') })).length === 0 && Object.keys(loadModelMap({ PI_SDLC_MODEL_MAP: '{bad' })).length === 0);
+  const mapFile = path.join(dir, 'sdlc-models.json');
+  fs2.writeFileSync(mapFile, '{"fable":"openai/gpt-6.2-sol"}');
+  check('model map: default file under PI_HOME is read', loadModelMap({ PI_HOME: dir }).fable === 'openai/gpt-6.2-sol');
+
+  // Global install: shipped suite paths and roles resolve from the suite, not the session's repo.
+  const sp = resolveSuitePaths('/repo/other', { runtimeDir: 'sdlc-suite/workflows', policyDefault: 'sdlc-suite/autonomy.json', policy: '.claude/strict.json', target: 'x' }, '/suite');
+  check('suite paths: runtimeDir and policyDefault resolve against the suite', sp.runtimeDir === path.resolve('/suite/sdlc-suite/workflows') && sp.policyDefault === path.resolve('/suite/sdlc-suite/autonomy.json'));
+  check('suite paths: an explicit policy stays repo-relative, other args untouched', sp.policy === path.resolve('/repo/other/.claude/strict.json') && sp.target === 'x');
+  const emptyRepo = fs2.mkdtempSync(path.join(os2.tmpdir(), 'sdlc-norepo-'));
+  const fallbackRole = resolveRole(emptyRepo, 'code-reviewer');
+  check('resolveRole falls back to the suite roles in a repo with no agent files', Boolean(fallbackRole && fallbackRole.sourcePath.startsWith(SUITE_ROOT)));
+  fs2.mkdirSync(path.join(emptyRepo, '.claude', 'agents'), { recursive: true });
+  fs2.writeFileSync(path.join(emptyRepo, '.claude', 'agents', 'code-reviewer.md'), '---\nname: code-reviewer\nmodel: haiku\n---\nlocal override\n');
+  check("resolveRole prefers the repo's own role file", resolveRole(emptyRepo, 'code-reviewer')?.systemPrompt.includes('local override'));
+  fs2.rmSync(emptyRepo, { recursive: true, force: true });
+
+  // Double load (global + project copy): register once, the project's copy wins.
+  const reg = {};
+  const yes = () => true;
+  const no = () => false;
+  check('load: a repo without its own copy registers the global one', extensionLoadDecision('/repo/plain', { here: '/g/sdlc', exists: no, registry: reg }).register === true);
+  check('load: the same file never registers twice', extensionLoadDecision('/repo/plain', { here: '/g/sdlc', exists: no, registry: reg }).register === false);
+  check("load: a global copy defers to the project's own copy", extensionLoadDecision('/repo/agents', { here: '/g/sdlc', exists: yes, registry: {} }).register === false);
+  check("load: the project's own copy registers", extensionLoadDecision('/repo/agents', { here: '/repo/agents/.pi/extensions/sdlc', exists: yes, registry: {} }).register === true);
+
+  // spawnPi: a failing MAPPED model retries once on pi's default model and logs it.
+  const fbEnv = { PI_HOME: dir, PI_SDLC_MODEL_MAP: '{"opus":"anthropic/claude-opus-5-5"}' };
+  const fbCalls = [];
+  const quotaThenOk = async ({ extraArgs }) => { fbCalls.push([...extraArgs]); return fbCalls.length === 1 ? { exitCode: 1, stdout: '', stderr: '429 usage limit reached', timedOut: false } : { exitCode: 0, stdout: 'done', stderr: '', timedOut: false }; };
+  const fb = await spawnPi({ prompt: 'p', extraArgs: ['--model', 'opus', '--thinking', 'high'], cwd: dir, timeoutMs: 1000, _once: quotaThenOk, _env: fbEnv });
+  check('fallback: first attempt uses the mapped model', fbCalls[0].includes('anthropic/claude-opus-5-5'));
+  check('fallback: retry drops --model and keeps other flags', fb.exitCode === 0 && !fbCalls[1].includes('--model') && fbCalls[1].includes('--thinking'));
+  check('fallback: the retry is logged', /fallback: mapped model anthropic\/claude-opus-5-5 failed \(429 usage limit reached\)/.test(fs2.readFileSync(path.join(dir, 'sdlc-dispatch.log'), 'utf8')));
+  const noRetry = [];
+  const fails = async ({ extraArgs }) => { noRetry.push(extraArgs); return { exitCode: 1, stdout: '', stderr: 'boom', timedOut: false }; };
+  await spawnPi({ prompt: 'p', extraArgs: ['--model', 'haiku'], cwd: dir, timeoutMs: 1000, _once: fails, _env: fbEnv });
+  check('fallback: an UNMAPPED model is not retried here (runAgent owns that)', noRetry.length === 1);
+  noRetry.length = 0;
+  const timesOut = async ({ extraArgs }) => { noRetry.push(extraArgs); return { exitCode: -1, stdout: '', stderr: '', timedOut: true }; };
+  await spawnPi({ prompt: 'p', extraArgs: ['--model', 'opus'], cwd: dir, timeoutMs: 1000, _once: timesOut, _env: fbEnv });
+  check('fallback: a timeout is not retried (would double the wait)', noRetry.length === 1);
+
+  // --- role-scoped skills
+  const rs = roleSkillNames({ skills: '[engineering-integrity, project-memory]' },
+    '# R\n\n## 11. Supporting Skills\n\nintro `not-a-bullet`\n\n- **`code-review-craft`** — x\n- **`qa-engineer`** — an agent\n\n---\n\n## Appendix\n- **`not-in-section`** — y\n');
+  check('roleSkillNames: frontmatter plus Supporting Skills bullets only', JSON.stringify(rs) === JSON.stringify(['engineering-integrity', 'project-memory', 'code-review-craft', 'qa-engineer']), JSON.stringify(rs));
+  const realReviewer = resolveRole(SUITE_ROOT, 'code-reviewer');
+  const reviewerDirs = resolveSkillDirs(SUITE_ROOT, realReviewer.skills);
+  check('code-reviewer resolves its 8 declared skills to directories', reviewerDirs.length === 8 && reviewerDirs.every((d) => existsSync(path.join(d, 'SKILL.md'))), String(reviewerDirs.length));
+  const someDirs = resolveSkillDirs(dir, ['code-review-craft', 'qa-engineer', '../x', 'missing-skill'], { suiteRoot: SUITE_ROOT });
+  check('resolveSkillDirs skips agents, unsafe and unknown names', someDirs.length === 1 && someDirs[0].endsWith(path.join('skills', 'code-review-craft')), JSON.stringify(someDirs));
+  const skillCalls = [];
+  await spawnPi({ prompt: 'p', extraArgs: ['--thinking', 'low'], cwd: dir, timeoutMs: 1000, skills: ['/s/a', '/s/b'], _once: async ({ extraArgs }) => { skillCalls.push(extraArgs); return { exitCode: 0, stdout: 'ok' }; }, _env: { PI_SDLC_MODEL_MAP: '{}' } });
+  check('spawnPi turns skills into --no-skills plus one --skill each', JSON.stringify(skillCalls[0]) === JSON.stringify(['--thinking', 'low', '--no-skills', '--skill', '/s/a', '--skill', '/s/b']), JSON.stringify(skillCalls[0]));
+  const noSkillCalls = [];
+  await spawnPi({ prompt: 'p', extraArgs: [], cwd: dir, timeoutMs: 1000, _once: async ({ extraArgs }) => { noSkillCalls.push(extraArgs); return { exitCode: 0, stdout: 'ok' }; }, _env: { PI_SDLC_MODEL_MAP: '{}' } });
+  check('spawnPi without skills leaves discovery alone', noSkillCalls[0].length === 0);
+  const ptySkill = buildPtyInvocation('/opt/pi/bin/pi', ['--no-skills', '--skill', '/s/a-b', '--skill', '/bad path'], 'linux');
+  check('PTY keeps --skill pairs and drops an unsafe one whole', /--no-skills --skill \/s\/a-b "\$PI_SDLC_PROMPT"$/.test(ptySkill.args[0] === '-qec' ? ptySkill.args[1] : ptySkill.args[4]) && ptySkill.dropped === 2, JSON.stringify(ptySkill));
+  const roleSpawn = [];
+  const skillRoleDir = fs2.mkdtempSync(path.join(os.tmpdir(), 'sdlc-role-'));
+  fs2.mkdirSync(path.join(skillRoleDir, '.claude', 'agents'), { recursive: true });
+  fs2.writeFileSync(path.join(skillRoleDir, '.claude', 'agents', 'rv.md'), '---\nname: rv\nskills: [code-review-craft]\n---\nbody\n');
+  await runAgent({ anchor: skillRoleDir, prompt: 't', opts: { agentType: 'rv' }, _spawn: async (a) => { roleSpawn.push(a); return { exitCode: 0, stdout: 'ok' }; } });
+  check('runAgent passes the role skill dirs as a separate field, not flags', Array.isArray(roleSpawn[0].skills) && roleSpawn[0].skills.length === 1 && !roleSpawn[0].extraArgs.includes('--skill'), JSON.stringify(roleSpawn[0] && roleSpawn[0].skills));
+  roleSpawn.length = 0;
+  process.env.PI_SDLC_ALL_SKILLS = '1';
+  await runAgent({ anchor: skillRoleDir, prompt: 't', opts: { agentType: 'rv' }, _spawn: async (a) => { roleSpawn.push(a); return { exitCode: 0, stdout: 'ok' }; } });
+  delete process.env.PI_SDLC_ALL_SKILLS;
+  check('PI_SDLC_ALL_SKILLS=1 keeps pi discovery', roleSpawn[0].skills === null);
+  roleSpawn.length = 0;
+  await runAgent({ anchor: skillRoleDir, prompt: 't', opts: {}, _spawn: async (a) => { roleSpawn.push(a); return { exitCode: 0, stdout: 'ok' }; } });
+  check('general-purpose sessions keep discovery', roleSpawn[0].skills === null);
+  fs2.rmSync(skillRoleDir, { recursive: true, force: true });
+
+  // --- local sessions take turns
+  check('isLocalModelArgs: default and ollama/ are local, cloud is not', isLocalModelArgs([]) && isLocalModelArgs(['--model', 'ollama/x']) && !isLocalModelArgs(['--model', 'anthropic/claude-opus-5-5']));
+  const slots = { active: 0, waiting: [] };
+  let live = 0; let peak = 0;
+  const job = async () => { live++; peak = Math.max(peak, live); await new Promise((r) => setTimeout(r, 20)); live--; return 1; };
+  await Promise.all([1, 2, 3].map(() => withLocalSlot(true, job, {}, slots)));
+  check('local sessions run one at a time by default', peak === 1 && slots.active === 0, String(peak));
+  peak = 0;
+  await Promise.all([1, 2, 3].map(() => withLocalSlot(true, job, { PI_SDLC_LOCAL_PARALLEL: '2' }, slots)));
+  check('PI_SDLC_LOCAL_PARALLEL raises the limit', peak === 2, String(peak));
+  peak = 0;
+  await Promise.all([1, 2, 3].map(() => withLocalSlot(false, job, {}, slots)));
+  check('cloud sessions are not limited', peak === 3, String(peak));
+  peak = 0;
+  await Promise.allSettled([withLocalSlot(true, async () => { throw new Error('x'); }, {}, slots), withLocalSlot(true, job, {}, slots)]);
+  check('a failed local session frees its slot', slots.active === 0 && slots.waiting.length === 0);
 
   fs2.rmSync(dir, { recursive: true, force: true });
 
