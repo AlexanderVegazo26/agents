@@ -414,7 +414,47 @@ export function nestedSessionEnv(base = process.env) {
  * Applied in spawnPi only, never in runAgent: the Hermes port injects its own
  * spawner through runAgent's `_spawn` and keeps its own model translation.
  */
+/**
+ * The whole model config: { tiers, agents, parallel }. `tiers` maps the agent files' tier names (opus,
+ * sonnet, ...) to models; `agents` maps one agent (by bare name, e.g. "code-reviewer") to a model and wins
+ * over its tier; `parallel` gives a local provider its own number of concurrent sessions, e.g.
+ * { "ollama-reviewers": 4 } for a second Ollama server that serves one small model to several sessions;
+ * `workflows` scopes agent overrides to one workflow: { "independent-review": { "agents": {...} } } moves
+ * those agents only when that workflow dispatches them, so a small reviewer model for a quick review does
+ * not also review a feature build or a release. PI_SDLC_AGENT_MODELS=0 turns every agent override off.
+ * A file with no `tiers` key is read as a bare tier map (the original format).
+ */
+export function loadModelConfig(env = process.env, home = os.homedir()) {
+  const empty = { tiers: {}, agents: {}, parallel: {}, workflows: {} };
+  const obj = readModelFile(env, home);
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return empty;
+  const models = (m) => (m && typeof m === 'object' && !Array.isArray(m)
+    ? Object.fromEntries(Object.entries(m).filter(([k, v]) => !k.startsWith('$') && typeof v === 'string' && isSafeShellToken(v)))
+    : {});
+  const parallel = obj.parallel && typeof obj.parallel === 'object' && !Array.isArray(obj.parallel)
+    ? Object.fromEntries(Object.entries(obj.parallel).filter(([k, v]) => !k.startsWith('$') && Number.isInteger(v) && v >= 1 && v <= 16))
+    : {};
+  const workflows = {};
+  if (obj.workflows && typeof obj.workflows === 'object' && !Array.isArray(obj.workflows)) {
+    for (const [w, v] of Object.entries(obj.workflows)) {
+      if (!w.startsWith('$') && v && typeof v === 'object' && v.enabled !== false) workflows[w] = { agents: models(v.agents) };
+    }
+  }
+  return { tiers: models(obj.tiers && typeof obj.tiers === 'object' ? obj.tiers : obj), agents: models(obj.agents), parallel, workflows };
+}
+
+/** The agent overrides that apply in this workflow: its own block over the global `agents`. */
+export function agentModelsFor(config, workflow, env = process.env) {
+  if (env.PI_SDLC_AGENT_MODELS === '0') return {};
+  const scoped = workflow && config.workflows[workflow] ? config.workflows[workflow].agents : {};
+  return { ...config.agents, ...scoped };
+}
+
 export function loadModelMap(env = process.env, home = os.homedir()) {
+  return loadModelConfig(env, home).tiers;
+}
+
+function readModelFile(env, home) {
   const raw = env.PI_SDLC_MODEL_MAP;
   try {
     let src;
@@ -424,20 +464,26 @@ export function loadModelMap(env = process.env, home = os.homedir()) {
       const file = raw || path.join(env.PI_HOME || path.join(home, '.pi', 'agent'), 'sdlc-models.json');
       if (!existsSync(file)) {
         if (raw) dbg('loadModelMap', `PI_SDLC_MODEL_MAP points at a missing file: ${file}`);
-        return {};
+        return null;
       }
       src = readFileSync(file, 'utf8');
     }
-    const obj = JSON.parse(src);
-    const map = obj && typeof obj === 'object' && obj.tiers && typeof obj.tiers === 'object' ? obj.tiers : obj;
-    if (!map || typeof map !== 'object' || Array.isArray(map)) return {};
-    return Object.fromEntries(
-      Object.entries(map).filter(([k, v]) => !k.startsWith('$') && typeof v === 'string' && isSafeShellToken(v)),
-    );
+    return JSON.parse(src);
   } catch (e) {
     dbg('loadModelMap', `ignored: ${e && e.message}`);
-    return {};
+    return null;
   }
+}
+
+/** Put the agent's own model (config `agents`) in place of any --model; unchanged when it has none. */
+export function applyAgentModel(extraArgs, agentName, agents) {
+  const name = String(agentName || '').replace(/^.*:/, '');
+  if (!name || !Object.prototype.hasOwnProperty.call(agents || {}, name)) return [...extraArgs];
+  const out = [...extraArgs];
+  const i = out.indexOf('--model');
+  if (i >= 0 && i + 1 < out.length) out[i + 1] = agents[name];
+  else out.unshift('--model', agents[name]);
+  return out;
 }
 
 /** Rewrite the `--model` value through the map; everything else is untouched. */
@@ -514,6 +560,16 @@ function dispatchLog(line, env = process.env) {
  * PI_SDLC_LOCAL_PARALLEL sets the number of concurrent local sessions (default 1).
  */
 const localSlots = { active: 0, waiting: [] };
+// One queue per local provider: two local servers (the main Ollama and a reviewer server) do not wait on
+// each other. A pool's `limit` comes from the model config's `parallel`; without one, PI_SDLC_LOCAL_PARALLEL.
+const localPools = new Map();
+function poolFor(provider, parallel) {
+  const key = provider || '(default)';
+  if (!localPools.has(key)) localPools.set(key, key === 'ollama' || key === '(default)' ? localSlots : { active: 0, waiting: [] });
+  const pool = localPools.get(key);
+  pool.limit = parallel && parallel[key] ? parallel[key] : undefined;
+  return pool;
+}
 
 /** Providers that run on this machine. PI_SDLC_LOCAL_PROVIDERS (comma-separated) replaces the list. */
 function localProviders(env) {
@@ -539,15 +595,24 @@ export function piDefaultProvider(env = process.env, read = readFileSync) {
  * waiting time while running two local sessions at once swaps models and trips Ollama's load timeout.
  */
 export function isLocalModelArgs(extraArgs, env = process.env, defaultProvider = piDefaultProvider) {
-  const providers = localProviders(env);
+  const p = providerOfArgs(extraArgs, env, defaultProvider);
+  return p === null || isLocalProvider(p, env);
+}
+
+/** A provider is local when it is in the list, or is one of them plus a suffix ("ollama-reviewers"). */
+function isLocalProvider(p, env) {
+  return localProviders(env).some((l) => p === l || p.startsWith(`${l}-`));
+}
+
+/** The provider a session with these args runs on: the --model prefix, else pi's default; null if unknown. */
+export function providerOfArgs(extraArgs, env = process.env, defaultProvider = piDefaultProvider) {
   const i = extraArgs.indexOf('--model');
   if (i >= 0) {
     const model = String(extraArgs[i + 1] || '');
     const slash = model.indexOf('/');
-    return slash > 0 && providers.includes(model.slice(0, slash));
+    return slash > 0 ? model.slice(0, slash) : '';
   }
-  const dp = defaultProvider(env);
-  return dp === null || providers.includes(dp);
+  return defaultProvider(env);
 }
 
 /**
@@ -583,7 +648,7 @@ export function awakeTimer(ms, onFire, { tickMs = 5000, gapMs = 30000, now = Dat
  */
 export async function withLocalSlot(isLocal, fn, env = process.env, slots = localSlots, log = dispatchLog, timerOpts = undefined) {
   if (!isLocal) return fn();
-  const limit = Math.max(1, Number(env.PI_SDLC_LOCAL_PARALLEL) || 1);
+  const limit = Math.max(1, Number(slots.limit) || Number(env.PI_SDLC_LOCAL_PARALLEL) || 1);
   const maxWait = Number(env.PI_SDLC_LOCAL_QUEUE_MAX_MS) > 0 ? Number(env.PI_SDLC_LOCAL_QUEUE_MAX_MS) : 2 * 60 * 60 * 1000;
   const warnAt = Number(env.PI_SDLC_LOCAL_QUEUE_WARN_MS) > 0 ? Number(env.PI_SDLC_LOCAL_QUEUE_WARN_MS) : 10 * 60 * 1000;
   const t0 = Date.now();
@@ -617,13 +682,14 @@ export async function withLocalSlot(isLocal, fn, env = process.env, slots = loca
   }
 }
 
-export async function spawnPi({ prompt, extraArgs: requestedArgs = [], cwd, timeoutMs, skills = null, _once = spawnPiOnce, _env = process.env, _slots = localSlots }) {
-  const map = loadModelMap(_env);
+export async function spawnPi({ prompt, extraArgs: requestedArgs = [], cwd, timeoutMs, skills = null, agent = null, workflow = null, _once = spawnPiOnce, _env = process.env, _slots = null }) {
+  const config = loadModelConfig(_env);
   const skillArgs = Array.isArray(skills) ? ['--no-skills', ...skills.flatMap((d) => ['--skill', d])] : [];
-  const mappedArgs = applyModelMap(requestedArgs, map);
+  const mappedArgs = applyAgentModel(applyModelMap(requestedArgs, config.tiers), agent, agentModelsFor(config, workflow, _env));
   const extraArgs = [...mappedArgs, ...skillArgs];
   if (skillArgs.length) dbg('spawnPi', `skills: ${skills.length} (${skills.map((d) => path.basename(d)).join(', ')})`);
-  const once = (args) => withLocalSlot(isLocalModelArgs(args, _env), () => _once({ prompt, extraArgs: args, cwd, timeoutMs }), _env, _slots);
+  const once = (args) => withLocalSlot(isLocalModelArgs(args, _env), () => _once({ prompt, extraArgs: args, cwd, timeoutMs }), _env,
+    _slots || poolFor(providerOfArgs(args, _env), config.parallel));
   const mapped = mappedArgs.join(' ') !== requestedArgs.join(' ');
   if (mapped) dbg('spawnPi', `model map: ${requestedArgs.join(' ')} -> ${mappedArgs.join(' ')}`);
   const run = await once(extraArgs);
@@ -760,7 +826,7 @@ export async function runAgent({ anchor, prompt, opts = {}, log = () => {}, time
   // field so only spawnPi turns it into pi flags; other runtimes' spawn functions ignore it.
   // PI_SDLC_ALL_SKILLS=1 restores pi's normal discovery.
   const skills = role && process.env.PI_SDLC_ALL_SKILLS !== '1' ? resolveSkillDirs(anchor, role.skills) : null;
-  const spawnOnce = (args) => _spawn({ prompt: full, extraArgs: args, cwd: anchor, timeoutMs, skills });
+  const spawnOnce = (args) => _spawn({ prompt: full, extraArgs: args, cwd: anchor, timeoutMs, skills, agent: role ? role.name : null, workflow: opts.workflow || null });
 
   let run = await spawnOnce(extra);
   if (run.exitCode !== 0 && role?.model && /model/i.test(`${run.stderr}\n${run.stdout}`)) {
@@ -1115,7 +1181,8 @@ export async function runWorkflow({ anchor, scriptPath, args, log = () => {}, ag
   }
   const viaModel = process.env.PI_SDLC_BRIDGE_VIA_MODEL === '1';
   const hostAgent = async ({ prompt, opts }) => {
-    if (viaModel || !isBridgeStep(prompt, opts)) return agent({ prompt, opts });
+    // The workflow's name rides along, so a model override scoped to this workflow applies to its agents only.
+    if (viaModel || !isBridgeStep(prompt, opts)) return agent({ prompt, opts: { ...(opts || {}), workflow: meta && meta.name ? String(meta.name) : null } });
     const out = await runBridgeStep({ prompt, cwd: anchor });
     if (!out.ok) log(`${opts.label}: bridge step failed in the host — ${String(out.error).split('\n')[0].slice(0, 300)}`);
     return out;
@@ -1596,6 +1663,56 @@ return probes
     check('awakeTimer.clear stops it', cleared === false);
   }
   check('nestedSessionEnv strips the parent\'s PTY arguments', nestedSessionEnv({ PI_SDLC_ARG_0: '--skill', PATH: '/bin' }).PI_SDLC_ARG_0 === undefined);
+
+  // Per-agent models and per-provider queues (the reviewer server).
+  {
+    const cfg = loadModelConfig({ PI_SDLC_MODEL_MAP: JSON.stringify({
+      tiers: { opus: 'ollama/big' },
+      agents: { 'code-reviewer': 'ollama-reviewers/small', bad: 'a; rm' },
+      parallel: { 'ollama-reviewers': 4, huge: 999, $c: 2 },
+    }) });
+    check('model config: tiers, agents and parallel are read; unsafe or out-of-range values dropped',
+      cfg.tiers.opus === 'ollama/big' && cfg.agents['code-reviewer'] === 'ollama-reviewers/small' && !('bad' in cfg.agents) &&
+      cfg.parallel['ollama-reviewers'] === 4 && !('huge' in cfg.parallel) && !('$c' in cfg.parallel), JSON.stringify(cfg));
+    check('an agent\'s own model replaces its tier model',
+      JSON.stringify(applyAgentModel(['--model', 'ollama/big', '--thinking', 'low'], 'sdlc-suite:code-reviewer', cfg.agents)) === JSON.stringify(['--model', 'ollama-reviewers/small', '--thinking', 'low']));
+    check('an agent with no --model still gets its own model; other agents are untouched',
+      applyAgentModel(['--thinking', 'low'], 'code-reviewer', cfg.agents)[1] === 'ollama-reviewers/small' &&
+      JSON.stringify(applyAgentModel(['--model', 'ollama/big'], 'architect', cfg.agents)) === JSON.stringify(['--model', 'ollama/big']));
+    check('a suffixed local provider (ollama-reviewers) is local; a cloud one is not',
+      isLocalModelArgs(['--model', 'ollama-reviewers/small'], {}) && !isLocalModelArgs(['--model', 'anthropic/x'], {}) && !isLocalModelArgs(['--model', 'ollamax/x'], {}));
+    // Four reviewer sessions run together while the main provider stays one at a time.
+    const mapFile = path.join(dir, 'models-parallel.json');
+    fs2.writeFileSync(mapFile, JSON.stringify({ tiers: {}, agents: { 'code-reviewer': 'ollama-reviewers/small' }, parallel: { 'ollama-reviewers': 4 } }));
+    let live = 0; let peakSmall = 0; let peakMain = 0; let liveMain = 0;
+    const fake = async ({ extraArgs }) => {
+      const small = extraArgs.includes('ollama-reviewers/small');
+      if (small) { live++; peakSmall = Math.max(peakSmall, live); } else { liveMain++; peakMain = Math.max(peakMain, liveMain); }
+      await new Promise((r) => setTimeout(r, 40));
+      if (small) live--; else liveMain--;
+      return { exitCode: 0, stdout: 'ok', stderr: '' };
+    };
+    const env = { PI_SDLC_MODEL_MAP: mapFile, PI_HOME: dir };
+    await Promise.all([
+      ...[1, 2, 3, 4].map(() => spawnPi({ prompt: 'p', extraArgs: ['--model', 'ollama/big'], agent: 'code-reviewer', _once: fake, _env: env })),
+      ...[1, 2].map(() => spawnPi({ prompt: 'p', extraArgs: ['--model', 'ollama/big'], agent: 'architect', _once: fake, _env: env })),
+    ]);
+    check('reviewer sessions share the reviewer server\'s 4 slots; the main server stays at 1',
+      peakSmall === 4 && peakMain === 1, JSON.stringify({ peakSmall, peakMain }));
+    // Scoped to one workflow: the same agent elsewhere keeps its tier model; a switch turns it all off.
+    const scoped = loadModelConfig({ PI_SDLC_MODEL_MAP: JSON.stringify({ tiers: {},
+      workflows: { 'independent-review': { agents: { 'code-reviewer': 'ollama-reviewers/small' } }, 'sdlc-feature': { enabled: false, agents: { 'code-reviewer': 'x/y' } } } }) });
+    const pick = (wf, env = {}) => applyAgentModel(['--model', 'ollama/big'], 'code-reviewer', agentModelsFor(scoped, wf, env))[1];
+    check('a workflow-scoped override applies in that workflow only',
+      pick('independent-review') === 'ollama-reviewers/small' && pick('release-readiness') === 'ollama/big' && pick(null) === 'ollama/big');
+    check('enabled:false and PI_SDLC_AGENT_MODELS=0 turn overrides off',
+      pick('sdlc-feature') === 'ollama/big' && pick('independent-review', { PI_SDLC_AGENT_MODELS: '0' }) === 'ollama/big');
+    const seenWf = [];
+    const wfPath = path.join(wfDir, 'wfname.js');
+    fs2.writeFileSync(wfPath, `export const meta = { name: 'independent-review', phases: [] }\nreturn await agent('review', { label: 'review:x' })\n`);
+    await runWorkflow({ anchor: dir, scriptPath: wfPath, args: {}, suiteRoot: dir, agent: async ({ opts }) => { seenWf.push(opts.workflow); return 'ok'; } });
+    check('runWorkflow tells each agent which workflow dispatched it', seenWf[0] === 'independent-review', JSON.stringify(seenWf));
+  }
 
   // Bridge steps run in the host, with no model, and only under .claude/runs/.
   {
