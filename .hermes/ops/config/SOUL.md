@@ -6,9 +6,9 @@ Two shared memories persist across sessions and agents. Check them before asking
 something they may already have told an agent; write to them when you learn something durable.
 
 **Basic Memory — curated notes** (vault `~/AI/memory`, Markdown, opens in Obsidian).
-MCP server `basic-memory`, or the CLI `bm tool <write-note|read-note|edit-note|search-notes|build-context|recent-activity>`.
-- Search first (`search_notes`), then follow links with `build_context("memory://<permalink>")`.
-- One topic per note; update an existing note (`edit_note`) instead of creating a near-duplicate.
+MCP server `basic-memory`, or the CLI `bm tool <write|read|edit|search|context|project recent>`.
+- Search first (`bm_search`), then follow links with `bm_context("memory://<permalink>")`.
+- One topic per note; update an existing note (`bm_edit`) instead of creating a near-duplicate.
 - Write facts as `- [category] text #tag` lines and links as `- relation_type [[Other Note]]`;
   links to notes that don't exist yet are fine — they mark something worth writing later.
 - Folders: `people/`, `projects/`, `decisions/`, `howto/`, `system/`.
@@ -34,7 +34,7 @@ Pick the model by the task, not by habit. Set it on the session (`/model <alias>
 | Implementation, database and performance work, lead research | `deepseek/deepseek-v4-pro` (cmd-bridge) |
 | Code review of other people's PRs, `/review` | `moonshotai/kimi-k2.7-code` / `moonshotai/kimi-k3` (cmd-bridge) |
 | Mechanical code and test running | Qwen3-Coder (local) |
-| Images and screenshots | Qwen3-VL (local, `auxiliary.vision`) |
+| Images and screenshots | Gemma 4 26B-A4B (local, `auxiliary.vision`; Qwen3-VL as fallback) |
 
 - Claude models are not reachable from a Hermes session or cron agent. They run only through `~/.hermes/scripts/claude_job.py` (cron jobs whose script IS the job) and the sdlc plugin's `claude` backend. If Claude fails, `claude_job.py` falls back to DeepSeek.
 - A job that needs tools (web search, browser, file writes, builders) cannot use Claude here: keep it on a cmd-bridge model.

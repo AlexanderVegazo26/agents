@@ -9,6 +9,14 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ## [Unreleased]
 
+### Added
+
+- **`live-install/`**, a manifest and installer that point every service-visible link (Hermes skills, plugins and scripts, `llm-ask`, `~/.agents/skills`) at one stable checkout of `main`. `check` is a dry run.
+- **`session-distiller/`**, a standalone skill outside the generated trees. It
+  records the shell commands of six agents, classifies sessions and turns
+  repeated commands and workflows into bash scripts with no model in the loop.
+  A script is offered to agents only after the user approves its exact text.
+
 ### Changed
 
 - **No stage of `/sdlc-feature` runs on Fable, and refuters run on Sonnet.**

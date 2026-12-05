@@ -201,6 +201,14 @@ CHECKS: list[Check] = [
           "The video-editing skill's EDL helpers, from the hand-edited source. Seen red "
           "(11 failures) by making the silencedetect parser return nothing.",
           covers=["sdlc-suite/skills/video-editing/scripts/test_edl_tools.py"]),
+    Check("session-distiller-engine", [PY, "session-distiller/scripts/test_distill.py"],
+           "The session recorder: per-agent history readers, script generation, hash-bound approval, "
+           "secret redaction. Seen red by dropping the exit-on-failed-cd guard (a distilled script "
+           "then ran in the caller's folder).",
+          covers=["session-distiller/scripts/test_distill.py"]),
+    Check("session-distiller-install", [PY, "session-distiller/test_install.py"],
+          "The installed catalog (this machine's commands) must never reach this public tree.",
+          covers=["session-distiller/test_install.py"]),
     # hermes-proactive is the source of the live triggerd/watch/goals services;
     # the fresh HOME every check gets keeps them away from a real ~/.hermes.
     _suite("hermes-proactive/tests/test_condition_monitor.py",
@@ -242,6 +250,12 @@ CHECKS: list[Check] = [
     _suite(".hermes/plugins/watch_video/test_watch_video.py",
            "watch_video URL/file intake with urlopen faked. Seen red by accepting YouTube URLs "
            "that carry userinfo."),
+    _suite("live-install/test_install.py",
+           "The link installer against a fake home and live checkout. Seen red by treating every "
+           "symlink as one of ours: a link to /usr/bin/env was then replaced instead of reported."),
+    _suite(".hermes/plugins/intel/test_intel.py",
+           "Hermes intel radar offline: connectors patched, model faked, store in a temp "
+           "INTEL_HOME. Listed because every-test-file-is-run failed without it."),
     _suite("scripts/test_gitleaks_rules.py",
            "Every .gitleaks.toml rule fires and every allowlist excuses only its own rule on its "
            "own paths; skips without a gitleaks binary (CI's secrets job requires one). Seen red "

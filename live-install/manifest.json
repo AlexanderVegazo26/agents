@@ -1,0 +1,259 @@
+{
+ "_comment": "One place that says where every service-visible file comes from. src is relative to the live checkout; dst may use ~ and {profile}. Edit this file, then run install.py check.",
+ "profiles": [
+  "personal",
+  "qadom"
+ ],
+ "after_apply": {
+  "hermes-plugins": [
+   "systemctl --user restart hermes-gateway"
+  ],
+  "hermes-skills": [
+   "send /reload-skills in a Hermes chat (or restart hermes-gateway)"
+  ],
+  "hermes-scripts": [
+   "systemctl --user restart hermes-triggerd hermes-gateway"
+  ],
+  "systemd": [
+   "systemctl --user daemon-reload"
+  ],
+  "agent-skills": [
+   "nothing: Claude Code, cmd, Kimi, Copilot, Pi and OpenCode link through ~/.agents/skills"
+  ],
+  "bin": [
+   "nothing"
+  ]
+ },
+ "links": [
+  {
+   "src": ".agents/skills/chat-share-reader",
+   "dst": "~/.agents/skills/chat-share-reader",
+   "group": "agent-skills"
+  },
+  {
+   "src": "sdlc-suite/skills/local-offload",
+   "dst": "~/.agents/skills/local-offload",
+   "group": "agent-skills"
+  },
+  {
+   "src": ".hermes/plugins/apollo",
+   "dst": "~/.hermes/plugins/apollo",
+   "group": "hermes-plugins"
+  },
+  {
+   "src": ".hermes/plugins/intel",
+   "dst": "~/.hermes/plugins/intel",
+   "group": "hermes-plugins"
+  },
+  {
+   "src": ".hermes/plugins/project_manager",
+   "dst": "~/.hermes/plugins/project_manager",
+   "group": "hermes-plugins"
+  },
+  {
+   "src": ".hermes/plugins/sdlc",
+   "dst": "~/.hermes/plugins/sdlc",
+   "group": "hermes-plugins"
+  },
+  {
+   "src": ".hermes/plugins/sonnet_link",
+   "dst": "~/.hermes/plugins/sonnet_link",
+   "group": "hermes-plugins"
+  },
+  {
+   "src": ".hermes/plugins/watch_video",
+   "dst": "~/.hermes/plugins/watch_video",
+   "group": "hermes-plugins"
+  },
+  {
+   "src": ".hermes/plugins/apollo",
+   "dst": "~/.hermes/profiles/{profile}/plugins/apollo",
+   "group": "hermes-plugins",
+   "per_profile": true
+  },
+  {
+   "src": ".hermes/plugins/project_manager",
+   "dst": "~/.hermes/profiles/{profile}/plugins/project_manager",
+   "group": "hermes-plugins",
+   "per_profile": true
+  },
+  {
+   "src": ".hermes/plugins/sdlc",
+   "dst": "~/.hermes/profiles/{profile}/plugins/sdlc",
+   "group": "hermes-plugins",
+   "per_profile": true
+  },
+  {
+   "src": ".hermes/plugins/sonnet_link",
+   "dst": "~/.hermes/profiles/{profile}/plugins/sonnet_link",
+   "group": "hermes-plugins",
+   "per_profile": true
+  },
+  {
+   "src": ".hermes/plugins/watch_video",
+   "dst": "~/.hermes/profiles/{profile}/plugins/watch_video",
+   "group": "hermes-plugins",
+   "per_profile": true
+  },
+  {
+   "src": "hermes-proactive/skills/goals",
+   "dst": "~/.hermes/skills/goals",
+   "group": "hermes-skills"
+  },
+  {
+   "src": "hermes-proactive/skills/goals",
+   "dst": "~/.hermes/profiles/{profile}/skills/goals",
+   "group": "hermes-skills",
+   "per_profile": true
+  },
+  {
+   "src": "hermes-proactive/skills/watch",
+   "dst": "~/.hermes/skills/watch",
+   "group": "hermes-skills"
+  },
+  {
+   "src": "hermes-proactive/skills/watch",
+   "dst": "~/.hermes/profiles/{profile}/skills/watch",
+   "group": "hermes-skills",
+   "per_profile": true
+  },
+  {
+   "src": "hermes-proactive/skills/proactive-scan",
+   "dst": "~/.hermes/skills/proactive-scan",
+   "group": "hermes-skills"
+  },
+  {
+   "src": "hermes-proactive/skills/trigger",
+   "dst": "~/.hermes/skills/trigger",
+   "group": "hermes-skills"
+  },
+  {
+   "src": "hermes-meetings/skills/meeting-bot-ops",
+   "dst": "~/.hermes/skills/meeting-bot-ops",
+   "group": "hermes-skills"
+  },
+  {
+   "src": "hermes-meetings/skills/meeting-bot-ops",
+   "dst": "~/.hermes/profiles/{profile}/skills/meeting-bot-ops",
+   "group": "hermes-skills",
+   "per_profile": true
+  },
+  {
+   "src": "hermes-meetings/skills/meeting-live-questions",
+   "dst": "~/.hermes/skills/meeting-live-questions",
+   "group": "hermes-skills"
+  },
+  {
+   "src": "hermes-meetings/skills/meeting-live-questions",
+   "dst": "~/.hermes/profiles/{profile}/skills/meeting-live-questions",
+   "group": "hermes-skills",
+   "per_profile": true
+  },
+  {
+   "src": "hermes-meetings/skills/meeting-notes",
+   "dst": "~/.hermes/skills/meeting-notes",
+   "group": "hermes-skills"
+  },
+  {
+   "src": "hermes-meetings/skills/meeting-notes",
+   "dst": "~/.hermes/profiles/{profile}/skills/meeting-notes",
+   "group": "hermes-skills",
+   "per_profile": true
+  },
+  {
+   "src": "resources/task-stack",
+   "dst": "~/.hermes/skills/task-stack",
+   "group": "hermes-skills"
+  },
+  {
+   "src": "hermes-meetings/scripts/join_meeting.py",
+   "dst": "~/.hermes/scripts/join_meeting.py",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "hermes-meetings/scripts/vexa_agent.py",
+   "dst": "~/.hermes/scripts/vexa_agent.py",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "hermes-meetings/scripts/vexa_agent.py",
+   "dst": "~/.hermes/scripts/vexa-agent.py",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "hermes-meetings/scripts/vexa_cdp.py",
+   "dst": "~/.hermes/scripts/vexa_cdp.py",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "hermes-meetings/scripts/vexa_cdp.py",
+   "dst": "~/.hermes/scripts/vexa-cdp.py",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "hermes-meetings/scripts/vexa-join-when-ready.sh",
+   "dst": "~/.hermes/scripts/vexa-join-when-ready.sh",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "hermes-meetings/scripts/vexa_mcp.py",
+   "dst": "~/.hermes/scripts/vexa_mcp.py",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "hermes-meetings/scripts/vexa_screen.py",
+   "dst": "~/.hermes/scripts/vexa_screen.py",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "hermes-meetings/scripts/vexa_screen.py",
+   "dst": "~/.hermes/scripts/vexa-screen.py",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "hermes-meetings/scripts/vexa-stack.sh",
+   "dst": "~/.hermes/scripts/vexa-stack.sh",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "hermes-meetings/scripts/vexa_stream_helper.py",
+   "dst": "~/.hermes/scripts/vexa_stream_helper.py",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "hermes-meetings/scripts/vexa_stream.py",
+   "dst": "~/.hermes/scripts/vexa_stream.py",
+   "group": "hermes-scripts"
+  },
+  {
+   "src": "sdlc-suite/skills/local-offload/scripts/llm-ask.py",
+   "dst": "~/.local/bin/llm-ask",
+   "group": "bin"
+  },
+  {
+   "src": "resources/bin/res",
+   "dst": "~/.local/bin/res",
+   "group": "bin"
+  },
+  {
+   "src": "resources/bin/res-reaper",
+   "dst": "~/.local/bin/res-reaper",
+   "group": "bin"
+  },
+  {
+   "src": "resources/bin/res-reaper.service",
+   "dst": "~/.config/systemd/user/res-reaper.service",
+   "group": "systemd"
+  },
+  {
+   "src": "resources/bin/res-reaper.timer",
+   "dst": "~/.config/systemd/user/res-reaper.timer",
+   "group": "systemd"
+  },
+  {
+   "src": "resources/bin/res-reaper.timer",
+   "dst": "~/.config/systemd/user/timers.target.wants/res-reaper.timer",
+   "group": "systemd"
+  }
+ ]
+}

@@ -27,7 +27,7 @@ The organizing idea is that the agent which *does* the work is never the agent t
 | `.kimi-code/` | 25 | 75 | 6 | — |
 | `.copilot/` | 25 | 67 | — | — |
 | `.codex/` | 25 | 67 | — | — |
-| `.agents/` | — | 69 | — | — |
+| `.agents/` | — | 70 | — | — |
 | `.pi/` | — | — | — | 12 |
 | `.hermes/` | — | — | — | 11 |
 

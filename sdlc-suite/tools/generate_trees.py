@@ -339,7 +339,9 @@ TARGETS = {
 
     # Skills only. No agents directory and no converter has ever produced one —
     # which is why it silently fell one skill behind: it was in no sync script.
-    ".agents": Target(".agents", namespaced=False, agent_ext=None, local_skills=_ai_ops_skills(".agents")),
+    # chat-share-reader is hand-made and stays; ai-ops skills are found by marker.
+    ".agents": Target(".agents", namespaced=False, agent_ext=None,
+                      local_skills={"chat-share-reader"} | _ai_ops_skills(".agents")),
 
     # pi. No agents, no skills of its own: pi discovers `.agents/skills/`
     # itself, so a seventh skills copy would be the duplication hazard the

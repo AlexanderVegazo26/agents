@@ -40,7 +40,11 @@ if [ "${1:-}" = "--recreate" ]; then
   docker volume rm "$PROSODY_VOLUME" "$WEB_VOLUME" >/dev/null 2>&1 || true
 fi
 
-if docker inspect vexa-jitsi >/dev/null 2>&1; then
+need=0
+for c in vexa-jitsi-prosody vexa-jitsi-jicofo vexa-jitsi-jvb vexa-jitsi; do
+  docker inspect "$c" >/dev/null 2>&1 || need=1
+done
+if [ "$need" = 0 ]; then
   echo "jitsi rig already exists (start it with: svc up jitsi)"
   exit 0
 fi
@@ -55,7 +59,8 @@ docker volume create "$WEB_VOLUME" >/dev/null
 # cannot leave us with a half-configured web app.
 echo "creating the jitsi rig on $NET (alias $ALIAS)…"
 
-docker run -d --name vexa-jitsi-prosody --restart=no --network "$NET" \
+if ! docker inspect vexa-jitsi-prosody >/dev/null 2>&1; then
+  docker run -d --name vexa-jitsi-prosody --restart=no --network "$NET" \
   --network-alias prosody \
   -e PROSODY_DOMAIN="$DOMAIN" \
   -e XMPP_DOMAIN="$DOMAIN" \
@@ -69,8 +74,10 @@ docker run -d --name vexa-jitsi-prosody --restart=no --network "$NET" \
   -e ENABLE_AUTH=0 -e ENABLE_PROMETHEUS=0 \
   -v "${PROSODY_VOLUME}:/config" \
   "$PROSODY_IMAGE" >/dev/null
+fi
 
-docker run -d --name vexa-jitsi-jicofo --restart=no --network "$NET" \
+if ! docker inspect vexa-jitsi-jicofo >/dev/null 2>&1; then
+  docker run -d --name vexa-jitsi-jicofo --restart=no --network "$NET" \
   --network-alias jicofo \
   -e JICOFO_HOSTNAME=jicofo \
   -e XMPP_DOMAIN="$DOMAIN" \
@@ -84,8 +91,10 @@ docker run -d --name vexa-jitsi-jicofo --restart=no --network "$NET" \
   -e JICOFO_AUTH_PASSWORD=jicofo \
   -e AUTH_ENABLED=false -e ENABLE_AUTH=0 -e ENABLE_PROMETHEUS=0 \
   "$JICOFO_IMAGE" >/dev/null
+fi
 
-docker run -d --name vexa-jitsi-jvb --restart=no --network "$NET" \
+if ! docker inspect vexa-jitsi-jvb >/dev/null 2>&1; then
+  docker run -d --name vexa-jitsi-jvb --restart=no --network "$NET" \
   --network-alias jvb \
   -p "127.0.0.1:${JVB_PORT:-10000}:10000/udp" \
   -e JVB_HOSTNAME=jvb \
@@ -93,8 +102,10 @@ docker run -d --name vexa-jitsi-jvb --restart=no --network "$NET" \
   -e JVB_AUTH_USER=jvb -e JVB_AUTH_PASSWORD=jvb \
   -e ENABLE_AUTH=0 -e ENABLE_PROMETHEUS=0 \
   "$JVB_IMAGE" >/dev/null
+fi
 
-docker run -d --name vexa-jitsi --restart=no --network "$NET" \
+if ! docker inspect vexa-jitsi >/dev/null 2>&1; then
+  docker run -d --name vexa-jitsi --restart=no --network "$NET" \
   --network-alias "$ALIAS" \
   -p "127.0.0.1:${PORT}:8443" \
   -e ENABLE_AUTH=0 \
@@ -115,6 +126,7 @@ docker run -d --name vexa-jitsi --restart=no --network "$NET" \
   -v "${TLS_DIR}/jitsi.key:/config/keys/cert.key:ro" \
   -v "${D}/overrides.js:/config/custom-config.js:ro" \
   "$WEB_IMAGE" >/dev/null
+fi
 
 echo "created the jitsi rig: https://${ALIAS}:${PORT} (in the docker network)  /  https://127.0.0.1:${PORT} (from the host)"
 echo "start it with: svc up jitsi"

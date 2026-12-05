@@ -110,3 +110,8 @@ __pycache__/
 .ai-ops/data/
 .ai-ops/backups/
 .ai-ops/**/__pycache__/
+
+# local scratch / generated output
+/.tmp/
+.hermes/cache/
+.hermes/ops/scripts/radar_out.json

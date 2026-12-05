@@ -18,14 +18,14 @@ These three run together (~54 GiB of the 96 GiB carve-out, ~42 GiB headroom):
 | role | alias | proxy model id | engine | memory | notes |
 |---|---|---|---|---|---|
 | brain | `ornith` | `Ornith-1.5-35B-Q8_0` | llama.cpp ROCm, MTP | 41 GiB | ctx 131072, ~60 t/s; `model.default`, every cron job, every SDLC tier, MoA aggregator |
-| eyes | `vision` | `Qwen3-VL-8B-Instruct-Q8_0` | llama.cpp ROCm + mmproj | 15 GiB | preset `vision`, ctx 32768, ~25 t/s; `auxiliary.vision` |
+| eyes | `vision` | `gemma-4-26B-A4B-it-UD-Q4_K_XL` | llama.cpp + mmproj | 18.8 GiB | ctx 65536, ~48 t/s; `auxiliary.vision` since 2026-11-27. Fallback `vision-qwen` = `Qwen3-VL-8B-Instruct-Q8_0` (18.2 GiB, ~26 t/s) |
 | ears | — | `whisper` | whisper.cpp ROCm / faster-whisper CPU | ~1.6 GiB while transcribing | see Speech-to-text below |
 
 Verified end to end 2026-10-13: a 2-min video → whisper SRT + 8 VL frame captions
 in parallel (31 s) → Ornith summary + chapters (13 s); peak 55.4 GiB.
 
 **Images:** Ornith is text-only. `agent.image_input_mode: text` + `auxiliary.vision`
-(Qwen3-VL) make Hermes describe every attached image first and hand Ornith the text.
+(Gemma 4) make Hermes describe every attached image first and hand Ornith the text.
 
 ## Other models (on demand, mind the budget)
 

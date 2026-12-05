@@ -1,0 +1,79 @@
+{
+  "_comment": "Defaults for Hermes Intelligence. Copy to ~/.hermes/plugin-data/intel/topics.json to override; keys there replace these key by key (topics, feeds, models, budget, x).",
+
+  "profile": "Sonnet Code: a small AI software studio in the Dominican Republic that builds and sells AI products, automations and prototypes to companies (LatAm and US). Runs AI local-first on a Strix Halo box (96 GiB GPU) with Hermes agents, Claude Code and Command Code. Interested in what it can use this week, sell to clients, build as a product, or must defend against.",
+
+  "lenses": {
+    "tool": "a tool, library, model or service we could use or resell",
+    "talk": "an expert talk, interview, podcast or long-form opinion worth learning from",
+    "idea": "a new idea, technique or pattern worth knowing",
+    "experiment": "something we could try ourselves in under a week",
+    "business": "a business opportunity, market move, pricing change or product we could build",
+    "research": "a paper or benchmark with practical consequences",
+    "risk": "a security problem, licence change, outage or failure worth avoiding"
+  },
+
+  "topics": [
+    {"id": "agents", "label": "AI agents & orchestration", "queries": ["AI agents", "agent framework", "MCP server"]},
+    {"id": "coding", "label": "Autonomous coding", "queries": ["coding agent", "Claude Code", "AI code review"]},
+    {"id": "local-llm", "label": "Local LLMs & inference", "queries": ["llama.cpp", "local LLM", "GGUF quantization", "inference optimization"]},
+    {"id": "models", "label": "Model releases & architectures", "queries": ["open weights model", "model release"]},
+    {"id": "devtools", "label": "Developer tools", "queries": ["developer tools AI"]},
+    {"id": "voice-video", "label": "Voice, video & multimodal", "queries": ["text to speech open source", "video generation model"]},
+    {"id": "business", "label": "Business opportunities & startups", "queries": ["AI startup", "AI automation agency", "vertical AI SaaS"]},
+    {"id": "latam", "label": "LatAm / Dominican market", "queries": ["Latin America AI", "Dominican Republic technology"]},
+    {"id": "security", "label": "AI security", "queries": ["prompt injection", "LLM security vulnerability"]},
+    {"id": "research", "label": "Research & academia", "queries": ["LLM benchmark", "agent memory"]}
+  ],
+
+  "feeds": [
+    {"name": "TechCrunch AI", "url": "https://techcrunch.com/category/artificial-intelligence/feed/"},
+    {"name": "The Verge AI", "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"},
+    {"name": "MIT Tech Review", "url": "https://www.technologyreview.com/feed/"},
+    {"name": "Ars Technica", "url": "https://feeds.arstechnica.com/arstechnica/technology-lab"},
+    {"name": "Google AI Blog", "url": "https://blog.google/technology/ai/rss"},
+    {"name": "Hugging Face Blog", "url": "https://huggingface.co/blog/feed.xml"},
+    {"name": "Simon Willison", "url": "https://simonwillison.net/atom/everything/"},
+    {"name": "Latent Space", "url": "https://www.latent.space/feed"},
+    {"name": "YC Launches (HN Show)", "url": "https://hnrss.org/show?points=50"},
+    {"name": "YouTube · AI Engineer", "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCLKPca3kwwd-B59HNr-_lvA", "kind": "video"},
+    {"name": "YouTube · Y Combinator", "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCcefcZRL2oaA_uBNeo5UOWg", "kind": "video"},
+    {"name": "YouTube · Dwarkesh Patel", "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCXl4i9dYBrFOabk0xGmbkRA", "kind": "video"}
+  ],
+
+  "sources": {"rss": true, "hn": true, "github": true, "arxiv": true, "x": false},
+  "per_feed": 8,
+  "per_query": 5,
+  "days": 3,
+
+  "models": {
+    "_comment": "llm-ask tiers (see `llm-ask tiers`), never model names. Local by default; set a cloud tier only if you accept that the content goes to that provider.",
+    "triage": "fast",
+    "plan": "fast",
+    "analyze": "agent",
+    "verify": "fast",
+    "integrate": "agent",
+    "synthesize": "agent"
+  },
+
+  "budget": {
+    "max_candidates": 5,
+    "max_depth": 2,
+    "max_ops": 40,
+    "max_fetches": 20,
+    "max_minutes": 25,
+    "min_relevance": 3,
+    "verify_claims": 2,
+    "stop_after_dry": 2
+  },
+
+  "x": {
+    "_comment": "Pay-per-use since Feb 2026. Prices are what this tool assumes for its cap; check developer.x.com and adjust.",
+    "redirect_uri": "http://127.0.0.1:8765/callback",
+    "monthly_usd_cap": 5.0,
+    "usd_per_post_read": 0.005,
+    "usd_per_user_read": 0.010,
+    "collect_max_posts": 200,
+    "explore_conversations": true
+  }
+}

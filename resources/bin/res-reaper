@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""res-reaper — stop what `res` leased once the lease expires.
+
+`res load` takes a lease on the containers it starts and writes it to
+~/.local/state/res/leases/<profile>.json. Models give themselves back on their
+own (~2 min after the last request, llamastash-idle-reaper); containers do not,
+so this does it for them.
+
+The point is the crashed-agent case: an agent that dies mid-task never gets to
+call `res release`, and a Vexa stack or a Supabase pipeline would stay up
+holding RAM until someone noticed. The lease is the promise that it will not.
+
+Rules:
+  * A group is only stopped when its lease expired AND no other live lease wants it.
+  * Model holds are released too, so the combo can unload on its normal rule.
+  * Fail closed: if the lease directory cannot be read, nothing is touched.
+  * Idempotent, one log line per decision.
+
+Usage: res-reaper [--dry-run] [--json]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path(os.path.expanduser("~"))
+STATE_DIR = Path(os.environ.get("RES_STATE", HOME / ".local/state/res"))
+LEASE_DIR = STATE_DIR / "leases"
+
+
+def log(msg: str) -> None:
+    print(f"res-reaper: {msg}", flush=True)
+
+
+def run(cmd: list[str], timeout: int = 300) -> tuple[int, str]:
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        return 127, str(e)
+    return p.returncode, (p.stderr or "").strip()
+
+
+def read_leases() -> dict[str, dict]:
+    if not LEASE_DIR.exists():
+        return {}
+    leases = {}
+    for p in sorted(LEASE_DIR.glob("*.json")):
+        try:
+            leases[p.stem] = json.loads(p.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue
+    return leases
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="res-reaper")
+    ap.add_argument("--dry-run", action="store_true", help="report what would be stopped")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+
+    if not LEASE_DIR.exists():
+        log("no leases")
+        return 0
+
+    leases = read_leases()
+    now = time.time()
+    expired = {n: l for n, l in leases.items() if float(l.get("expires_at", 0)) <= now}
+    live = {n: l for n, l in leases.items() if float(l.get("expires_at", 0)) > now}
+
+    keep_docker: set[str] = set()
+    keep_models: set[str] = set()
+    for l in live.values():
+        keep_docker |= set(l.get("docker", []))
+        keep_models |= set(l.get("models", []))
+
+    actions = []
+    for name, lease in sorted(expired.items()):
+        for group in lease.get("docker", []):
+            if group in keep_docker:
+                log(f"'{name}' expired, but group '{group}' is wanted by a live lease — leaving it")
+                continue
+            actions.append(("stop", group, name))
+            if not args.dry_run:
+                rc, err = run(["svc", "down", group])
+                if rc != 0:
+                    log(f"could not stop group '{group}': {err}")
+                    continue
+                log(f"'{name}' lease expired — stopped group '{group}'")
+            else:
+                log(f"'{name}' lease expired — would stop group '{group}'")
+        for combo in lease.get("models", []):
+            if combo in keep_models:
+                continue
+            actions.append(("release", combo, name))
+            if not args.dry_run:
+                run(["llm-combo", "release", combo])
+        if not args.dry_run:
+            p = LEASE_DIR / f"{name}.json"
+            if p.exists():
+                p.unlink()
+            log(f"'{name}' lease cleared")
+
+    if not actions:
+        log(f"nothing expired ({len(live)} live lease(s))")
+    if args.json:
+        print(json.dumps({"expired": sorted(expired), "live": sorted(live), "actions": actions}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
