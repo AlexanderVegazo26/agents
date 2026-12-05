@@ -18,6 +18,24 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Changed
 
+- **No stage of `/sdlc-feature` runs on Fable, and refuters run on Sonnet.**
+  `fable` is gone from the workflow's tier vocabulary (and `/sdlc-maintain`'s),
+  so an `args.tiers` override naming it is logged and ignored like any unknown
+  model. The `refute` tier moves from the session model to Sonnet/low. Measured
+  on a real feature run (USD 39.2 equivalent): the Fable plan was 25 % of it,
+  Fable overall 35 %, and the cross-check on the session model (Opus) 23 %,
+  while 28 of its 29 refuters confirmed the finding they were handed. A refuter
+  checks one stated finding against the change, a bounded task. The three
+  agents whose frontmatter pins `fable` keep it for now: moving a pin needs
+  routing-eval evidence on the new tier, and inside the workflow every
+  dispatch carries its stage's tier anyway (only `"tiers": "inherit"` falls
+  back to frontmatter).
+- **`args.maxRepairRounds` can lower the repair bound to 1.** Each round
+  re-reads context and re-runs the lenses; a caller that would rather finish a
+  second failure by hand passes `1`. The run still records
+  `repair.exhausted` and `repairRounds.max` says the bound it ran with. It can
+  lower the bound, never raise it; any other value is logged and ignored.
+
 - **The mutation score says what it was measured over.** The test stage
   reports `mutation.measured` and `mutation.skipped` with the reason for the
   skipped ones, and the test report and readiness print
@@ -215,6 +233,89 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Fixed
 
+- **`sdlc-feature`: a resume re-assesses Readiness when a phase before it ran
+  again, and the mutation schema says changed lines.** Resumed with a higher
+  `maxRepairRounds`, the run executed repair round 2 and then replayed the
+  Readiness recorded after round 1, so the go/no-go described code that had
+  since changed. Readiness is now replayed only while no phase has executed in
+  the attempt; otherwise its record is marked failed and it is assessed again
+  (one `Readiness` entry in the manifest). An unchanged resume still replays it.
+  Not generalised to the other phases or to CI: that logic is untouched. The
+  Test lens's `mutation` result schema said "mutation testing on the changed
+  files", which leaked into a spec as an acceptance criterion; it now says the
+  changed lines, which is what the lenses are told to mutate. Not ported:
+  `commandcode-suite/` and `.kimi-code/` have no run recorder, resume or
+  mutation stage.
+
+- **`sdlc-feature`: no plan step without an owner, and what blocks is what a
+  finding is about.** On an unattended run on a real repository, the builders
+  split by surface each did their slice and asked whose the rest was. The
+  documentation the plan listed (backlog items, a runbook entry, a data-model
+  line) and its e2e and accessibility specs became plan gaps and were never
+  written. Three surviving mutants came back as one "Should fix", and a dozen
+  `Stryker disable` comments whose reasons held for one replacement but hid
+  a killable one came back as "Should Fix". `isBlocking()` read only the
+  severity word, so none of them reached the repair loop, and readiness ended
+  no-go with no round left. Four changes fix this:
+  - **The plan names an owner for every deliverable.** `plan.md` ends with a
+    `## Owners` table: each file, test and document, and which
+    `build:<surface>` owns it. A missing table, a deliverable with no owner,
+    or an owner that is not a builder of the run is a `BLOCKED —
+    plan.unowned` gate. A run that pauses for approval still pauses, and the
+    problem is the first thing the person decides. Any other run stops before
+    Design and builds nothing, but first the plan tier gets one chance to fix
+    only the table: it returns the table alone and the workflow splices it in,
+    so no other line of the plan can change. A run with a single builder
+    needs no table. The parser
+    reads numbered and emphasised headings ("## 14. Dueños"), takes the last
+    Owners heading, ignores code fences, and treats the row the `|---|`
+    separator follows as the header. For an approved or resumed run, the
+    table is read from the committed file, and only when its hash is the one
+    the Plan stage recorded. **A plan approved before this change has no
+    table.** If it has more than one builder, its approved run stops until a
+    person adds the table and recommits.
+  - A **closing builder** (frontend, else backend, else data, whatever order
+    the surfaces came in) also owns every plan step no surface does: docs and
+    e2e/a11y/visual tests. Every builder is told so, and none escalates
+    another builder's step as a plan gap. The closer runs after the others in
+    both modes. In parallel worktrees it is told where their code is. It
+    writes the e2e, accessibility and visual tests from the acceptance
+    criteria, not from the implementation.
+  - The `code-reviewer` lens gets `plan.md` and checks every step against the
+    change. The plan's recorded hash is checked again before Review and before
+    each re-verification. If an agent edited it, the checks get the Plan
+    stage's recorded text and the edit becomes a `BLOCKED — plan.edited`
+    gate. A missing step is a "plan step not done" finding. Only the plan can drop a step,
+    never a builder. The refuter of such a finding and the review
+    re-verifier get the plan too. When no builder's files own the finding,
+    repair sends it to the closing builder only.
+  - `DISABLE_RULE` goes to the review and test lenses and every refuter, and
+    the repair gets the same caution. A disable comment silences every mutant
+    of its mutator on the line, so its reason must hold for each. One that
+    does not is an "unjustified disable" finding.
+  - A finding blocks when its severity says so, or when its summary **starts
+    with** "surviving mutant", "uncovered mutant", "unjustified disable" or
+    "plan step not done". Only what lenses actually put first may come before
+    the phrase: bullets, emphasis, a count, a severity word or a finding ID.
+    This applies in verification and in re-verification. The anchor keeps "no
+    surviving mutant on the changed lines" from blocking. `liveMutantGap()`,
+    the refuter and repair routing all use the same rule.
+
+  `_wiring.test.js`: fifteen new cases. Each was shown to fail without the
+  change it covers: against the code before the change, or, for the
+  re-verification filter, with that one line reverted. Two cases are
+  controls: an ordinary "Should Fix", and a finding that only mentions the
+  phrase, are confirmed but still do not block.
+- **Bridges run under the instrumented Workflow runtime.** Claude Code 2.1.332
+  rewrites a workflow script before running it: every function and loop body
+  opens with a call to a guard it injects (`__wRg$l();`), and `toString()`
+  returns that text. The loaders pasted `lzwPack` and `lzwUnpack` through
+  `toString()`, so every bridge called a guard node never had and died with a
+  `ReferenceError` before doing any work. With no run directory, a run with
+  `specDir` stopped in its first minute. `loaderSource()` in the shared runtime
+  block now declares an empty stand-in for each such guard and leaves the
+  pasted code as is. `_wiring.test.js` replays the rewrite (`instrument: true`)
+  and failed before the fix with the error the live run produced.
 - **Bridge scripts are `.cjs`.** In a repository whose `package.json` declares
   `"type": "module"`, Node loaded each `.js` bridge as ESM, `require` was
   undefined, and every workflow stopped at its first step (found on the first
@@ -268,6 +369,131 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Added
 
+- **`sdlc-feature` args `skipMock` and `acceptSpecChange`.** `"skipMock": true`:
+  Design still writes `design.md`, but `mock.html` is not built, not handed to
+  the builders, not listed in the outcome and not guarded against uncommitted
+  edits (a resume follows what its Design recorded). `"acceptSpecChange": true`:
+  a resume of an approved run stopped with "spec.md changed since ... approved
+  it" and no way on but a fresh run. It still stops, before any agent runs, now
+  saying how to read the change (`git log -p -- <specDir>/spec.md`) and the
+  ways forward; with `acceptSpecChange` the resume goes on from the committed
+  spec.md as it is now, its criteria read again, and the outcome's
+  `handoff.specChangeAccepted` records the old and new hash. A person decides:
+  the workflow never infers who edited the file. It does not cover `plan.md`, an
+  uncommitted `spec.md` is refused, and the next resume needs the flag again
+  (the recorded Plan is not rewritten). Not ported: `commandcode-suite/` and
+  `.kimi-code/` have neither a mock nor spec mode.
+
+- **`/sdlc-feature`: a criterion that forbids an outcome needs a table, not
+  examples.** A criterion with a forbidding marker (never, must not, cannot,
+  should not, no one, nobody, nunca, jamás, no puede, no debe, ningún/ninguna,
+  nadie; whole words, any case) now obliges its tests to be a table over the
+  equivalence classes of the input that could wrongly trigger the outcome (for
+  text: a number as a quantity, an hour, a date or a row id; each separator;
+  leading or trailing position; locale forms), one row per class naming it. A
+  condition that only words a case ("si no hay ningún resultado, ...", "if the
+  user has never logged in, ...") is not a prohibition, while a condition-first
+  criterion without a comma ("When staff open the list then they cannot ...")
+  still is. The builders are told to write the table with the matched criterion
+  ids, the QA lens to design and run those cases, and the review lens to raise
+  `invariant without adversarial table` when there is none. That subject blocks
+  like `plan step not done`, and its refuter is told that only a table it has
+  read refutes it. Evidence: a free-text parser story needed six post-run review
+  rounds, each finding one input class the examples missed.
+- **`/sdlc-feature`: the spec's invariants go to the security lens, and the trace
+  rule to the refuters of its findings.** Ids like `XXX-INV-02` (a prefix may
+  have hyphens: `HU-22-INV-01`) are extracted from the criteria and the spec the
+  run has. The security lens must list every invariant the criteria, the spec or
+  the repository's specs state (numbered or not: tenant isolation, visibility,
+  ownership) and report one finding per write or emit path that can break it. A
+  security finding, or any finding naming an invariant id, is refuted (or found
+  fixed in re-verification) only by tracing that same path; the rule is given
+  once per brief. Evidence: two cross-tenant leaks of one invariant reached
+  review rounds apart, first through a stored line, then through the agent's
+  reply.
+- **`/sdlc-feature`: a repair fixes the class, not the instance.** The repair
+  builders name the class a finding belongs to, enumerate its siblings and add a
+  test per sibling (shown failing first where the sibling is also broken); the
+  re-verifier closes a finding only when its siblings are covered. The manifest
+  schema gains an optional `siblingCases` (`finding`, `class`, `cases[{case,
+  test}]`), kept in each repair round's record, which Readiness sees. Ordinary
+  builds are unaffected.
+- **Workflow bridge steps no longer resolve programs from the repository
+  directory on Windows.** Every workflow's bridge sets
+  `NoDefaultCurrentDirectoryInExePath=1` for its own process, so a `git.exe` (or
+  any bare tool name) planted in the repository root is never what runs. The
+  flag only steers the bridge's own lookups: every command run on the caller's
+  behalf — `/sdlc-maintain` health commands, `/sdlc-feature`'s CI command, and the
+  repository's own hooks during the stage commits before a CI repair — gets the
+  caller's own value back, so `gradlew`, `mvnw` or `build.cmd` in the repository
+  root still resolve.
+- **`/sdlc-feature`: CI inside the loop, opt-in, and a red CI's repair stays
+  local.** `args.ciCommand` (the caller's own command, opaque; it may push and
+  wait for CI) runs **once** after the repair loop, and only on a checkout build
+  with stage commits, a run directory and a recorded Test commit (anything else,
+  `"commitStages": false` included, is skipped with a reason), under
+  `args.ciTimeoutMinutes` (default 45, 0.5 to 120). One step starts it detached
+  and short poll steps read its files (`args.ciPollSeconds`, default 80, 15 to
+  85, so a poll with its bounded process lookup and kill stays under the host
+  shell tool's 120 s default timeout). Before spawning, the start step records a
+  nonce in the run's manifest and writes it into the start record and, through
+  the launcher, the status; a resume uses the files only when they carry it, and
+  never starts a second command, even after a crash between spawning and writing
+  the start record. Leftover start, status, `.timedout`, config or launcher files
+  in a run that never started the command are no result. The launcher kills the
+  command's process tree at the deadline itself; a poll never kills a process it
+  cannot match to its own launcher (a stale pid is "lost", `ci.unverified`), and
+  Windows tools are addressed under `%SystemRoot%\System32`. Red or timed out is
+  a blocking `ci red` finding: the last 8 KB of the log (its partial first line
+  dropped, terminal escapes and format characters removed before redaction,
+  secrets redacted, every line neutralised, cleaned again when a resume replays
+  it) goes to the builders in a content-fenced block, and is kept, cleaned, in the
+  CI phase's record; no gate, error or `outcome.json` field carries log text, and
+  a status `signal` survives only as a signal name. The builders make **one** CI
+  repair, each seeing the earlier ones' reports neutralised and fenced. It is
+  **never pushed or re-run by the workflow itself** (team decision, 2026-12-02).
+  What it did is read from git, not from the manifests, against a snapshot saved
+  before the builders: a repair that changed git configuration, hooks or nested
+  repositories (gitlinks, nested `.git`) is `ci.repair_tampered` and is not
+  committed, and neither is Readiness; one that changed nothing is `ci.red`;
+  otherwise it is committed locally (`ci.repair_local`, naming the commit and its
+  files), and the CI command's own output is left out of that commit and of the
+  Readiness commit. Every commit after the dispatch runs with a fresh empty hooks
+  directory in the OS temp directory. On every branch every remote's heads and
+  tags are compared before and after: any change is `ci.repair_pushed`, otherwise
+  the gate says "no ref on <remotes> changed" or that the push status is
+  unverified. **This is detection, not a security boundary**: the repair builders
+  keep Bash and git, and the gates and Readiness say a person inspects hooks,
+  git config and nested repositories before pushing. The repair is not bound as
+  the verified commit. Stage commits carry `Run:` and `Stage:` lines in their
+  body; a resume reuses a replayed stage's commit only when it is on the branch
+  and carries both (or finds it on the branch by them), and otherwise leaves that
+  stage's evidence unbound instead of binding it to the current HEAD, so
+  `verification.drift` names the repair on a resume too. A moved remote ref counts
+  as the repair's push only when it points at a commit built on the verified one;
+  other movement is reported as unrelated. A repair whose post-commit check did
+  not run is `ci.repair_unchecked`. `args.ciRepair:
+  false` makes the first red a
+  `ci.red` gate. When the CI step returned nothing, its phase and Readiness are
+  both left failed, so a resume recomputes the readiness verdict. The run
+  directory gets a `.gitignore` of `*`. New phases `CI` and `CI repair`, a `ci`
+  field in `outcome.json` (`null` from the other workflows), and the record in
+  Readiness's evidence. Evidence: accessibility violations, a fixture collision
+  between two spec files and a build killed by its time limit that only CI found,
+  the morning after.
+
+  `commandcode-suite/workflows/` and `.kimi-code/workflows/*.py` are ported by
+  hand and are not updated by these changes.
+
+- **`tools/stage_cost.mjs`: what a run cost, stage by stage.** From the two
+  files a headless run leaves (the session's `claude -p` JSON and the Workflow
+  tool's saved output) it prints the exact total and cost per model, then per
+  stage the agents, tokens, an estimated cost (each model's cost split by its
+  agents' token share), its share and its wall-clock span, plus the bridge
+  steps' token share, the refuters and how many findings they refuted, and the
+  findings the repair loop fixed. No model runs. Tests in
+  `tools/stage_cost.test.mjs`, registered in `scripts/test-agent`, each seen red
+  by an injected defect.
 - **Commit per stage, evidence bound to a commit.** A spec-mode build in the
   checkout is now committed by the workflow after Build, after Test (its tests
   and evidence), after each Repair and at the end, each as

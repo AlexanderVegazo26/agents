@@ -44,6 +44,9 @@ function tail(lines, n = 50) {
 }
 
 export default function (pi) {
+  // Loaded both globally and by a project that ships its own copy? Register once.
+  const decision = sdlc.extensionLoadDecision(process.cwd());
+  if (!decision.register) return;
   pi.registerTool({
     name: 'agent',
     label: 'SDLC sub-agent',

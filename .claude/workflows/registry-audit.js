@@ -131,7 +131,11 @@ const RUNTIME_DIR =
 const RESUME_ID = resumeIdOf(args?.resume)
 const RECORDING = args?.record !== false
 
-const REQUIRE_HEAD = `const path = require('path')\nconst DIR = ${JSON.stringify(RUNTIME_DIR)}\n`
+// Windows: a bare program name (git, node) is never resolved from the working directory, which is
+// the repository under review. The flag only steers THIS process's own lookups (measured: libuv reads the
+// parent's environment); every command run on the caller's behalf gets their own value back, which
+// SDLC_NDC_ORIG carries to modules such as _detect.js (callerEnv) and NDC_ORIG to the bridge body.
+const REQUIRE_HEAD = `const path = require('path')\nconst DIR = ${JSON.stringify(RUNTIME_DIR)}\nif (process.env.SDLC_NDC_ORIG === undefined) process.env.SDLC_NDC_ORIG = process.env.NoDefaultCurrentDirectoryInExePath === undefined ? '<unset>' : process.env.NoDefaultCurrentDirectoryInExePath\nconst NDC_ORIG = process.env.SDLC_NDC_ORIG === '<unset>' ? undefined : process.env.SDLC_NDC_ORIG\nprocess.env.NoDefaultCurrentDirectoryInExePath = '1'\n`
 
 // Declared before `bridge()` uses it: the policy step runs at module scope,
 // before the run is opened, so a later `let` would put this in the temporal
@@ -254,8 +258,15 @@ ${script}
   // Tolerant of what a real transcriber's shell hands back: stderr lines
   // interleaved before the JSON (the Bash tool merges both streams — smoke
   // test, round 5), or a code fence around it. The JSON is the last line.
+  // Also text AFTER the JSON: on a live run (Hay Mesa HU 13, 2026-12-01) Haiku
+  // relayed a 12 KB envelope byte for byte and appended "</result>", and the
+  // run lost its learnings over ten stray characters. Cutting at the last "}"
+  // trusts nothing new: every payload that matters is sealed, and its SHA-256
+  // is checked after this parse.
   const raw = out.result.trim().replace(/^```[a-z]*\s*/i, '').replace(/\s*```$/, '')
-  for (const cand of [raw, raw.slice(raw.lastIndexOf('\n{') + 1)]) {
+  const lastLine = raw.slice(raw.lastIndexOf('\n{') + 1)
+  const upToBrace = s => s.slice(0, s.lastIndexOf('}') + 1)
+  for (const cand of [raw, lastLine, upToBrace(raw), upToBrace(lastLine)]) {
     try { return JSON.parse(cand) } catch (e) { /* next candidate */ }
   }
   log(`${label} returned output that is not JSON — treating the module as unreachable`)
@@ -352,8 +363,7 @@ const xs = (buf, tag) => {
   }
   return out
 }
-${lzwPack.toString()}
-${lzwUnpack.toString()}
+${loaderSource(lzwPack, lzwUnpack)}
 const realWrite = process.stdout.write.bind(process.stdout)
 const realErr = process.stderr.write.bind(process.stderr)
 // Output an earlier run (or an earlier attempt of a resumed run) left at this
@@ -655,6 +665,22 @@ function lzwUnpack(packed) {
 }
 
 /**
+ * The source a loader pastes for `fns`, made runnable outside the sandbox.
+ * The Workflow runtime rewrites the script before it runs it (Claude Code
+ * 2.1.332, measured 2026-11-26): each function and loop body opens with a call
+ * to a guard it injects, e.g. `function lzwPack(bytes) {__wRg$l();`, and
+ * toString() returns the rewritten text. Pasted raw, every loader called a
+ * guard node never had and died with a ReferenceError before doing any work —
+ * no run directory, so a run with specDir stopped in its first minute. Each
+ * such guard gets an empty stand-in; the pasted code is left exactly as is.
+ */
+function loaderSource(...fns) {
+  const src = fns.map(f => f.toString()).join('\n')
+  const guards = [...new Set(src.match(/\b__[\w$]*(?=\s*\()/g) || [])]
+  return guards.map(g => `function ${g}() {}`).concat(src).join('\n')
+}
+
+/**
  * Run `body` — the inside of `function (input) { ... }`, returning a JSON-able
  * value — out-of-process with `input`. `path`, `DIR` and `crypto` are in scope.
  * Sealed like every bridge; returns the body's value, or null.
@@ -860,6 +886,9 @@ function attemptsFor(label) {
 // CHG-18 / CHG-19 / CHG-22 — run directory, resume, breaker, outcome record.
 // --------------------------------------------------------------------------
 const REPLAYED = []       // phase titles actually served from the resume cache
+// True once a phase has EXECUTED in this attempt (was not replayed): whatever is recorded after it was written
+// from the old result of that phase.
+let PHASE_EXECUTED = false
 const OUTPUTS = []        // every agent result, for the CHG-16 reducer
 const BREAKER_ENTRIES = []
 
@@ -1047,6 +1076,7 @@ async function runPhase(title, next, fn, uiTitle) {
     for (const x of led.retries || []) RETRIES.push(x)
     return cached
   }
+  PHASE_EXECUTED = true
   phase(uiTitle || title)
   const ll0 = LEARNINGS_LOADED.length
   const rt0 = RETRIES.length
@@ -1319,6 +1349,7 @@ async function finishRun(body, extras = () => ({})) {
       actGranted: POLICY.actGranted || [],
       retries: RETRIES,
       repairRounds: x.repairRounds || null,
+      ci: x.ci || null,
     }
     // A step that threw (a host transport error) is a step that did not run:
     // it takes the same fallback as one that returned nothing (code review).
@@ -1386,6 +1417,7 @@ async function finishRun(body, extras = () => ({})) {
     learningCandidates,
     retries: RETRIES,
     ...(x.repairRounds ? { repairRounds: x.repairRounds } : {}),
+    ...(x.ci ? { ci: x.ci } : {}),
     policySource: POLICY.source,
     degraded: POLICY.degraded,
   }

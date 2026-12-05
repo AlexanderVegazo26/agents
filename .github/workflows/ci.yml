@@ -58,7 +58,13 @@ jobs:
   validate:
     name: Definitions and registry
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # scripts/test-agent runs the wiring suite three times (sdlc-suite, .claude,
+    # default tree). The CI-in-the-loop cases wait in real time — a launcher
+    # deadline of 30 s, 15 s polls — so one pass no longer fits the old
+    # 10-minute cap: on 2026-12-03 the job was cancelled at 10 minutes with
+    # the first pass just finishing and nothing failed. Each wiring check has
+    # its own 30-minute hang timeout (WIRING_TIMEOUT); this cap is the job's.
+    timeout-minutes: 45
     steps:
       - name: Check out the working tree
         # Default fetch-depth of 1 is deliberate: every check in this job reads

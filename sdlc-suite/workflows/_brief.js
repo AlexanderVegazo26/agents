@@ -78,6 +78,24 @@ const BUILD_MANIFEST_SCHEMA = {
       type: 'array', items: { type: 'string' },
       description: 'Decisions the plan left open that you needed and did NOT make yourself — an interface, a data shape, a behavior. Escalated back to planning rather than improvised at build tier.',
     },
+    siblingCases: {
+      type: 'array',
+      items: {
+        type: 'object', required: ['finding', 'class', 'cases'], additionalProperties: false,
+        properties: {
+          finding: { type: 'string' },
+          class: { type: 'string' },
+          cases: {
+            type: 'array',
+            items: {
+              type: 'object', required: ['case', 'test'], additionalProperties: false,
+              properties: { case: { type: 'string' }, test: { type: 'string' } },
+            },
+          },
+        },
+      },
+      description: 'A REPAIR names, per finding, the class the defect belongs to and each sibling case of that class with the test that covers it. Optional: an ordinary build leaves it out.',
+    },
   },
 }
 

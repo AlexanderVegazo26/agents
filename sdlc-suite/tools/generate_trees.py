@@ -95,6 +95,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _ai_ops_skills(tree: str) -> set[str]:
+    """Skill dirs under <tree>/skills/ whose SKILL.md says `generated_by: ai-ops`."""
+    base = ROOT / tree / "skills"
+    if not base.is_dir():
+        return set()
+    return {d.name for d in base.iterdir()
+            if (d / "SKILL.md").is_file() and "generated_by: ai-ops" in (d / "SKILL.md").read_text(encoding="utf-8")}
 SRC_AGENTS = ROOT / "sdlc-suite" / "agents"
 SRC_SKILLS = ROOT / "sdlc-suite" / "skills"
 SRC_WORKFLOWS = ROOT / "sdlc-suite" / "workflows"
@@ -283,8 +292,11 @@ class Target:
 TARGETS = {
     # The live Claude Code project tree. Bare names; same Markdown shape as the
     # source, so the only transform is de-namespacing.
+    # Skills written by this repository's ai-ops layer (`.ai-ops/`, metadata
+    # `generated_by: ai-ops`) are repo-local, not part of the suite: protect them from
+    # pruning instead of shipping them to every adopter.
     ".claude": Target(".claude", namespaced=False, agent_ext=".md", agent_format="markdown",
-                      workflows=True),
+                      workflows=True, local_skills=_ai_ops_skills(".claude")),
 
     # Command Code. Keeps the namespace — it is the one port whose references are
     # already namespaced, and changing that is a behavioural decision, not a
@@ -313,7 +325,7 @@ TARGETS = {
         # `AGENTS.md` both document "60 domain skills + 6 flow skills" — that is
         # correct, so they are excluded from generation and protected from pruning.
         skip_skills=FLOW_SKILLS,
-        local_skills=FLOW_SKILLS,
+        local_skills=FLOW_SKILLS | _ai_ops_skills(".kimi-code"),
     ),
 
     ".copilot": Target(
@@ -327,8 +339,9 @@ TARGETS = {
 
     # Skills only. No agents directory and no converter has ever produced one —
     # which is why it silently fell one skill behind: it was in no sync script.
+    # chat-share-reader is hand-made and stays; ai-ops skills are found by marker.
     ".agents": Target(".agents", namespaced=False, agent_ext=None,
-                      local_skills={"chat-share-reader"}),
+                      local_skills={"chat-share-reader"} | _ai_ops_skills(".agents")),
 
     # pi. No agents, no skills of its own: pi discovers `.agents/skills/`
     # itself, so a seventh skills copy would be the duplication hazard the
@@ -582,12 +595,26 @@ def hermes_md() -> str:
     )
 
 
+AI_OPS_BLOCK = re.compile(r"<!-- ai-ops:begin -->.*?<!-- ai-ops:end -->", re.S)
+
+
+def _ai_ops_block() -> str:
+    """The block `.ai-ops/bin/ai-ops sync-claude-md` keeps in the root AGENTS.md (this repository's
+    local activity tooling, for every agent that reads AGENTS.md). It is not plugin content, so it is
+    carried over from the current file instead of living in sdlc-suite/pi/AGENTS.md."""
+    cur = ROOT / "AGENTS.md"
+    if not cur.is_file():
+        return ""
+    m = AI_OPS_BLOCK.search(cur.read_bytes().decode("utf-8"))
+    return "\n" + m.group(0) + "\n" if m else ""
+
+
 def pi_agents_md() -> str:
     # Same discipline as the prompt bodies: LF-normalised bytes, never
     # universal-newline text (see _read_lf).
     body = _read_lf(SRC_PI_AGENTS).strip()
     return (
-        GENERATED_MD.format(src="sdlc-suite/pi/AGENTS.md") + "\n\n" + body + "\n"
+        GENERATED_MD.format(src="sdlc-suite/pi/AGENTS.md") + "\n\n" + body + "\n" + _ai_ops_block()
     )
 
 
