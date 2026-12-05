@@ -868,6 +868,9 @@ function attemptsFor(label) {
 // CHG-18 / CHG-19 / CHG-22 — run directory, resume, breaker, outcome record.
 // --------------------------------------------------------------------------
 const REPLAYED = []       // phase titles actually served from the resume cache
+// True once a phase has EXECUTED in this attempt (was not replayed): whatever is recorded after it was written
+// from the old result of that phase.
+let PHASE_EXECUTED = false
 const OUTPUTS = []        // every agent result, for the CHG-16 reducer
 const BREAKER_ENTRIES = []
 
@@ -1055,6 +1058,7 @@ async function runPhase(title, next, fn, uiTitle) {
     for (const x of led.retries || []) RETRIES.push(x)
     return cached
   }
+  PHASE_EXECUTED = true
   phase(uiTitle || title)
   const ll0 = LEARNINGS_LOADED.length
   const rt0 = RETRIES.length

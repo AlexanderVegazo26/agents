@@ -5667,6 +5667,149 @@ async function main() {
     }
   })
 
+  // ------------------------------------------------ skipMock, mutation wording, and the two resume fixes
+  console.log('\nskipMock, mutation wording, resume: stale Readiness and a changed spec.md')
+
+  await test('the mutation schema says the CHANGED LINES, never the changed files', () => {
+    const src = wfSource()
+    assert.ok(!/Mutation testing on the changed files/.test(src), 'the result schema still says changed files')
+    assert.ok(/Mutation testing on the changed LINES/.test(src), 'the result schema does not say changed lines')
+  })
+
+  const mockWriter = prompt => {
+    const m = /EXACTLY this absolute path: (.+?) \(create the parent directory/.exec(prompt)
+    fs.mkdirSync(path.dirname(m[1]), { recursive: true })
+    fs.writeFileSync(m[1], '<p>MOCK</p>')
+    return 'mock note: five states'
+  }
+
+  await test('args.skipMock: design.md is still written, mock.html is not built, and nothing downstream asks for it', async () => {
+    const base = await runScript('sdlc-feature.js', { cwd: tmpdir('mock-default'), args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ mock: mockWriter }) })
+    assert.ok(byLabel(base, 'mock'), 'control: the default run builds the mock')
+    assert.ok(base.result.design.mock && /mock\.html$/.test(base.result.design.mock), 'control: the default run hands the mock on')
+    assert.ok(/STATIC MOCK/.test(byLabel(base, 'build:frontend').prompt), 'control: the default builder is pointed at the mock')
+
+    const cwd = tmpdir('mock-skipped')
+    const r = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'x', policy: POLICY_JSON, skipMock: true }, onAgent: featureAgents({ mock: mockWriter }) })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 300))
+    assert.ok(byLabel(r, 'ux-spec'), 'the UX spec is still produced')
+    assert.ok(!byLabel(r, 'mock'), 'a mock was built although skipMock was set')
+    const dir = path.join(runDirs(cwd)[0], 'handoff')
+    assert.ok(fs.existsSync(path.join(dir, 'design.md')), 'design.md was not written')
+    assert.ok(!fs.existsSync(path.join(dir, 'mock.html')), 'mock.html exists')
+    assert.strictEqual(r.result.design.mock, null)
+    assert.ok(r.result.handoff.files['design.md'] && !r.result.handoff.files['mock.html'], JSON.stringify(r.result.handoff.files))
+    assert.ok(!/STATIC MOCK|mock\.html/.test(byLabel(r, 'build:frontend').prompt), 'a builder was pointed at a mock that does not exist')
+  })
+
+  await test('args.skipMock in spec mode: an uncommitted mock.html does not refuse the run (it would not be overwritten)', async () => {
+    const mk = () => { const g = gitSpecRepo(); fs.writeFileSync(path.join(g.d, 'mock.html'), '<p>hand edit</p>'); return g }
+    const a = mk()
+    const refused = await runScript('sdlc-feature.js', { cwd: a.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC }, onAgent: featureAgents() })
+    assert.strictEqual(refused.result.status, 'stopped', 'control: without skipMock the uncommitted mock.html refuses the run')
+    const b = mk()
+    const r = await runScript('sdlc-feature.js', { cwd: b.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, skipMock: true }, onAgent: featureAgents() })
+    assert.strictEqual(r.result.status, 'awaiting-plan-approval', JSON.stringify(r.result).slice(0, 300))
+    assert.strictEqual(fs.readFileSync(path.join(b.d, 'mock.html'), 'utf8'), '<p>hand edit</p>', 'the hand-edited mock.html was touched')
+  })
+
+  await test('a resume replays Readiness only while nothing before it ran again: a later repair round re-assesses it', async () => {
+    const cwd = tmpdir('resume-readiness')
+    const agents = featureAgents({ ...repairBase, 'reverify:qa': MUST })
+    const r1 = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'x', policy: POLICY_JSON, maxRepairRounds: 1 }, onAgent: agents })
+    assert.strictEqual(r1.result.repairRounds.rounds.length, 1, 'setup: one repair round')
+    const r2 = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'x', policy: POLICY_JSON, resume: r1.result.runId }, onAgent: agents })
+    assert.strictEqual(r2.thrown, null, r2.thrown && r2.thrown.message)
+    assert.strictEqual(r2.result.repairRounds.rounds.length, 2, 'setup: the resume ran the second round')
+    assert.ok(r2.calls.some(c => c.label === 'readiness'), 'Readiness was replayed although repair round 2 ran after the verdict it replays')
+    assert.ok(!r2.result.resumedPhases.includes('Readiness'), r2.result.resumedPhases.join(','))
+    const titles = readJson(path.join(runDirs(cwd)[0], 'manifest.json')).phases.filter(p => p.status === 'complete').map(p => p.title)
+    assert.strictEqual(titles.filter(t => t === 'Readiness').length, 1, titles.join(', '))
+    // Nothing ran again on the next resume: the re-assessed verdict is the recorded one and is replayed.
+    const r3 = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'x', policy: POLICY_JSON, resume: r1.result.runId },
+      onAgent: (p, o) => { throw new Error(`agent "${o.label}" ran on a resume of a fully recorded run`) },
+    })
+    assert.strictEqual(r3.thrown, null, r3.thrown && r3.thrown.message)
+    assert.ok(r3.result.resumedPhases.includes('Readiness'), 'an unchanged resume no longer replays Readiness')
+  })
+
+  // An approved run that stops in Build; the person (or the builder) then edits spec.md and commits.
+  async function approvedStoppedRun() {
+    const { cwd, d } = await pausedRun()
+    fs.writeFileSync(path.join(d, 'spec.md'), fs.readFileSync(path.join(d, 'spec.md'), 'utf8').replace(/## Surfaces\n\n[^\n]*/, '## Surfaces\n\nbackend, frontend, data'))
+    commitAll(cwd, 'approve')
+    const r1 = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, approvedPlan: true },
+      onAgent: featureAgents({ 'build:backend': null, 'build:frontend': null, 'build:data': null }),
+    })
+    assert.strictEqual(r1.result.status, 'stopped', JSON.stringify(r1.result).slice(0, 300))
+    return { cwd, d, runId: r1.result.runId }
+  }
+  const addCriterion = d => fs.writeFileSync(path.join(d, 'spec.md'), fs.readFileSync(path.join(d, 'spec.md'), 'utf8').replace(/(- \*\*AC-2\*\*[^\n]*\n)/, '$1- **AC-99** — added after approval\n'))
+  const resumeArgs = (runId, extra = {}) => ({ initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, resume: runId, ...extra })
+
+  await test('a resume after spec.md changed stops before any work, names the file and how to go on', async () => {
+    const { cwd, d, runId } = await approvedStoppedRun()
+    addCriterion(d)
+    commitAll(cwd, 'AC-99')
+    const r = await runScript('sdlc-feature.js', { cwd, args: resumeArgs(runId), onAgent: featureAgents() })
+    assert.strictEqual(r.result.status, 'stopped', JSON.stringify(r.result).slice(0, 300))
+    assert.ok(/spec\.md changed since run .* approved it/.test(r.result.reason), r.result.reason)
+    assert.ok(/acceptSpecChange: true/.test(r.result.reason), `the stop does not say how to continue: ${r.result.reason}`)
+    assert.ok(/git log -p -- specs\/features\/HU-9\/spec\.md/.test(r.result.reason), `the stop does not say how to see the change: ${r.result.reason}`)
+    assert.ok(!r.calls.some(c => !c.label.startsWith('bridge:')), 'an agent ran')
+  })
+
+  await test('acceptSpecChange: true resumes from the spec.md as it is now, with its criteria, and records that it did', async () => {
+    const { cwd, d, runId } = await approvedStoppedRun()
+    addCriterion(d)
+    commitAll(cwd, 'AC-99')
+    const r = await runScript('sdlc-feature.js', { cwd, args: resumeArgs(runId, { acceptSpecChange: true }), onAgent: featureAgents() })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
+    assert.ok(r.result.requirements.criteria.some(c => c.id === 'AC-99'), 'the run still traces the criteria it approved, not the ones in the file now')
+    assert.ok(r.result.handoff.files['spec.md'], 'the changed spec.md is not handed on')
+    assert.ok(r.result.handoff.specChangeAccepted, 'the acceptance is not on the record')
+    assert.ok(/AC-99/.test(fs.readFileSync(path.join(d, 'spec.md'), 'utf8')), 'spec.md was rewritten')
+  })
+
+  await test('acceptSpecChange on a fully recorded run assesses Readiness again: its verdict judged the old criteria', async () => {
+    const { cwd, d } = await pausedRun()
+    commitAll(cwd, 'approve')
+    const r1 = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, approvedPlan: true }, onAgent: featureAgents() })
+    assert.strictEqual(r1.result.status, 'completed', JSON.stringify(r1.result).slice(0, 300))
+    addCriterion(d)
+    commitAll(cwd, 'AC-99')
+    const r2 = await runScript('sdlc-feature.js', { cwd, args: resumeArgs(r1.result.runId, { acceptSpecChange: true }), onAgent: featureAgents() })
+    assert.strictEqual(r2.result.status, 'completed', JSON.stringify(r2.result).slice(0, 400))
+    assert.ok(r2.result.requirements.criteria.some(c => c.id === 'AC-99'))
+    assert.ok(r2.calls.some(c => c.label === 'readiness'), 'Readiness was replayed although the criteria it judged changed')
+    assert.ok(!r2.result.resumedPhases.includes('Readiness'), r2.result.resumedPhases.join(','))
+  })
+
+  await test('acceptSpecChange covers spec.md only: a changed plan.md still stops, and an uncommitted spec.md is not accepted', async () => {
+    const a = await approvedStoppedRun()
+    fs.appendFileSync(path.join(a.d, 'plan.md'), '\nextra step\n')
+    commitAll(a.cwd, 'plan edit')
+    const rp = await runScript('sdlc-feature.js', { cwd: a.cwd, args: resumeArgs(a.runId, { acceptSpecChange: true }), onAgent: featureAgents() })
+    assert.strictEqual(rp.result.status, 'stopped', JSON.stringify(rp.result).slice(0, 300))
+    assert.ok(/plan\.md changed since run/.test(rp.result.reason), rp.result.reason)
+    const both = await approvedStoppedRun()
+    addCriterion(both.d)
+    fs.appendFileSync(path.join(both.d, 'plan.md'), '\nextra step\n')
+    commitAll(both.cwd, 'spec and plan edit')
+    const rb = await runScript('sdlc-feature.js', { cwd: both.cwd, args: resumeArgs(both.runId, { acceptSpecChange: true }), onAgent: featureAgents() })
+    assert.strictEqual(rb.result.status, 'stopped', JSON.stringify(rb.result).slice(0, 300))
+    assert.ok(/spec\.md and plan\.md changed since run/.test(rb.result.reason) && /plan\.md is not accepted/.test(rb.result.reason), rb.result.reason)
+    assert.ok(!rb.calls.some(c => !c.label.startsWith('bridge:')), 'an agent ran over a changed plan.md')
+    const b = await approvedStoppedRun()
+    addCriterion(b.d)   // not committed
+    const ru = await runScript('sdlc-feature.js', { cwd: b.cwd, args: resumeArgs(b.runId, { acceptSpecChange: true }), onAgent: featureAgents() })
+    assert.strictEqual(ru.result.status, 'stopped', JSON.stringify(ru.result).slice(0, 300))
+    assert.ok(/acceptSpecChange: .*must be committed/.test(ru.result.reason), ru.result.reason)
+    assert.ok(!ru.calls.some(c => !c.label.startsWith('bridge:')), 'an agent ran over an uncommitted spec.md')
+  })
+
   await test('the local breaker threshold is pinned to _failure.js', () => {
     const block = fs.readFileSync(path.join(SRC, '_runtime.block.js'), 'utf8')
     const m = /const BREAKER_THRESHOLD_LOCAL = (\d+)/.exec(block)

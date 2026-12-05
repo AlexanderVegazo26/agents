@@ -893,6 +893,9 @@ function attemptsFor(label) {
 // CHG-18 / CHG-19 / CHG-22 — run directory, resume, breaker, outcome record.
 // --------------------------------------------------------------------------
 const REPLAYED = []       // phase titles actually served from the resume cache
+// True once a phase has EXECUTED in this attempt (was not replayed): whatever is recorded after it was written
+// from the old result of that phase.
+let PHASE_EXECUTED = false
 const OUTPUTS = []        // every agent result, for the CHG-16 reducer
 const BREAKER_ENTRIES = []
 
@@ -1080,6 +1083,7 @@ async function runPhase(title, next, fn, uiTitle) {
     for (const x of led.retries || []) RETRIES.push(x)
     return cached
   }
+  PHASE_EXECUTED = true
   phase(uiTitle || title)
   const ll0 = LEARNINGS_LOADED.length
   const rt0 = RETRIES.length
@@ -1590,6 +1594,12 @@ const STRICT = !!SPEC_DIR || (args && typeof args === 'object' && args.strict ==
 // replan overwrites uncommitted edits on purpose.
 const APPROVED = !!(args && typeof args === 'object' && args.approvedPlan === true)
 const REPLAN = !!(args && typeof args === 'object' && args.replan === true)
+// skipMock: Design still writes design.md, but no mock.html is built, handed on or guarded.
+const SKIP_MOCK = !!(args && typeof args === 'object' && args.skipMock === true)
+// acceptSpecChange: a resume of an approved run continues from a spec.md that changed since
+// approval. A person's decision, never inferred; plan.md is not covered by it.
+const ACCEPT_SPEC_CHANGE = !!(args && typeof args === 'object' && args.acceptSpecChange === true)
+let SPEC_CHANGE_ACCEPTED = null
 // Pausing hands the person durable files to approve, so it exists only in spec mode.
 const PAUSE = !!SPEC_DIR && (args && typeof args === 'object' && typeof args.pauseAfterPlan === 'boolean' ? args.pauseAfterPlan : true)
 // WHERE BUILDERS WORK. 'worktrees': one isolated worktree per builder, in
@@ -2587,7 +2597,7 @@ const QA_SCHEMA = {
     },
     mutation: {
       type: 'object',
-      description: 'Mutation testing on the changed files, when the repository has it set up.',
+      description: 'Mutation testing on the changed LINES (the ranges the change added or modified, not whole files), when the repository has it set up.',
       properties: {
         tool: { type: 'string' },
         score: { type: 'number', description: 'mutation score, 0-100, over the measured mutants only' },
@@ -2595,7 +2605,7 @@ const QA_SCHEMA = {
         noCoverage: { type: 'number', description: 'mutants no test covers; they count as surviving' },
         measured: { type: 'number', description: 'mutants the score is computed over: killed, timed out, survived, no coverage' },
         skipped: { type: 'number', description: 'mutants generated but not measured: static ones the tool skipped, and invalid ones (compile or runtime errors)' },
-        scope: { type: 'string' },
+        scope: { type: 'string', description: 'what was mutated: the changed line ranges, per file' },
       },
     },
   },
@@ -3925,7 +3935,7 @@ async function runWorkflow() {
     // approvedPlan, spec.md and plan.md are the approval itself, but design.md
     // and mock.html are still overwritten by Design.
     if (!planReplays && !REPLAN) {
-      const guarded = APPROVED ? ['design.md', 'mock.html'] : ['spec.md', 'plan.md', 'design.md', 'mock.html']
+      const guarded = (APPROVED ? ['design.md', 'mock.html'] : ['spec.md', 'plan.md', 'design.md', 'mock.html']).filter(n => !(SKIP_MOCK && n === 'mock.html'))
       const edited = guarded.filter(n => pre.files[n] && /^(modified|untracked)$/.test(pre.files[n].state))
       if (edited.length) {
         status = 'stopped'
@@ -4062,9 +4072,31 @@ ${asText(architecture)}`),
   if (MODE_APPROVED && planReplays) {
     // A resumed approved run builds only from the files it approved.
     const changed = ['spec.md', 'plan.md'].filter(n => planArtifact.files && planArtifact.files[n] && !HANDOFF_FILES[n])
-    if (changed.length) {
+    if (changed.length === 1 && changed[0] === 'spec.md' && ACCEPT_SPEC_CHANGE && pre) {
+      // A person decided to go on from the spec.md as it is now. It must be committed, as an approved one is,
+      // and its criteria are read again: the recorded ones are the old file's.
+      const now = await specPreflight(true, true)
+      const reread = now && !now.errors.length ? parseSpec(now.specText || '') : null
+      if (!reread || reread.errors.length) {
+        status = 'stopped'
+        const why = !now ? 'the spec-directory preflight did not run' : (now.errors.length ? now.errors.join(' ') : `the spec.md cannot be read exactly: ${reread.errors.slice(0, 3).join(' | ')}`)
+        return { status: 'stopped', reason: `acceptSpecChange: ${why}` }
+      }
+      const { errors: _ignored, ...parsed } = reread
+      const req = planArtifact.agents.find(a => a.label === 'requirements')
+      if (req) req.result = parsed
+      SPEC_CHANGE_ACCEPTED = { from: planArtifact.files['spec.md'], to: now.files['spec.md'].sha }
+      planArtifact.files['spec.md'] = now.files['spec.md'].sha
+      HANDOFF_FILES['spec.md'] = handoffPath('spec.md')
+      pre.specText = now.specText
+      log(`args.acceptSpecChange — resuming run ${RUN.runId} from spec.md as it is now (${SPEC_CHANGE_ACCEPTED.to.slice(0, 12)}, approved ${SPEC_CHANGE_ACCEPTED.from.slice(0, 12)})`)
+    } else if (changed.length) {
       status = 'stopped'
-      return { status: 'stopped', reason: `${changed.join(' and ')} changed since run ${RUN.runId} approved ${changed.length > 1 ? 'them' : 'it'}. A resume builds only what was approved — to build the new version, start a fresh run with approvedPlan: true.` }
+      const specPath = SPEC_DIR ? `${SPEC_DIR}/spec.md` : 'spec.md'
+      const go = changed.includes('plan.md')
+        ? 'A changed plan.md is not accepted on a resume — start a fresh run with approvedPlan: true.'
+        : `Read the change (git log -p -- ${specPath}), then either restore the file, or resume with acceptSpecChange: true to go on from it as it is now (its criteria are read again), or start a fresh run with approvedPlan: true.`
+      return { status: 'stopped', reason: `${changed.join(' and ')} changed since run ${RUN.runId} approved ${changed.length > 1 ? 'them' : 'it'}. A resume builds only what was approved. ${go}` }
     }
   }
 
@@ -4212,7 +4244,7 @@ ${asText(architecture)}`),
   // -------------------------------------------------------------------------
   const needsUx = reqs.surfaces.includes('frontend')
   if (!needsUx) log('no frontend surface — Design has nothing to do and is recorded empty')
-  const mockPath = handoffPath('mock.html')
+  const mockPath = SKIP_MOCK ? null : handoffPath('mock.html')
   if (needsUx) {
     const stop = missingInputs('Design', ['spec.md', 'plan.md'])
     if (stop) return stop
@@ -4228,7 +4260,9 @@ Specify every interactive state — initial, loading, empty, success, error, per
       { agentType: 'sdlc-suite:ux-designer', label: 'ux-spec', phase: 'Design', ...tier('design') },
     )
     const agents = [{ label: 'ux-spec', result: ux }]
-    if (!mockPath) {
+    if (SKIP_MOCK) {
+      log('args.skipMock — no static mock is built; builders get the UX spec only')
+    } else if (!mockPath) {
       log('no run directory — the static mock has nowhere to live and is skipped; builders get the UX spec only')
     } else if (ux) {
       const mock = await dispatch(
@@ -5119,6 +5153,14 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
   // Phase 6 — Readiness, on the readiness tier. Recommendation only, for a
   // HUMAN to approve. No deploy authority here.
   // -------------------------------------------------------------------------
+  // A recorded verdict was written from the results of the phases before it. When one of them ran again
+  // in this attempt (a repair round, CI, anything a resume re-executed), replaying it describes other
+  // work (or an accepted spec change: it judged the old criteria): mark it failed in the record and assess again. Nothing ran again: it is replayed as before.
+  if ((PHASE_EXECUTED || SPEC_CHANGE_ACCEPTED) && RUN && RUN.resumed && Object.prototype.hasOwnProperty.call(RUN.resumed, 'Readiness')) {
+    log('Readiness was recorded before a phase that ran again in this attempt — assessing it again')
+    await failRecordedPhase('Readiness', 'a phase before it ran again on a resume, so the recorded verdict describes other work')
+    delete RUN.resumed.Readiness
+  }
   const readinessArtifact = await runPhase('Readiness', null, async () => {
     const [readiness, docs] = await parallel([
       () =>
@@ -5233,7 +5275,7 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
     tiers: TIERS,
     // The files each stage handed the next. Only files confirmed on disk are
     // listed; a stage whose file is absent was handed the inline text instead.
-    handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT, approvedPlan: MODE_APPROVED },
+    handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT, approvedPlan: MODE_APPROVED, ...(SPEC_CHANGE_ACCEPTED ? { specChangeAccepted: SPEC_CHANGE_ACCEPTED } : {}) },
     // `confirmed` keeps every surviving finding, unverified ones and Nits
     // flagged, so a consumer that reads only this list still sees them — it is
     // NOT the count a refuter confirmed (that is findingCounts.confirmed).
