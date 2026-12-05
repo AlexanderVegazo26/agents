@@ -250,6 +250,9 @@ CHECKS: list[Check] = [
     _suite(".hermes/plugins/watch_video/test_watch_video.py",
            "watch_video URL/file intake with urlopen faked. Seen red by accepting YouTube URLs "
            "that carry userinfo."),
+    _suite("live-install/test_install.py",
+           "The link installer against a fake home and live checkout. Seen red by treating every "
+           "symlink as one of ours: a link to /usr/bin/env was then replaced instead of reported."),
     _suite(".hermes/plugins/intel/test_intel.py",
            "Hermes intel radar offline: connectors patched, model faked, store in a temp "
            "INTEL_HOME. Listed because every-test-file-is-run failed without it."),
