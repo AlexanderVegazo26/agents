@@ -1,7 +1,7 @@
 ---
 name: meeting-notes
 description: "Notes, decisions and actions from a call transcript. Turn a completed call transcript into structured notes (summary, decisions, action items with owners, open questions, follow-up draft) and update long-term memory. Use after a meeting ends or when the user asks for notes or a recap of a call."
-version: 1.2.0
+version: 1.2.1
 author: Hermes Agent
 license: MIT
 platforms: [linux]

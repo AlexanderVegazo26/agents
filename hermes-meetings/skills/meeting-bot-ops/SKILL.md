@@ -1,7 +1,7 @@
 ---
 name: meeting-bot-ops
 description: "Run the Vexa meeting bot: join, status, transcripts. Operate the self-hosted Vexa meeting bot: join meetings, check bot status, pull or search transcripts, read meeting chat, label meetings, stop bots. Use for anything involving the Hermes meeting-bot integration or a call Hermes should attend."
-version: 1.3.0
+version: 1.4.0
 author: Hermes Agent
 license: MIT
 platforms: [linux]
