@@ -974,10 +974,29 @@ process.stdout.write(JSON.stringify({ runId: run.runId, dir: run.dir, resumed: r
  * re-trip on the attempt it already recovered from.
  */
 async function recordPhase(title, artifact, nextPhase, failedLabels, carried) {
-  if (!RUN) return { tripped: false, entry: null }
   const failed = (failedLabels || []).map(label => ({
     label, agentType: AGENT_TYPES[label] || null, attempts: attemptsFor(label),
   }))
+  // NO RUN DIRECTORY: the breaker still applies. It used to return "not
+  // tripped" here, so the run whose recorder was lost — the run that most needs
+  // stopping, because whatever broke the recorder is usually what broke the
+  // agents (a stalled local model, a sleeping machine) — had no breaker at all
+  // and finished with every lens dead (smoke run, 2026-12-05). Only a trip is
+  // reported: with recording off, an unrecorded phase is the expected state.
+  if (!RUN) {
+    const count = failed.length + (carried && Array.isArray(carried.labels) ? carried.labels.length : 0)
+    const BREAKER_THRESHOLD_LOCAL = 3   // mirrors _failure.js BREAKER_THRESHOLD
+    if (count < BREAKER_THRESHOLD_LOCAL) return { tripped: false, entry: null }
+    log(`BREAKER TRIPPED in "${title}" (counted locally — this run has no run directory) — ${count} failure(s)`)
+    return { tripped: true, entry: {
+      gate: 'breaker.unrecorded',
+      actionWithheld: `continuing past phase "${title}" after ${count} failed agent(s)`,
+      whyGated: `${count} agent(s) in "${title}" returned no result, which reaches the breaker threshold; this run has no run directory, so the failures were counted in the workflow itself`,
+      prepared: 'the phase results are in this run\'s return value',
+      unblocks: `fix what made the agents fail (check that the model answers and the machine stayed awake), then re-run`,
+      authorizeBy: 'not an authorization gate — a run that could not do its work',
+    } }
+  }
   const r = await bridge('phase', `${REQUIRE_HEAD}const s = require(path.join(DIR, '_state.js'))
 const f = require(path.join(DIR, '_failure.js'))
 const run = s.openRun({ workflow: ${JSON.stringify(WORKFLOW)}, cwd: process.cwd(), resumeFrom: ${JSON.stringify(RUN.runId)} })
@@ -1616,6 +1635,18 @@ CLAIMED EVIDENCE: ${f.evidence}`),
   const survived = all.filter(f => !f.refuted)
   log(`${all.length} raw findings, ${survived.length} survived cross-check`)
 
+  // A lens that returned nothing reviewed nothing. Every lens is a required result: a failed one makes the
+  // run `incomplete` with a run.deliverableMissing gate naming it, and the summary says the change was NOT
+  // reviewed through that lens. Before 2026-12-05 a run whose four lenses all failed (a stalled local model)
+  // reported "No findings survived adversarial cross-check across 4 independent lenses" with status
+  // `completed`, and the orchestrator told the user the code was clean.
+  const failedLenses = [...new Set(reviewArtifact.failed || [])]
+  for (const label of failedLenses) requireResult(label, null)
+  const reviewedLenses = LENSES.map(l => l.key).filter(k => !failedLenses.includes(`review:${k}`))
+  const notReviewed = failedLenses.length
+    ? `NOT A CLEAN REVIEW: ${failedLenses.length} of ${LENSES.length} review lenses produced no result (${failedLenses.join(', ')}), so the change was not reviewed through ${failedLenses.length === 1 ? 'that lens' : 'those lenses'}. Re-run them before treating this change as reviewed.`
+    : null
+
   findingCounts = {
     confirmed: survived.length,
     refuted: all.length - survived.length,
@@ -1629,11 +1660,15 @@ CLAIMED EVIDENCE: ${f.evidence}`),
   }))
 
   if (!survived.length) {
-    status = 'completed'
+    status = 'completed' // finishRun lowers it to `incomplete` when a lens failed (REQUIRED_MISSING)
     return {
       target,
       findings: [],
-      summary: `No findings survived adversarial cross-check across ${LENSES.length} independent lenses. ${all.length} candidate findings were refuted.`,
+      lensesRun: reviewedLenses,
+      failedLenses,
+      summary: notReviewed
+        ? `${notReviewed} ${reviewedLenses.length ? `The ${reviewedLenses.length} lens(es) that ran (${reviewedLenses.join(', ')}) produced no surviving finding; ${all.length} candidate finding(s) were refuted.` : 'No lens ran, so there are no findings to report, which says nothing about the change.'}`
+        : `No findings survived adversarial cross-check across ${LENSES.length} independent lenses. ${all.length} candidate findings were refuted.`,
       refutedForAudit: all,
     }
   }
@@ -1671,7 +1706,9 @@ ${brief.text}`),
   status = 'completed'
   return {
     target,
-    lensesRun: LENSES.map(l => l.key),
+    lensesRun: reviewedLenses,
+    failedLenses,
+    ...(notReviewed ? { warning: notReviewed } : {}),
     findings: survived,
     report: requireResult('merge', agentResult(mergeArtifact, 'merge')),
     mergeHandoff: handoff,

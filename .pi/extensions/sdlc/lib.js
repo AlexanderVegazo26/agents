@@ -225,7 +225,7 @@ export function buildPtyInvocation(bin, extraArgs = [], platform = process.platf
   if (platform === 'darwin') return { file: 'script', args: ['-q', '/dev/null', '/bin/sh', '-c', cmd], dropped, cmd, env };
   return { file: 'script', args: ['-qec', cmd, '/dev/null'], dropped, cmd, env };
 }
-import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -551,13 +551,37 @@ export function isLocalModelArgs(extraArgs, env = process.env, defaultProvider =
 }
 
 /**
+ * A timeout that counts only time the machine is awake. A plain setTimeout counts wall-clock time, so a
+ * Mac that sleeps (a closed lid on battery, which no app can prevent) wakes with every limit already spent:
+ * on 2026-12-05 a review started at 03:12, the lid closed at 03:16, and at each brief wake the 1-hour
+ * session limits and the 2-hour queue cap fired on sessions that had run for minutes. This ticks every
+ * tickMs; a tick that arrives more than gapMs late means the process was frozen (sleep), and that gap is
+ * not counted. Returns { clear(), sleptMs() }.
+ */
+export function awakeTimer(ms, onFire, { tickMs = 5000, gapMs = 30000, now = Date.now } = {}) {
+  let last = now();
+  let awake = 0;
+  let slept = 0;
+  const iv = setInterval(() => {
+    const t = now();
+    const delta = t - last;
+    last = t;
+    if (delta > gapMs) slept += delta - tickMs;
+    awake += delta > gapMs ? tickMs : delta;
+    if (awake >= ms) { clearInterval(iv); onFire(); }
+  }, Math.max(1, Math.min(tickMs, Math.ceil(ms / 10))));
+  return { clear: () => clearInterval(iv), sleptMs: () => slept };
+}
+
+/**
  * Run fn in a local slot, waiting for one if all are busy. Each session already ends within its own timeout,
  * so the wait always ends, but a long queue can still hold a session for hours: PI_SDLC_LOCAL_QUEUE_MAX_MS
  * (default 2 hours) caps the wait, and a session that hits it fails as a spawn error (no pi run, no result)
  * instead of starting late. Every local session logs its wait and run time to sdlc-dispatch.log, so the
  * queue's cost is visible; a wait longer than PI_SDLC_LOCAL_QUEUE_WARN_MS (default 10 minutes) is flagged.
+ * The cap counts awake time only (awakeTimer): time the machine spent asleep never uses it up.
  */
-export async function withLocalSlot(isLocal, fn, env = process.env, slots = localSlots, log = dispatchLog) {
+export async function withLocalSlot(isLocal, fn, env = process.env, slots = localSlots, log = dispatchLog, timerOpts = undefined) {
   if (!isLocal) return fn();
   const limit = Math.max(1, Number(env.PI_SDLC_LOCAL_PARALLEL) || 1);
   const maxWait = Number(env.PI_SDLC_LOCAL_QUEUE_MAX_MS) > 0 ? Number(env.PI_SDLC_LOCAL_QUEUE_MAX_MS) : 2 * 60 * 60 * 1000;
@@ -570,12 +594,12 @@ export async function withLocalSlot(isLocal, fn, env = process.env, slots = loca
   else {
     ahead = slots.waiting.length + 1;
     const got = await new Promise((resolve) => {
-      const waiter = () => { clearTimeout(timer); resolve(true); };
-      const timer = setTimeout(() => {
+      const waiter = () => { timer.clear(); resolve(true); };
+      const timer = awakeTimer(maxWait, () => {
         const k = slots.waiting.indexOf(waiter);
         if (k >= 0) slots.waiting.splice(k, 1);
         resolve(false);
-      }, maxWait);
+      }, timerOpts);
       slots.waiting.push(waiter);
     });
     if (!got) {
@@ -658,23 +682,25 @@ function spawnPiOnce({ prompt, extraArgs = [], cwd, timeoutMs }) {
     let stderr = '';
     let timedOut = false;
     let firstByte = false;
-    const timer = setTimeout(() => {
+    // Awake time only: a session frozen by system sleep is not timed out on wake for time it never had.
+    const timer = awakeTimer(timeoutMs, () => {
       timedOut = true;
       killTree('SIGTERM');
       setTimeout(() => killTree('SIGKILL'), 5000).unref();
-    }, timeoutMs);
+    });
     child.stdout.on('data', (d) => {
       if (!firstByte) { firstByte = true; dbg('first-stdout', `pid=${child.pid} after=${Date.now() - t0}ms len=${d.length}`); }
       stdout += d;
     });
     child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (e) => {
-      clearTimeout(timer);
+      timer.clear();
       dbg('child-error', `pid=${child.pid} ${e.message}`);
       resolve({ exitCode: -1, stdout, stderr: stderr + String(e), timedOut: false, spawnError: true });
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
+      timer.clear();
+      if (timer.sleptMs() > 0) dispatchLog(`session pid=${child.pid}: the machine slept ${Math.round(timer.sleptMs() / 1000)}s during it; not counted against its ${Math.round(timeoutMs / 1000)}s limit`);
       // PTY output arrives CRLF-terminated and possibly ANSI-colored; the
       // direct pipe route is left untouched.
       const raw = usePty ? cleanOutput(stdout) : stdout;
@@ -990,6 +1016,77 @@ export function makeSandbox({ args, log = () => {}, agent, onUpdate = null }) {
   return context;
 }
 
+// ---------------------------------------------------------------------------
+// Bridge steps, run in the host
+// ---------------------------------------------------------------------------
+
+// A suite workflow reaches its run recorder, breaker and policy loader through "bridge" steps: an agent()
+// call whose prompt carries a script (or a data file) between markers, with instructions to write it, run
+// `node <file>` and relay stdout. Claude Code has no other way to give a sandboxed script that reach. Under
+// pi each such call was a whole model session, so when the local model stalled (2026-12-05: the Mac slept
+// overnight) the safeguards stalled with it: the run record was never opened, the breaker never ran, and a
+// run with every reviewer dead said "completed". The host can do the mechanical step itself, exactly as the
+// prompt describes it (and as _wiring.test.js does), with no model on the safety path. Only the suite's
+// shipped scripts run here (resolveWorkflowScript), so this grants nothing a transcriber would not have
+// done; the file must also lie under <cwd>/.claude/runs/, where every bridge step writes.
+// PI_SDLC_BRIDGE_VIA_MODEL=1 restores the old route.
+const BRIDGE_PROMPT_HEAD = 'Mechanical bridge step of an sdlc-suite workflow';
+const BRIDGE_DATA_RE = /--- BEGIN DATA ([^\n]+) ---\n([\s\S]*?)\n--- END DATA \1 ---/;
+const BRIDGE_SCRIPT_RE = /--- BEGIN ([^\n]+) ---\n([\s\S]*?)\n--- END \1 ---/;
+
+export function isBridgeStep(prompt, opts) {
+  return String((opts && opts.label) || '').startsWith('bridge:') && String(prompt).startsWith(BRIDGE_PROMPT_HEAD);
+}
+
+/** Resolve a bridge path against cwd; null unless it lies inside <cwd>/.claude/runs/. */
+export function bridgeTarget(cwd, rel) {
+  const root = path.resolve(cwd, '.claude', 'runs');
+  const file = path.resolve(cwd, String(rel));
+  const inside = path.relative(root, file);
+  return inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? file : null;
+}
+
+/**
+ * Do one bridge step: write the DATA block, or write the script, run it with node and return its stdout.
+ * Returns the bridge schema's shape, { ok, result } or { ok: false, error }. Never throws.
+ */
+export async function runBridgeStep({ prompt, cwd, timeoutMs = 5 * 60 * 1000, nodeBin = process.execPath }) {
+  try {
+    const dm = String(prompt).match(BRIDGE_DATA_RE);
+    if (dm) {
+      const file = bridgeTarget(cwd, dm[1]);
+      if (!file) return { ok: false, error: `bridge data path is outside .claude/runs/: ${dm[1]}` };
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, dm[2], 'utf8');
+      return { ok: true, result: '{"ok":true}' };
+    }
+    const m = String(prompt).match(BRIDGE_SCRIPT_RE);
+    if (!m) return { ok: false, error: 'no bridge script between the markers' };
+    const file = bridgeTarget(cwd, m[1]);
+    if (!file) return { ok: false, error: `bridge script path is outside .claude/runs/: ${m[1]}` };
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, m[2], 'utf8');
+    return await new Promise((resolve) => {
+      let out = '';
+      let err = '';
+      let timedOut = false;
+      const child = spawn(nodeBin, [file], { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: nestedSessionEnv() });
+      const timer = awakeTimer(timeoutMs, () => { timedOut = true; child.kill('SIGKILL'); });
+      child.stdout.on('data', (d) => { out += d; });
+      child.stderr.on('data', (d) => { err += d; });
+      child.on('error', (e) => { timer.clear(); resolve({ ok: false, error: `could not run node: ${e.message}` }); });
+      child.on('close', (code) => {
+        timer.clear();
+        if (timedOut) resolve({ ok: false, error: `bridge step timed out after ${timeoutMs} ms` });
+        else if (code !== 0 || !out.trim()) resolve({ ok: false, error: (err || `exit ${code}, no output`).slice(-2000) });
+        else resolve({ ok: true, result: out });
+      });
+    });
+  } catch (e) {
+    return { ok: false, error: `bridge step failed in the host: ${e && e.message ? e.message : e}` };
+  }
+}
+
 /**
  * Run one workflow script in the sandbox.
  *
@@ -1016,7 +1113,14 @@ export async function runWorkflow({ anchor, scriptPath, args, log = () => {}, ag
   if (JSON.stringify(sandboxArgs) !== JSON.stringify(args ?? null)) {
     log(`resolved suite paths against ${anchor}: ${JSON.stringify(sandboxArgs)}`);
   }
-  const context = makeSandbox({ args: sandboxArgs, log, agent, onUpdate });
+  const viaModel = process.env.PI_SDLC_BRIDGE_VIA_MODEL === '1';
+  const hostAgent = async ({ prompt, opts }) => {
+    if (viaModel || !isBridgeStep(prompt, opts)) return agent({ prompt, opts });
+    const out = await runBridgeStep({ prompt, cwd: anchor });
+    if (!out.ok) log(`${opts.label}: bridge step failed in the host — ${String(out.error).split('\n')[0].slice(0, 300)}`);
+    return out;
+  };
+  const context = makeSandbox({ args: sandboxArgs, log, agent: hostAgent, onUpdate });
   const wrapped = `(async () => {\n${metaInfo.rest}\n})()`;
   let script;
   try {
@@ -1476,7 +1580,54 @@ return probes
     await slow;
     check('a wait over PI_SDLC_LOCAL_QUEUE_WARN_MS is flagged', slotLog.some((l) => l.includes('[slow queue')), slotLog.join(' | '));
   }
+  {
+    // A 10-minute jump in the clock (the machine slept) is not counted; awake time still is.
+    let offset = 0; let ticks = 0;
+    const now = () => Date.now() + offset;
+    const t0 = Date.now();
+    const fired = await new Promise((resolve) => {
+      const t = awakeTimer(120, () => resolve({ ms: Date.now() - t0, slept: t.sleptMs() }), { tickMs: 10, gapMs: 60, now: (() => { const f = () => { if (++ticks === 4) offset += 600000; return now(); }; return f; })() });
+    });
+    check('awakeTimer does not count a sleep gap, and still fires on awake time', fired.ms >= 100 && fired.ms < 2000 && fired.slept >= 590000, JSON.stringify(fired));
+    const plain = await new Promise((resolve) => { const s0 = Date.now(); awakeTimer(60, () => resolve(Date.now() - s0), { tickMs: 10, gapMs: 1000 }); });
+    check('awakeTimer without sleep fires after its time', plain >= 55 && plain < 1000, String(plain));
+    let cleared = false; const tc = awakeTimer(30, () => { cleared = true; }, { tickMs: 5 }); tc.clear();
+    await new Promise((r) => setTimeout(r, 80));
+    check('awakeTimer.clear stops it', cleared === false);
+  }
   check('nestedSessionEnv strips the parent\'s PTY arguments', nestedSessionEnv({ PI_SDLC_ARG_0: '--skill', PATH: '/bin' }).PI_SDLC_ARG_0 === undefined);
+
+  // Bridge steps run in the host, with no model, and only under .claude/runs/.
+  {
+    const head = 'Mechanical bridge step of an sdlc-suite workflow. Do it.\n\n';
+    check('isBridgeStep needs both the bridge label and the bridge prompt',
+      isBridgeStep(head, { label: 'bridge:open' }) && !isBridgeStep(head, { label: 'review:security' }) && !isBridgeStep('Review this.', { label: 'bridge:open' }));
+    check('bridgeTarget keeps a path inside .claude/runs', bridgeTarget(dir, '.claude/runs/r1/bridge/open-1.cjs') === path.join(dir, '.claude/runs/r1/bridge/open-1.cjs'));
+    check('bridgeTarget refuses a path outside .claude/runs', bridgeTarget(dir, '.claude/runs/../../evil.cjs') === null && bridgeTarget(dir, '/tmp/evil.cjs') === null && bridgeTarget(dir, '.claude/runs') === null);
+    const data = await runBridgeStep({ cwd: dir, prompt: `${head}--- BEGIN DATA .claude/runs/r1/x.data-0.hex ---\nabcdef\n--- END DATA .claude/runs/r1/x.data-0.hex ---` });
+    check('a bridge DATA step writes its file and runs nothing', data.ok && fs2.readFileSync(path.join(dir, '.claude/runs/r1/x.data-0.hex'), 'utf8') === 'abcdef', JSON.stringify(data));
+    const ran = await runBridgeStep({ cwd: dir, prompt: `${head}--- BEGIN .claude/runs/r1/s.cjs ---\nprocess.stdout.write(JSON.stringify({ cwd: process.cwd() }))\n--- END .claude/runs/r1/s.cjs ---` });
+    check('a bridge script step runs under node in cwd and relays stdout', ran.ok && JSON.parse(ran.result).cwd === realpathSync(dir), JSON.stringify(ran));
+    const bad = await runBridgeStep({ cwd: dir, prompt: `${head}--- BEGIN .claude/runs/r1/f.cjs ---\nprocess.stderr.write('boom'); process.exit(1)\n--- END .claude/runs/r1/f.cjs ---` });
+    check('a failing bridge script returns ok=false with its stderr', bad.ok === false && /boom/.test(bad.error), JSON.stringify(bad));
+    const out = await runBridgeStep({ cwd: dir, prompt: `${head}--- BEGIN ../evil.cjs ---\nprocess.stdout.write('{}')\n--- END ../evil.cjs ---` });
+    check('a bridge script outside .claude/runs is refused and not written', out.ok === false && !fs2.existsSync(path.join(dir, '..', 'evil.cjs')), JSON.stringify(out));
+    const slow = await runBridgeStep({ cwd: dir, timeoutMs: 300, prompt: `${head}--- BEGIN .claude/runs/r1/slow.cjs ---\nsetTimeout(() => {}, 60000)\n--- END .claude/runs/r1/slow.cjs ---` });
+    check('a hung bridge script is killed at its timeout', slow.ok === false && /timed out/.test(slow.error), JSON.stringify(slow));
+    // runWorkflow sends bridge steps to the host and everything else to the agent.
+    const bwPath = path.join(wfDir, 'bridgewf.js');
+    fs2.writeFileSync(bwPath, `export const meta = { name: 'bridgewf', phases: [] }
+const b = await agent('Mechanical bridge step of an sdlc-suite workflow.\\n--- BEGIN .claude/runs/bw.cjs ---\\nprocess.stdout.write("{\\\\"hi\\\\":1}")\\n--- END .claude/runs/bw.cjs ---', { label: 'bridge:test' })
+const a = await agent('review this', { label: 'review:x' })
+return { b, a }
+`);
+    const seen = [];
+    const bw = await runWorkflow({ anchor: dir, scriptPath: bwPath, args: {}, suiteRoot: dir,
+      agent: async ({ opts }) => { seen.push(opts.label); return 'agent-answer'; } });
+    check('runWorkflow runs a bridge step in the host and nothing else there',
+      bw.ok && bw.result.b && bw.result.b.ok === true && bw.result.b.result === '{"hi":1}' && bw.result.a === 'agent-answer' && seen.join() === 'review:x',
+      JSON.stringify({ bw, seen }));
+  }
 
   fs2.rmSync(dir, { recursive: true, force: true });
 
