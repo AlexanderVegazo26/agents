@@ -13,7 +13,7 @@ A software-development-lifecycle (SDLC) agent suite: specialist agents, the skil
 | `.kimi-code/` | 25 | 75 | 6 | — |
 | `.copilot/` | 25 | 67 | — | — |
 | `.codex/` | 25 | 67 | — | — |
-| `.agents/` | — | 69 | — | — |
+| `.agents/` | — | 70 | — | — |
 | `.pi/` | — | — | — | 12 |
 | `.hermes/` | — | — | — | 11 |
 
