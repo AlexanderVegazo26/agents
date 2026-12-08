@@ -80,6 +80,9 @@ async function main() {
   // ---- Review + per-lens cross-check — no barrier, so a slow lens doesn't
   // gate a fast one (mirrors the original pipeline). ----
   phase('Review')
+  // A lens that returned nothing reviewed nothing: the run is then `incomplete`, never a clean review.
+  // Ported from sdlc-suite/workflows/independent-review.js (2026-12-05).
+  const failedLenses = []
   const perLens = await pipeline(
     LENSES,
     lens =>
@@ -87,6 +90,9 @@ async function main() {
         name: lens.name,
         schema: FINDINGS_SCHEMA,
         task: `Review ${target}. ${lens.brief}`,
+      }).then(r => {
+        if (r === null || r === undefined) failedLenses.push(`review:${lens.key}`)
+        return r
       }),
     // Cross-check immediately per lens.
     (result, lens) =>
@@ -119,12 +125,22 @@ CLAIMED EVIDENCE: ${f.evidence}`,
   const all = perLens.flat().filter(Boolean)
   const survived = all.filter(f => !f.refuted)
   log(`${all.length} raw findings, ${survived.length} survived cross-check`)
+  const reviewedLenses = LENSES.map(l => l.key).filter(k => !failedLenses.includes(`review:${k}`))
+  const status = failedLenses.length ? 'incomplete' : 'completed'
+  const notReviewed = failedLenses.length
+    ? `NOT A CLEAN REVIEW: ${failedLenses.length} of ${LENSES.length} review lenses produced no result (${failedLenses.join(', ')}), so the change was not reviewed through ${failedLenses.length === 1 ? 'that lens' : 'those lenses'}. Re-run them before treating this change as reviewed.`
+    : null
 
   if (!survived.length) {
     console.log(JSON.stringify({
       target,
+      status,
       findings: [],
-      summary: `No findings survived adversarial cross-check across ${LENSES.length} independent lenses. ${all.length} candidate findings were refuted.`,
+      lensesRun: reviewedLenses,
+      failedLenses,
+      summary: notReviewed
+        ? `${notReviewed} ${reviewedLenses.length ? `The ${reviewedLenses.length} lens(es) that ran (${reviewedLenses.join(', ')}) produced no surviving finding; ${all.length} candidate finding(s) were refuted.` : 'No lens ran, so there are no findings to report, which says nothing about the change.'}`
+        : `No findings survived adversarial cross-check across ${LENSES.length} independent lenses. ${all.length} candidate findings were refuted.`,
       refutedForAudit: all,
     }, null, 2))
     return
@@ -146,7 +162,7 @@ FINDINGS:
 ${JSON.stringify(survived, null, 2)}`,
   })
 
-  console.log(JSON.stringify({ target, lensesRun: LENSES.map(l => l.key), findings: survived, report: merged }, null, 2))
+  console.log(JSON.stringify({ target, status, lensesRun: reviewedLenses, failedLenses, ...(notReviewed ? { warning: notReviewed } : {}), findings: survived, report: merged }, null, 2))
 }
 
 main().catch(err => {

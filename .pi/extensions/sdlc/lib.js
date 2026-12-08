@@ -199,30 +199,33 @@ export function cleanOutput(text) {
  * ever touches the shell.
  */
 export function buildPtyInvocation(bin, extraArgs = [], platform = process.platform) {
-  // A flag and its value are kept or dropped TOGETHER. Before 2026-11-13 each
-  // token was filtered alone, so an unsafe model value left a bare `--model`
-  // in front of "$PI_SDLC_PROMPT" and pi took the prompt as the model name.
-  const safe = [];
+  // Every argument travels in its own environment variable (PI_SDLC_ARG_<n>), referenced in the command
+  // only as "$PI_SDLC_ARG_<n>", so the shell never parses a value and nothing has to be filtered. Until
+  // 2026-12-05 values were inlined after a shell-safety filter, which silently dropped any `--skill` path
+  // with a space or other character outside [A-Za-z0-9._-/]: on this route (node >= 26) a role then ran
+  // with `--no-skills` and lost the skill, while the direct route kept it. A value flag with no value is
+  // still dropped, because pi would take the prompt as its value. `dropped` counts those tokens.
+  const kept = [];
   let dropped = 0;
   for (let i = 0; i < extraArgs.length; i++) {
     const tok = String(extraArgs[i]);
-    const next = i + 1 < extraArgs.length ? String(extraArgs[i + 1]) : null;
-    const takesValue = VALUE_FLAGS.has(tok) || (tok.startsWith('-') && next !== null && !next.startsWith('-'));
-    const group = takesValue ? (next === null ? [tok] : [tok, next]) : [tok];
-    if (takesValue && next !== null) i++;
-    const complete = !takesValue || group.length === 2;
-    if (complete && group.every((a) => isSafeShellToken(a))) safe.push(...group);
-    else dropped += group.length;
+    if (VALUE_FLAGS.has(tok)) {
+      if (i + 1 >= extraArgs.length) { dropped++; continue; }
+      kept.push(tok, String(extraArgs[++i]));
+    } else kept.push(tok);
   }
-  const cmd = `exec "${"$PI_SDLC_BIN"}" ${PRINT_ARGS.join(' ')} ${safe.join(' ')} "${"$PI_SDLC_PROMPT"}"`;
+  const env = {};
+  kept.forEach((a, k) => { env[`PI_SDLC_ARG_${k}`] = a; });
+  const refs = kept.map((_, k) => `"$PI_SDLC_ARG_${k}"`).join(' ');
+  const cmd = `exec "${"$PI_SDLC_BIN"}" ${PRINT_ARGS.join(' ')}${refs ? ` ${refs}` : ''} "${"$PI_SDLC_PROMPT"}"`;
   // macOS ships BSD script, which has no -c: it takes the command after the
   // typescript file instead, and already exits with the child's status.
   // Without this branch every dispatch on macOS + node >= 26 failed with
   // "script: illegal option -- c" (the util-linux form below).
-  if (platform === 'darwin') return { file: 'script', args: ['-q', '/dev/null', '/bin/sh', '-c', cmd], dropped, cmd };
-  return { file: 'script', args: ['-qec', cmd, '/dev/null'], dropped, cmd };
+  if (platform === 'darwin') return { file: 'script', args: ['-q', '/dev/null', '/bin/sh', '-c', cmd], dropped, cmd, env };
+  return { file: 'script', args: ['-qec', cmd, '/dev/null'], dropped, cmd, env };
 }
-import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -385,7 +388,8 @@ export function nestedSessionEnv(base = process.env) {
   const env = { ...base };
   const stripped = [];
   for (const key of Object.keys(env)) {
-    if (key.startsWith('PI_SESSION') || key === 'PI_CODING_AGENT') {
+    // PI_SDLC_ARG_<n>: the parent's own PTY arguments (buildPtyInvocation), not meant for its children.
+    if (key.startsWith('PI_SESSION') || key === 'PI_CODING_AGENT' || key.startsWith('PI_SDLC_ARG_')) {
       delete env[key];
       stripped.push(key);
     }
@@ -410,7 +414,47 @@ export function nestedSessionEnv(base = process.env) {
  * Applied in spawnPi only, never in runAgent: the Hermes port injects its own
  * spawner through runAgent's `_spawn` and keeps its own model translation.
  */
+/**
+ * The whole model config: { tiers, agents, parallel }. `tiers` maps the agent files' tier names (opus,
+ * sonnet, ...) to models; `agents` maps one agent (by bare name, e.g. "code-reviewer") to a model and wins
+ * over its tier; `parallel` gives a local provider its own number of concurrent sessions, e.g.
+ * { "ollama-reviewers": 4 } for a second Ollama server that serves one small model to several sessions;
+ * `workflows` scopes agent overrides to one workflow: { "independent-review": { "agents": {...} } } moves
+ * those agents only when that workflow dispatches them, so a small reviewer model for a quick review does
+ * not also review a feature build or a release. PI_SDLC_AGENT_MODELS=0 turns every agent override off.
+ * A file with no `tiers` key is read as a bare tier map (the original format).
+ */
+export function loadModelConfig(env = process.env, home = os.homedir()) {
+  const empty = { tiers: {}, agents: {}, parallel: {}, workflows: {} };
+  const obj = readModelFile(env, home);
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return empty;
+  const models = (m) => (m && typeof m === 'object' && !Array.isArray(m)
+    ? Object.fromEntries(Object.entries(m).filter(([k, v]) => !k.startsWith('$') && typeof v === 'string' && isSafeShellToken(v)))
+    : {});
+  const parallel = obj.parallel && typeof obj.parallel === 'object' && !Array.isArray(obj.parallel)
+    ? Object.fromEntries(Object.entries(obj.parallel).filter(([k, v]) => !k.startsWith('$') && Number.isInteger(v) && v >= 1 && v <= 16))
+    : {};
+  const workflows = {};
+  if (obj.workflows && typeof obj.workflows === 'object' && !Array.isArray(obj.workflows)) {
+    for (const [w, v] of Object.entries(obj.workflows)) {
+      if (!w.startsWith('$') && v && typeof v === 'object' && v.enabled !== false) workflows[w] = { agents: models(v.agents) };
+    }
+  }
+  return { tiers: models(obj.tiers && typeof obj.tiers === 'object' ? obj.tiers : obj), agents: models(obj.agents), parallel, workflows };
+}
+
+/** The agent overrides that apply in this workflow: its own block over the global `agents`. */
+export function agentModelsFor(config, workflow, env = process.env) {
+  if (env.PI_SDLC_AGENT_MODELS === '0') return {};
+  const scoped = workflow && config.workflows[workflow] ? config.workflows[workflow].agents : {};
+  return { ...config.agents, ...scoped };
+}
+
 export function loadModelMap(env = process.env, home = os.homedir()) {
+  return loadModelConfig(env, home).tiers;
+}
+
+function readModelFile(env, home) {
   const raw = env.PI_SDLC_MODEL_MAP;
   try {
     let src;
@@ -420,20 +464,26 @@ export function loadModelMap(env = process.env, home = os.homedir()) {
       const file = raw || path.join(env.PI_HOME || path.join(home, '.pi', 'agent'), 'sdlc-models.json');
       if (!existsSync(file)) {
         if (raw) dbg('loadModelMap', `PI_SDLC_MODEL_MAP points at a missing file: ${file}`);
-        return {};
+        return null;
       }
       src = readFileSync(file, 'utf8');
     }
-    const obj = JSON.parse(src);
-    const map = obj && typeof obj === 'object' && obj.tiers && typeof obj.tiers === 'object' ? obj.tiers : obj;
-    if (!map || typeof map !== 'object' || Array.isArray(map)) return {};
-    return Object.fromEntries(
-      Object.entries(map).filter(([k, v]) => !k.startsWith('$') && typeof v === 'string' && isSafeShellToken(v)),
-    );
+    return JSON.parse(src);
   } catch (e) {
     dbg('loadModelMap', `ignored: ${e && e.message}`);
-    return {};
+    return null;
   }
+}
+
+/** Put the agent's own model (config `agents`) in place of any --model; unchanged when it has none. */
+export function applyAgentModel(extraArgs, agentName, agents) {
+  const name = String(agentName || '').replace(/^.*:/, '');
+  if (!name || !Object.prototype.hasOwnProperty.call(agents || {}, name)) return [...extraArgs];
+  const out = [...extraArgs];
+  const i = out.indexOf('--model');
+  if (i >= 0 && i + 1 < out.length) out[i + 1] = agents[name];
+  else out.unshift('--model', agents[name]);
+  return out;
 }
 
 /** Rewrite the `--model` value through the map; everything else is untouched. */
@@ -494,6 +544,13 @@ function dispatchLog(line, env = process.env) {
  * `--model`, i.e. on pi's default model, and record it in sdlc-dispatch.log.
  * runAgent's own fallback only fires when the error text says "model", which
  * quota and rate-limit errors usually do not. `_once` is injectable for the selftest.
+ *
+ * Contract (shared with the Hermes runner's spawnHermes/spawnCmdc, which runAgent also accepts as `_spawn`):
+ * input { prompt, extraArgs, cwd, timeoutMs, skills? }; resolves, never rejects, with
+ * { exitCode, stdout, stderr, timedOut, spawnError, source? }. Both additions are optional, so other spawn
+ * functions stay valid unchanged: `skills` (role skill directories) is ignored by runtimes with no skill
+ * flags, and `source` ('final', 'final-thinking', 'unfinished', 'none' or 'raw') is set only by pi's JSON
+ * mode; runAgent treats a missing source as a normal final answer.
  */
 /**
  * Local model sessions take turns. Ollama serves one request at a time and keeps one model resident, so
@@ -503,29 +560,136 @@ function dispatchLog(line, env = process.env) {
  * PI_SDLC_LOCAL_PARALLEL sets the number of concurrent local sessions (default 1).
  */
 const localSlots = { active: 0, waiting: [] };
-export function isLocalModelArgs(extraArgs) {
-  const i = extraArgs.indexOf('--model');
-  return i < 0 || /^ollama\//.test(String(extraArgs[i + 1] || '')); // no --model: pi's default, the local model here
+// One queue per local provider: two local servers (the main Ollama and a reviewer server) do not wait on
+// each other. A pool's `limit` comes from the model config's `parallel`; without one, PI_SDLC_LOCAL_PARALLEL.
+const localPools = new Map();
+function poolFor(provider, parallel) {
+  const key = provider || '(default)';
+  if (!localPools.has(key)) localPools.set(key, key === 'ollama' || key === '(default)' ? localSlots : { active: 0, waiting: [] });
+  const pool = localPools.get(key);
+  pool.limit = parallel && parallel[key] ? parallel[key] : undefined;
+  return pool;
 }
-export async function withLocalSlot(isLocal, fn, env = process.env, slots = localSlots) {
+
+/** Providers that run on this machine. PI_SDLC_LOCAL_PROVIDERS (comma-separated) replaces the list. */
+function localProviders(env) {
+  return String(env.PI_SDLC_LOCAL_PROVIDERS || 'ollama,lmstudio,llamacpp,llama.cpp').split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * pi's default provider, from <pi agent dir>/settings.json `defaultProvider`; null when unknown. A session
+ * with no --model runs on it, so whether such a session is local depends on it, not on an assumption.
+ */
+export function piDefaultProvider(env = process.env, read = readFileSync) {
+  try {
+    const dir = env.PI_HOME || path.join(os.homedir(), '.pi', 'agent');
+    const p = JSON.parse(read(path.join(dir, 'settings.json'), 'utf8')).defaultProvider;
+    return typeof p === 'string' && p ? p : null;
+  } catch { return null; }
+}
+
+/**
+ * Whether a session with these args runs on a local model and must take a local slot. With --model, the
+ * provider prefix decides (`ollama/x` is local, `anthropic/x` is not). Without one, pi's default provider
+ * decides; when it cannot be read, the session counts as local, because queueing a cloud session costs only
+ * waiting time while running two local sessions at once swaps models and trips Ollama's load timeout.
+ */
+export function isLocalModelArgs(extraArgs, env = process.env, defaultProvider = piDefaultProvider) {
+  const p = providerOfArgs(extraArgs, env, defaultProvider);
+  return p === null || isLocalProvider(p, env);
+}
+
+/** A provider is local when it is in the list, or is one of them plus a suffix ("ollama-reviewers"). */
+function isLocalProvider(p, env) {
+  return localProviders(env).some((l) => p === l || p.startsWith(`${l}-`));
+}
+
+/** The provider a session with these args runs on: the --model prefix, else pi's default; null if unknown. */
+export function providerOfArgs(extraArgs, env = process.env, defaultProvider = piDefaultProvider) {
+  const i = extraArgs.indexOf('--model');
+  if (i >= 0) {
+    const model = String(extraArgs[i + 1] || '');
+    const slash = model.indexOf('/');
+    return slash > 0 ? model.slice(0, slash) : '';
+  }
+  return defaultProvider(env);
+}
+
+/**
+ * A timeout that counts only time the machine is awake. A plain setTimeout counts wall-clock time, so a
+ * Mac that sleeps (a closed lid on battery, which no app can prevent) wakes with every limit already spent:
+ * on 2026-12-05 a review started at 03:12, the lid closed at 03:16, and at each brief wake the 1-hour
+ * session limits and the 2-hour queue cap fired on sessions that had run for minutes. This ticks every
+ * tickMs; a tick that arrives more than gapMs late means the process was frozen (sleep), and that gap is
+ * not counted. Returns { clear(), sleptMs() }.
+ */
+export function awakeTimer(ms, onFire, { tickMs = 5000, gapMs = 30000, now = Date.now } = {}) {
+  let last = now();
+  let awake = 0;
+  let slept = 0;
+  const iv = setInterval(() => {
+    const t = now();
+    const delta = t - last;
+    last = t;
+    if (delta > gapMs) slept += delta - tickMs;
+    awake += delta > gapMs ? tickMs : delta;
+    if (awake >= ms) { clearInterval(iv); onFire(); }
+  }, Math.max(1, Math.min(tickMs, Math.ceil(ms / 10))));
+  return { clear: () => clearInterval(iv), sleptMs: () => slept };
+}
+
+/**
+ * Run fn in a local slot, waiting for one if all are busy. Each session already ends within its own timeout,
+ * so the wait always ends, but a long queue can still hold a session for hours: PI_SDLC_LOCAL_QUEUE_MAX_MS
+ * (default 2 hours) caps the wait, and a session that hits it fails as a spawn error (no pi run, no result)
+ * instead of starting late. Every local session logs its wait and run time to sdlc-dispatch.log, so the
+ * queue's cost is visible; a wait longer than PI_SDLC_LOCAL_QUEUE_WARN_MS (default 10 minutes) is flagged.
+ * The cap counts awake time only (awakeTimer): time the machine spent asleep never uses it up.
+ */
+export async function withLocalSlot(isLocal, fn, env = process.env, slots = localSlots, log = dispatchLog, timerOpts = undefined) {
   if (!isLocal) return fn();
-  const limit = Math.max(1, Number(env.PI_SDLC_LOCAL_PARALLEL) || 1);
-  if (slots.active >= limit) await new Promise((resolve) => slots.waiting.push(resolve));
-  slots.active++;
+  const limit = Math.max(1, Number(slots.limit) || Number(env.PI_SDLC_LOCAL_PARALLEL) || 1);
+  const maxWait = Number(env.PI_SDLC_LOCAL_QUEUE_MAX_MS) > 0 ? Number(env.PI_SDLC_LOCAL_QUEUE_MAX_MS) : 2 * 60 * 60 * 1000;
+  const warnAt = Number(env.PI_SDLC_LOCAL_QUEUE_WARN_MS) > 0 ? Number(env.PI_SDLC_LOCAL_QUEUE_WARN_MS) : 10 * 60 * 1000;
+  const t0 = Date.now();
+  let ahead = 0;
+  // A slot is handed straight from a finishing session to the first waiter (active stays counted), so a
+  // session arriving between the release and the waiter's wake-up cannot take it too.
+  if (slots.active < limit) slots.active++;
+  else {
+    ahead = slots.waiting.length + 1;
+    const got = await new Promise((resolve) => {
+      const waiter = () => { timer.clear(); resolve(true); };
+      const timer = awakeTimer(maxWait, () => {
+        const k = slots.waiting.indexOf(waiter);
+        if (k >= 0) slots.waiting.splice(k, 1);
+        resolve(false);
+      }, timerOpts);
+      slots.waiting.push(waiter);
+    });
+    if (!got) {
+      const msg = `waited ${Math.round((Date.now() - t0) / 1000)}s for a local model slot (PI_SDLC_LOCAL_QUEUE_MAX_MS=${maxWait}); not started`;
+      log(`local slot: ${msg}`, env);
+      return { exitCode: 1, stdout: '', stderr: msg, timedOut: false, spawnError: true };
+    }
+  }
+  const waited = Date.now() - t0;
+  const t1 = Date.now();
   try { return await fn(); } finally {
-    slots.active--;
     const next = slots.waiting.shift();
-    if (next) next();
+    if (next) next(); else slots.active--;
+    log(`local slot: waited ${Math.round(waited / 1000)}s (${ahead} ahead), ran ${Math.round((Date.now() - t1) / 1000)}s${waited > warnAt ? ` [slow queue: wait over ${Math.round(warnAt / 1000)}s]` : ''}`, env);
   }
 }
 
-export async function spawnPi({ prompt, extraArgs: requestedArgs = [], cwd, timeoutMs, skills = null, _once = spawnPiOnce, _env = process.env, _slots = localSlots }) {
-  const map = loadModelMap(_env);
+export async function spawnPi({ prompt, extraArgs: requestedArgs = [], cwd, timeoutMs, skills = null, agent = null, workflow = null, _once = spawnPiOnce, _env = process.env, _slots = null }) {
+  const config = loadModelConfig(_env);
   const skillArgs = Array.isArray(skills) ? ['--no-skills', ...skills.flatMap((d) => ['--skill', d])] : [];
-  const mappedArgs = applyModelMap(requestedArgs, map);
+  const mappedArgs = applyAgentModel(applyModelMap(requestedArgs, config.tiers), agent, agentModelsFor(config, workflow, _env));
   const extraArgs = [...mappedArgs, ...skillArgs];
   if (skillArgs.length) dbg('spawnPi', `skills: ${skills.length} (${skills.map((d) => path.basename(d)).join(', ')})`);
-  const once = (args) => withLocalSlot(isLocalModelArgs(args), () => _once({ prompt, extraArgs: args, cwd, timeoutMs }), _env, _slots);
+  const once = (args) => withLocalSlot(isLocalModelArgs(args, _env), () => _once({ prompt, extraArgs: args, cwd, timeoutMs }), _env,
+    _slots || poolFor(providerOfArgs(args, _env), config.parallel));
   const mapped = mappedArgs.join(' ') !== requestedArgs.join(' ');
   if (mapped) dbg('spawnPi', `model map: ${requestedArgs.join(' ')} -> ${mappedArgs.join(' ')}`);
   const run = await once(extraArgs);
@@ -560,7 +724,7 @@ function spawnPiOnce({ prompt, extraArgs = [], cwd, timeoutMs }) {
       droppedArgs = inv.dropped;
       file = inv.file;
       args = inv.args;
-      env = { ...nestedSessionEnv(), PI_SDLC_BIN: bin, PI_SDLC_PROMPT: prompt, NO_COLOR: '1' };
+      env = { ...nestedSessionEnv(), ...inv.env, PI_SDLC_BIN: bin, PI_SDLC_PROMPT: prompt, NO_COLOR: '1' };
     } else {
       file = bin;
       args = [...PRINT_ARGS, ...extraArgs, prompt];
@@ -584,23 +748,25 @@ function spawnPiOnce({ prompt, extraArgs = [], cwd, timeoutMs }) {
     let stderr = '';
     let timedOut = false;
     let firstByte = false;
-    const timer = setTimeout(() => {
+    // Awake time only: a session frozen by system sleep is not timed out on wake for time it never had.
+    const timer = awakeTimer(timeoutMs, () => {
       timedOut = true;
       killTree('SIGTERM');
       setTimeout(() => killTree('SIGKILL'), 5000).unref();
-    }, timeoutMs);
+    });
     child.stdout.on('data', (d) => {
       if (!firstByte) { firstByte = true; dbg('first-stdout', `pid=${child.pid} after=${Date.now() - t0}ms len=${d.length}`); }
       stdout += d;
     });
     child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (e) => {
-      clearTimeout(timer);
+      timer.clear();
       dbg('child-error', `pid=${child.pid} ${e.message}`);
       resolve({ exitCode: -1, stdout, stderr: stderr + String(e), timedOut: false, spawnError: true });
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
+      timer.clear();
+      if (timer.sleptMs() > 0) dispatchLog(`session pid=${child.pid}: the machine slept ${Math.round(timer.sleptMs() / 1000)}s during it; not counted against its ${Math.round(timeoutMs / 1000)}s limit`);
       // PTY output arrives CRLF-terminated and possibly ANSI-colored; the
       // direct pipe route is left untouched.
       const raw = usePty ? cleanOutput(stdout) : stdout;
@@ -660,7 +826,7 @@ export async function runAgent({ anchor, prompt, opts = {}, log = () => {}, time
   // field so only spawnPi turns it into pi flags; other runtimes' spawn functions ignore it.
   // PI_SDLC_ALL_SKILLS=1 restores pi's normal discovery.
   const skills = role && process.env.PI_SDLC_ALL_SKILLS !== '1' ? resolveSkillDirs(anchor, role.skills) : null;
-  const spawnOnce = (args) => _spawn({ prompt: full, extraArgs: args, cwd: anchor, timeoutMs, skills });
+  const spawnOnce = (args) => _spawn({ prompt: full, extraArgs: args, cwd: anchor, timeoutMs, skills, agent: role ? role.name : null, workflow: opts.workflow || null });
 
   let run = await spawnOnce(extra);
   if (run.exitCode !== 0 && role?.model && /model/i.test(`${run.stderr}\n${run.stdout}`)) {
@@ -916,6 +1082,77 @@ export function makeSandbox({ args, log = () => {}, agent, onUpdate = null }) {
   return context;
 }
 
+// ---------------------------------------------------------------------------
+// Bridge steps, run in the host
+// ---------------------------------------------------------------------------
+
+// A suite workflow reaches its run recorder, breaker and policy loader through "bridge" steps: an agent()
+// call whose prompt carries a script (or a data file) between markers, with instructions to write it, run
+// `node <file>` and relay stdout. Claude Code has no other way to give a sandboxed script that reach. Under
+// pi each such call was a whole model session, so when the local model stalled (2026-12-05: the Mac slept
+// overnight) the safeguards stalled with it: the run record was never opened, the breaker never ran, and a
+// run with every reviewer dead said "completed". The host can do the mechanical step itself, exactly as the
+// prompt describes it (and as _wiring.test.js does), with no model on the safety path. Only the suite's
+// shipped scripts run here (resolveWorkflowScript), so this grants nothing a transcriber would not have
+// done; the file must also lie under <cwd>/.claude/runs/, where every bridge step writes.
+// PI_SDLC_BRIDGE_VIA_MODEL=1 restores the old route.
+const BRIDGE_PROMPT_HEAD = 'Mechanical bridge step of an sdlc-suite workflow';
+const BRIDGE_DATA_RE = /--- BEGIN DATA ([^\n]+) ---\n([\s\S]*?)\n--- END DATA \1 ---/;
+const BRIDGE_SCRIPT_RE = /--- BEGIN ([^\n]+) ---\n([\s\S]*?)\n--- END \1 ---/;
+
+export function isBridgeStep(prompt, opts) {
+  return String((opts && opts.label) || '').startsWith('bridge:') && String(prompt).startsWith(BRIDGE_PROMPT_HEAD);
+}
+
+/** Resolve a bridge path against cwd; null unless it lies inside <cwd>/.claude/runs/. */
+export function bridgeTarget(cwd, rel) {
+  const root = path.resolve(cwd, '.claude', 'runs');
+  const file = path.resolve(cwd, String(rel));
+  const inside = path.relative(root, file);
+  return inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? file : null;
+}
+
+/**
+ * Do one bridge step: write the DATA block, or write the script, run it with node and return its stdout.
+ * Returns the bridge schema's shape, { ok, result } or { ok: false, error }. Never throws.
+ */
+export async function runBridgeStep({ prompt, cwd, timeoutMs = 5 * 60 * 1000, nodeBin = process.execPath }) {
+  try {
+    const dm = String(prompt).match(BRIDGE_DATA_RE);
+    if (dm) {
+      const file = bridgeTarget(cwd, dm[1]);
+      if (!file) return { ok: false, error: `bridge data path is outside .claude/runs/: ${dm[1]}` };
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, dm[2], 'utf8');
+      return { ok: true, result: '{"ok":true}' };
+    }
+    const m = String(prompt).match(BRIDGE_SCRIPT_RE);
+    if (!m) return { ok: false, error: 'no bridge script between the markers' };
+    const file = bridgeTarget(cwd, m[1]);
+    if (!file) return { ok: false, error: `bridge script path is outside .claude/runs/: ${m[1]}` };
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, m[2], 'utf8');
+    return await new Promise((resolve) => {
+      let out = '';
+      let err = '';
+      let timedOut = false;
+      const child = spawn(nodeBin, [file], { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: nestedSessionEnv() });
+      const timer = awakeTimer(timeoutMs, () => { timedOut = true; child.kill('SIGKILL'); });
+      child.stdout.on('data', (d) => { out += d; });
+      child.stderr.on('data', (d) => { err += d; });
+      child.on('error', (e) => { timer.clear(); resolve({ ok: false, error: `could not run node: ${e.message}` }); });
+      child.on('close', (code) => {
+        timer.clear();
+        if (timedOut) resolve({ ok: false, error: `bridge step timed out after ${timeoutMs} ms` });
+        else if (code !== 0 || !out.trim()) resolve({ ok: false, error: (err || `exit ${code}, no output`).slice(-2000) });
+        else resolve({ ok: true, result: out });
+      });
+    });
+  } catch (e) {
+    return { ok: false, error: `bridge step failed in the host: ${e && e.message ? e.message : e}` };
+  }
+}
+
 /**
  * Run one workflow script in the sandbox.
  *
@@ -942,7 +1179,15 @@ export async function runWorkflow({ anchor, scriptPath, args, log = () => {}, ag
   if (JSON.stringify(sandboxArgs) !== JSON.stringify(args ?? null)) {
     log(`resolved suite paths against ${anchor}: ${JSON.stringify(sandboxArgs)}`);
   }
-  const context = makeSandbox({ args: sandboxArgs, log, agent, onUpdate });
+  const viaModel = process.env.PI_SDLC_BRIDGE_VIA_MODEL === '1';
+  const hostAgent = async ({ prompt, opts }) => {
+    // The workflow's name rides along, so a model override scoped to this workflow applies to its agents only.
+    if (viaModel || !isBridgeStep(prompt, opts)) return agent({ prompt, opts: { ...(opts || {}), workflow: meta && meta.name ? String(meta.name) : null } });
+    const out = await runBridgeStep({ prompt, cwd: anchor });
+    if (!out.ok) log(`${opts.label}: bridge step failed in the host — ${String(out.error).split('\n')[0].slice(0, 300)}`);
+    return out;
+  };
+  const context = makeSandbox({ args: sandboxArgs, log, agent: hostAgent, onUpdate });
   const wrapped = `(async () => {\n${metaInfo.rest}\n})()`;
   let script;
   try {
@@ -1200,18 +1445,25 @@ return probes
   check('cleanOutput strips CRLF and ANSI', cleanOutput('PTY-OK\r\n') === 'PTY-OK\n' && cleanOutput('\x1b[31mred\x1b[0m line\r') === 'red line\n');
   const inv = buildPtyInvocation('/opt/pi/bin/pi', ['--model', 'sonnet', '--thinking', 'high'], 'linux');
   check('buildPtyInvocation uses script with a static command', inv.file === 'script' && inv.args[0] === '-qec' && inv.args[2] === '/dev/null');
-  check('buildPtyInvocation passes dynamic values via env', inv.args[1].includes('$PI_SDLC_BIN') && inv.args[1].includes('$PI_SDLC_PROMPT') && inv.args[1].includes('--model sonnet --thinking high'));
-  const inv2 = buildPtyInvocation('/opt/pi/bin/pi', ['--model', 'a b; rm'], 'linux');
-  check('buildPtyInvocation drops unsafe tokens', inv2.dropped === 2 && !inv2.args[1].includes('rm') && !inv2.args[1].includes('a b'));
-  // The flag goes with its value: a bare `--model` would take the prompt as the model.
-  check('buildPtyInvocation drops an unsafe value together with its flag', !inv2.args[1].includes('--model'), inv2.args[1]);
-  const inv3 = buildPtyInvocation('/opt/pi/bin/pi', ['--model', '$(x)', '--thinking', 'high'], 'linux');
-  check('buildPtyInvocation keeps the safe pair after a dropped one', inv3.dropped === 2 && /--no-session --thinking high "\$PI_SDLC_PROMPT"$/.test(inv3.args[1]), inv3.args[1]);
+  check('buildPtyInvocation passes dynamic values via env', inv.args[1].includes('$PI_SDLC_BIN') && inv.args[1].includes('$PI_SDLC_PROMPT') && inv.env.PI_SDLC_ARG_0 === '--model' && inv.env.PI_SDLC_ARG_1 === 'sonnet' && inv.env.PI_SDLC_ARG_3 === 'high');
+  const inv2 = buildPtyInvocation('/opt/pi/bin/pi', ['--model', 'a b; rm', '--skill', '/Users/x/My Skills/review'], 'linux');
+  check('buildPtyInvocation keeps every value, out of the shell text', inv2.dropped === 0 && !inv2.args[1].includes('rm') && !inv2.args[1].includes('My Skills')
+    && inv2.env.PI_SDLC_ARG_1 === 'a b; rm' && inv2.env.PI_SDLC_ARG_3 === '/Users/x/My Skills/review'
+    && /--no-session "\$PI_SDLC_ARG_0" "\$PI_SDLC_ARG_1" "\$PI_SDLC_ARG_2" "\$PI_SDLC_ARG_3" "\$PI_SDLC_PROMPT"$/.test(inv2.args[1]), inv2.args[1]);
   const inv4 = buildPtyInvocation('/opt/pi/bin/pi', ['--thinking'], 'linux');
-  check('buildPtyInvocation drops a value flag with no value', inv4.dropped === 1 && !inv4.args[1].includes('--thinking'), inv4.args[1]);
-  check('nodeNeedsPtySpawn is a boolean', typeof nodeNeedsPtySpawn() === 'boolean');
+  check('buildPtyInvocation drops a value flag with no value', inv4.dropped === 1 && Object.keys(inv4.env).length === 0 && /--no-session "\$PI_SDLC_PROMPT"$/.test(inv4.args[1]), inv4.args[1]);
+  {
+    // The real shell gets the exact arguments: run the command with a stand-in pi that prints its argv.
+    const echoBin = path.join(os.tmpdir(), `sdlc-argv-${process.pid}.sh`);
+    writeFileSync(echoBin, '#!/bin/sh\nfor a in "$@"; do printf "[%s]" "$a"; done\n', { mode: 0o755 });
+    const tricky = ['--skill', '/a b/$(touch nope)/"q"', '--model', "o'k;x"];
+    const invRun = buildPtyInvocation(echoBin, tricky, 'linux');
+    const out = spawnSync('/bin/sh', ['-c', invRun.cmd], { env: { ...invRun.env, PI_SDLC_BIN: echoBin, PI_SDLC_PROMPT: 'p r' }, encoding: 'utf8' }).stdout;
+    fs2.rmSync(echoBin, { force: true });
+    check('the PTY command passes tricky values to pi byte for byte', out.trim() === `[-p][--mode][json][--approve][--no-session][--skill][/a b/$(touch nope)/"q"][--model][o'k;x][p r]`, out);
+  }
   const invMac = buildPtyInvocation('/opt/pi/bin/pi', ['--model', 'sonnet'], 'darwin');
-  check('buildPtyInvocation uses the BSD script form on macOS', JSON.stringify(invMac.args.slice(0, 4)) === JSON.stringify(['-q', '/dev/null', '/bin/sh', '-c']) && invMac.args[4] === invMac.cmd && invMac.cmd.includes('--model sonnet'));
+  check('buildPtyInvocation uses the BSD script form on macOS', JSON.stringify(invMac.args.slice(0, 4)) === JSON.stringify(['-q', '/dev/null', '/bin/sh', '-c']) && invMac.args[4] === invMac.cmd && invMac.env.PI_SDLC_ARG_1 === 'sonnet');
   check('cleanOutput strips the BSD script EOF echo', cleanOutput('^D\x08\x08{"ok":1}\r\n') === '{"ok":1}\n' && cleanOutput('a ^D\x08\x08 b') === 'a ^D\x08\x08 b');
 
   // Nested sessions run in JSON mode; the answer is picked out of the event stream.
@@ -1323,13 +1575,13 @@ return probes
   const someDirs = resolveSkillDirs(dir, ['code-review-craft', 'qa-engineer', '../x', 'missing-skill'], { suiteRoot: SUITE_ROOT });
   check('resolveSkillDirs skips agents, unsafe and unknown names', someDirs.length === 1 && someDirs[0].endsWith(path.join('skills', 'code-review-craft')), JSON.stringify(someDirs));
   const skillCalls = [];
-  await spawnPi({ prompt: 'p', extraArgs: ['--thinking', 'low'], cwd: dir, timeoutMs: 1000, skills: ['/s/a', '/s/b'], _once: async ({ extraArgs }) => { skillCalls.push(extraArgs); return { exitCode: 0, stdout: 'ok' }; }, _env: { PI_SDLC_MODEL_MAP: '{}' } });
+  await spawnPi({ prompt: 'p', extraArgs: ['--thinking', 'low'], cwd: dir, timeoutMs: 1000, skills: ['/s/a', '/s/b'], _once: async ({ extraArgs }) => { skillCalls.push(extraArgs); return { exitCode: 0, stdout: 'ok' }; }, _env: { PI_SDLC_MODEL_MAP: '{}', PI_HOME: dir } });
   check('spawnPi turns skills into --no-skills plus one --skill each', JSON.stringify(skillCalls[0]) === JSON.stringify(['--thinking', 'low', '--no-skills', '--skill', '/s/a', '--skill', '/s/b']), JSON.stringify(skillCalls[0]));
   const noSkillCalls = [];
-  await spawnPi({ prompt: 'p', extraArgs: [], cwd: dir, timeoutMs: 1000, _once: async ({ extraArgs }) => { noSkillCalls.push(extraArgs); return { exitCode: 0, stdout: 'ok' }; }, _env: { PI_SDLC_MODEL_MAP: '{}' } });
+  await spawnPi({ prompt: 'p', extraArgs: [], cwd: dir, timeoutMs: 1000, _once: async ({ extraArgs }) => { noSkillCalls.push(extraArgs); return { exitCode: 0, stdout: 'ok' }; }, _env: { PI_SDLC_MODEL_MAP: '{}', PI_HOME: dir } });
   check('spawnPi without skills leaves discovery alone', noSkillCalls[0].length === 0);
   const ptySkill = buildPtyInvocation('/opt/pi/bin/pi', ['--no-skills', '--skill', '/s/a-b', '--skill', '/bad path'], 'linux');
-  check('PTY keeps --skill pairs and drops an unsafe one whole', /--no-skills --skill \/s\/a-b "\$PI_SDLC_PROMPT"$/.test(ptySkill.args[0] === '-qec' ? ptySkill.args[1] : ptySkill.args[4]) && ptySkill.dropped === 2, JSON.stringify(ptySkill));
+  check('PTY keeps every --skill path, spaces included', ptySkill.dropped === 0 && JSON.stringify(Object.values(ptySkill.env)) === JSON.stringify(['--no-skills', '--skill', '/s/a-b', '--skill', '/bad path']), JSON.stringify(ptySkill));
   const roleSpawn = [];
   const skillRoleDir = fs2.mkdtempSync(path.join(os.tmpdir(), 'sdlc-role-'));
   fs2.mkdirSync(path.join(skillRoleDir, '.claude', 'agents'), { recursive: true });
@@ -1347,21 +1599,152 @@ return probes
   fs2.rmSync(skillRoleDir, { recursive: true, force: true });
 
   // --- local sessions take turns
-  check('isLocalModelArgs: default and ollama/ are local, cloud is not', isLocalModelArgs([]) && isLocalModelArgs(['--model', 'ollama/x']) && !isLocalModelArgs(['--model', 'anthropic/claude-opus-5-5']));
+  const dp = (v) => () => v;
+  check('isLocalModelArgs: ollama/ is local, a cloud provider is not', isLocalModelArgs(['--model', 'ollama/x'], {}, dp('anthropic')) && !isLocalModelArgs(['--model', 'anthropic/claude-opus-5-5'], {}, dp('ollama')) && !isLocalModelArgs(['--model', 'sonnet'], {}, dp('ollama')));
+  check('isLocalModelArgs: no --model follows pi\'s default provider', isLocalModelArgs([], {}, dp('ollama')) && !isLocalModelArgs([], {}, dp('openai-codex')) && isLocalModelArgs([], {}, dp(null)));
+  check('isLocalModelArgs: PI_SDLC_LOCAL_PROVIDERS replaces the local list', isLocalModelArgs(['--model', 'vllm/x'], { PI_SDLC_LOCAL_PROVIDERS: 'vllm' }, dp(null)) && !isLocalModelArgs(['--model', 'ollama/x'], { PI_SDLC_LOCAL_PROVIDERS: 'vllm' }, dp(null)));
+  {
+    const home = fs2.mkdtempSync(path.join(os.tmpdir(), 'sdlc-pihome-'));
+    writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ defaultProvider: 'openai-codex', env: { SECRET: 'x' } }));
+    check('piDefaultProvider reads settings.json', piDefaultProvider({ PI_HOME: home }) === 'openai-codex' && piDefaultProvider({ PI_HOME: path.join(home, 'none') }) === null);
+    fs2.rmSync(home, { recursive: true, force: true });
+  }
+  const slotLog = [];
+  const noteSlot = (l) => slotLog.push(l);
   const slots = { active: 0, waiting: [] };
   let live = 0; let peak = 0;
   const job = async () => { live++; peak = Math.max(peak, live); await new Promise((r) => setTimeout(r, 20)); live--; return 1; };
-  await Promise.all([1, 2, 3].map(() => withLocalSlot(true, job, {}, slots)));
+  await Promise.all([1, 2, 3].map(() => withLocalSlot(true, job, {}, slots, noteSlot)));
   check('local sessions run one at a time by default', peak === 1 && slots.active === 0, String(peak));
   peak = 0;
-  await Promise.all([1, 2, 3].map(() => withLocalSlot(true, job, { PI_SDLC_LOCAL_PARALLEL: '2' }, slots)));
+  await Promise.all([1, 2, 3].map(() => withLocalSlot(true, job, { PI_SDLC_LOCAL_PARALLEL: '2' }, slots, noteSlot)));
   check('PI_SDLC_LOCAL_PARALLEL raises the limit', peak === 2, String(peak));
   peak = 0;
-  await Promise.all([1, 2, 3].map(() => withLocalSlot(false, job, {}, slots)));
+  await Promise.all([1, 2, 3].map(() => withLocalSlot(false, job, {}, slots, noteSlot)));
   check('cloud sessions are not limited', peak === 3, String(peak));
   peak = 0;
-  await Promise.allSettled([withLocalSlot(true, async () => { throw new Error('x'); }, {}, slots), withLocalSlot(true, job, {}, slots)]);
+  await Promise.allSettled([withLocalSlot(true, async () => { throw new Error('x'); }, {}, slots, noteSlot), withLocalSlot(true, job, {}, slots, noteSlot)]);
   check('a failed local session frees its slot', slots.active === 0 && slots.waiting.length === 0);
+  check('each local session logs its wait and run time', slotLog.some((l) => /^local slot: waited \d+s \(\d+ ahead\), ran \d+s/.test(l)), slotLog[0]);
+  {
+    // A session released while another arrives: the waiter gets the slot, the newcomer queues behind it.
+    const s2 = { active: 0, waiting: [] };
+    let live2 = 0; let peak2 = 0;
+    const j2 = async () => { live2++; peak2 = Math.max(peak2, live2); await new Promise((r) => setTimeout(r, 10)); live2--; };
+    const first = withLocalSlot(true, j2, {}, s2, noteSlot);
+    const second = withLocalSlot(true, j2, {}, s2, noteSlot);
+    await first;
+    const third = withLocalSlot(true, j2, {}, s2, noteSlot); // arrives right after the hand-off
+    await Promise.all([second, third]);
+    check('a released slot goes to the waiter, never to two sessions', peak2 === 1 && s2.active === 0, String(peak2));
+    const s3 = { active: 1, waiting: [] };
+    const capped = await withLocalSlot(true, j2, { PI_SDLC_LOCAL_QUEUE_MAX_MS: '30' }, s3, noteSlot);
+    check('a wait past PI_SDLC_LOCAL_QUEUE_MAX_MS fails as a spawn error and leaves the queue', capped.spawnError === true && /local model slot/.test(capped.stderr) && s3.waiting.length === 0 && s3.active === 1, JSON.stringify(capped));
+    slotLog.length = 0;
+    const s4 = { active: 1, waiting: [] };
+    const slow = withLocalSlot(true, j2, { PI_SDLC_LOCAL_QUEUE_WARN_MS: '5' }, s4, noteSlot);
+    setTimeout(() => { const n = s4.waiting.shift(); n(); }, 20);
+    await slow;
+    check('a wait over PI_SDLC_LOCAL_QUEUE_WARN_MS is flagged', slotLog.some((l) => l.includes('[slow queue')), slotLog.join(' | '));
+  }
+  {
+    // A 10-minute jump in the clock (the machine slept) is not counted; awake time still is.
+    let offset = 0; let ticks = 0;
+    const now = () => Date.now() + offset;
+    const t0 = Date.now();
+    const fired = await new Promise((resolve) => {
+      const t = awakeTimer(120, () => resolve({ ms: Date.now() - t0, slept: t.sleptMs() }), { tickMs: 10, gapMs: 60, now: (() => { const f = () => { if (++ticks === 4) offset += 600000; return now(); }; return f; })() });
+    });
+    check('awakeTimer does not count a sleep gap, and still fires on awake time', fired.ms >= 100 && fired.ms < 2000 && fired.slept >= 590000, JSON.stringify(fired));
+    const plain = await new Promise((resolve) => { const s0 = Date.now(); awakeTimer(60, () => resolve(Date.now() - s0), { tickMs: 10, gapMs: 1000 }); });
+    check('awakeTimer without sleep fires after its time', plain >= 55 && plain < 1000, String(plain));
+    let cleared = false; const tc = awakeTimer(30, () => { cleared = true; }, { tickMs: 5 }); tc.clear();
+    await new Promise((r) => setTimeout(r, 80));
+    check('awakeTimer.clear stops it', cleared === false);
+  }
+  check('nestedSessionEnv strips the parent\'s PTY arguments', nestedSessionEnv({ PI_SDLC_ARG_0: '--skill', PATH: '/bin' }).PI_SDLC_ARG_0 === undefined);
+
+  // Per-agent models and per-provider queues (the reviewer server).
+  {
+    const cfg = loadModelConfig({ PI_SDLC_MODEL_MAP: JSON.stringify({
+      tiers: { opus: 'ollama/big' },
+      agents: { 'code-reviewer': 'ollama-reviewers/small', bad: 'a; rm' },
+      parallel: { 'ollama-reviewers': 4, huge: 999, $c: 2 },
+    }) });
+    check('model config: tiers, agents and parallel are read; unsafe or out-of-range values dropped',
+      cfg.tiers.opus === 'ollama/big' && cfg.agents['code-reviewer'] === 'ollama-reviewers/small' && !('bad' in cfg.agents) &&
+      cfg.parallel['ollama-reviewers'] === 4 && !('huge' in cfg.parallel) && !('$c' in cfg.parallel), JSON.stringify(cfg));
+    check('an agent\'s own model replaces its tier model',
+      JSON.stringify(applyAgentModel(['--model', 'ollama/big', '--thinking', 'low'], 'sdlc-suite:code-reviewer', cfg.agents)) === JSON.stringify(['--model', 'ollama-reviewers/small', '--thinking', 'low']));
+    check('an agent with no --model still gets its own model; other agents are untouched',
+      applyAgentModel(['--thinking', 'low'], 'code-reviewer', cfg.agents)[1] === 'ollama-reviewers/small' &&
+      JSON.stringify(applyAgentModel(['--model', 'ollama/big'], 'architect', cfg.agents)) === JSON.stringify(['--model', 'ollama/big']));
+    check('a suffixed local provider (ollama-reviewers) is local; a cloud one is not',
+      isLocalModelArgs(['--model', 'ollama-reviewers/small'], {}) && !isLocalModelArgs(['--model', 'anthropic/x'], {}) && !isLocalModelArgs(['--model', 'ollamax/x'], {}));
+    // Four reviewer sessions run together while the main provider stays one at a time.
+    const mapFile = path.join(dir, 'models-parallel.json');
+    fs2.writeFileSync(mapFile, JSON.stringify({ tiers: {}, agents: { 'code-reviewer': 'ollama-reviewers/small' }, parallel: { 'ollama-reviewers': 4 } }));
+    let live = 0; let peakSmall = 0; let peakMain = 0; let liveMain = 0;
+    const fake = async ({ extraArgs }) => {
+      const small = extraArgs.includes('ollama-reviewers/small');
+      if (small) { live++; peakSmall = Math.max(peakSmall, live); } else { liveMain++; peakMain = Math.max(peakMain, liveMain); }
+      await new Promise((r) => setTimeout(r, 40));
+      if (small) live--; else liveMain--;
+      return { exitCode: 0, stdout: 'ok', stderr: '' };
+    };
+    const env = { PI_SDLC_MODEL_MAP: mapFile, PI_HOME: dir };
+    await Promise.all([
+      ...[1, 2, 3, 4].map(() => spawnPi({ prompt: 'p', extraArgs: ['--model', 'ollama/big'], agent: 'code-reviewer', _once: fake, _env: env })),
+      ...[1, 2].map(() => spawnPi({ prompt: 'p', extraArgs: ['--model', 'ollama/big'], agent: 'architect', _once: fake, _env: env })),
+    ]);
+    check('reviewer sessions share the reviewer server\'s 4 slots; the main server stays at 1',
+      peakSmall === 4 && peakMain === 1, JSON.stringify({ peakSmall, peakMain }));
+    // Scoped to one workflow: the same agent elsewhere keeps its tier model; a switch turns it all off.
+    const scoped = loadModelConfig({ PI_SDLC_MODEL_MAP: JSON.stringify({ tiers: {},
+      workflows: { 'independent-review': { agents: { 'code-reviewer': 'ollama-reviewers/small' } }, 'sdlc-feature': { enabled: false, agents: { 'code-reviewer': 'x/y' } } } }) });
+    const pick = (wf, env = {}) => applyAgentModel(['--model', 'ollama/big'], 'code-reviewer', agentModelsFor(scoped, wf, env))[1];
+    check('a workflow-scoped override applies in that workflow only',
+      pick('independent-review') === 'ollama-reviewers/small' && pick('release-readiness') === 'ollama/big' && pick(null) === 'ollama/big');
+    check('enabled:false and PI_SDLC_AGENT_MODELS=0 turn overrides off',
+      pick('sdlc-feature') === 'ollama/big' && pick('independent-review', { PI_SDLC_AGENT_MODELS: '0' }) === 'ollama/big');
+    const seenWf = [];
+    const wfPath = path.join(wfDir, 'wfname.js');
+    fs2.writeFileSync(wfPath, `export const meta = { name: 'independent-review', phases: [] }\nreturn await agent('review', { label: 'review:x' })\n`);
+    await runWorkflow({ anchor: dir, scriptPath: wfPath, args: {}, suiteRoot: dir, agent: async ({ opts }) => { seenWf.push(opts.workflow); return 'ok'; } });
+    check('runWorkflow tells each agent which workflow dispatched it', seenWf[0] === 'independent-review', JSON.stringify(seenWf));
+  }
+
+  // Bridge steps run in the host, with no model, and only under .claude/runs/.
+  {
+    const head = 'Mechanical bridge step of an sdlc-suite workflow. Do it.\n\n';
+    check('isBridgeStep needs both the bridge label and the bridge prompt',
+      isBridgeStep(head, { label: 'bridge:open' }) && !isBridgeStep(head, { label: 'review:security' }) && !isBridgeStep('Review this.', { label: 'bridge:open' }));
+    check('bridgeTarget keeps a path inside .claude/runs', bridgeTarget(dir, '.claude/runs/r1/bridge/open-1.cjs') === path.join(dir, '.claude/runs/r1/bridge/open-1.cjs'));
+    check('bridgeTarget refuses a path outside .claude/runs', bridgeTarget(dir, '.claude/runs/../../evil.cjs') === null && bridgeTarget(dir, '/tmp/evil.cjs') === null && bridgeTarget(dir, '.claude/runs') === null);
+    const data = await runBridgeStep({ cwd: dir, prompt: `${head}--- BEGIN DATA .claude/runs/r1/x.data-0.hex ---\nabcdef\n--- END DATA .claude/runs/r1/x.data-0.hex ---` });
+    check('a bridge DATA step writes its file and runs nothing', data.ok && fs2.readFileSync(path.join(dir, '.claude/runs/r1/x.data-0.hex'), 'utf8') === 'abcdef', JSON.stringify(data));
+    const ran = await runBridgeStep({ cwd: dir, prompt: `${head}--- BEGIN .claude/runs/r1/s.cjs ---\nprocess.stdout.write(JSON.stringify({ cwd: process.cwd() }))\n--- END .claude/runs/r1/s.cjs ---` });
+    check('a bridge script step runs under node in cwd and relays stdout', ran.ok && JSON.parse(ran.result).cwd === realpathSync(dir), JSON.stringify(ran));
+    const bad = await runBridgeStep({ cwd: dir, prompt: `${head}--- BEGIN .claude/runs/r1/f.cjs ---\nprocess.stderr.write('boom'); process.exit(1)\n--- END .claude/runs/r1/f.cjs ---` });
+    check('a failing bridge script returns ok=false with its stderr', bad.ok === false && /boom/.test(bad.error), JSON.stringify(bad));
+    const out = await runBridgeStep({ cwd: dir, prompt: `${head}--- BEGIN ../evil.cjs ---\nprocess.stdout.write('{}')\n--- END ../evil.cjs ---` });
+    check('a bridge script outside .claude/runs is refused and not written', out.ok === false && !fs2.existsSync(path.join(dir, '..', 'evil.cjs')), JSON.stringify(out));
+    const slow = await runBridgeStep({ cwd: dir, timeoutMs: 300, prompt: `${head}--- BEGIN .claude/runs/r1/slow.cjs ---\nsetTimeout(() => {}, 60000)\n--- END .claude/runs/r1/slow.cjs ---` });
+    check('a hung bridge script is killed at its timeout', slow.ok === false && /timed out/.test(slow.error), JSON.stringify(slow));
+    // runWorkflow sends bridge steps to the host and everything else to the agent.
+    const bwPath = path.join(wfDir, 'bridgewf.js');
+    fs2.writeFileSync(bwPath, `export const meta = { name: 'bridgewf', phases: [] }
+const b = await agent('Mechanical bridge step of an sdlc-suite workflow.\\n--- BEGIN .claude/runs/bw.cjs ---\\nprocess.stdout.write("{\\\\"hi\\\\":1}")\\n--- END .claude/runs/bw.cjs ---', { label: 'bridge:test' })
+const a = await agent('review this', { label: 'review:x' })
+return { b, a }
+`);
+    const seen = [];
+    const bw = await runWorkflow({ anchor: dir, scriptPath: bwPath, args: {}, suiteRoot: dir,
+      agent: async ({ opts }) => { seen.push(opts.label); return 'agent-answer'; } });
+    check('runWorkflow runs a bridge step in the host and nothing else there',
+      bw.ok && bw.result.b && bw.result.b.ok === true && bw.result.b.result === '{"hi":1}' && bw.result.a === 'agent-answer' && seen.join() === 'review:x',
+      JSON.stringify({ bw, seen }));
+  }
 
   fs2.rmSync(dir, { recursive: true, force: true });
 

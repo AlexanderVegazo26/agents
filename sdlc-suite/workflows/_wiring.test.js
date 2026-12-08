@@ -2157,6 +2157,122 @@ async function main() {
     }
   })
 
+  // ------------------------------------------------- failed lenses are not a clean review
+  console.log('\nindependent-review — a lens that returned nothing is not a clean review')
+
+  const allFailCwd = tmpdir('lensfail')
+  const allFailed = await runScript('independent-review.js', {
+    cwd: allFailCwd,
+    args: { target: 'the working tree', policy: POLICY_JSON },
+    onAgent: (prompt, opts) => {
+      const l = opts.label
+      if (l && l.startsWith('review:')) return null
+      return `stub for ${l}`
+    },
+  })
+
+  await test('every lens failed, with a run directory: the breaker stops the run, never "completed"', () => {
+    assert.ok(!allFailed.thrown, allFailed.thrown && allFailed.thrown.message)
+    assert.strictEqual(allFailed.result.status, 'stopped')
+    assert.ok(!/No findings survived/.test(JSON.stringify(allFailed.result)))
+  })
+
+  // The 2026-12-05 local run: the model stalled, and every bridge step was a session on that same model,
+  // so the run directory never opened, the breaker had nothing to count with, and the run reported
+  // "No findings survived ... across 4 lenses". The breaker must not depend on the bridge.
+  const deadLenses = (prompt, opts) => {
+    const l = opts.label
+    if (l && l.startsWith('review:')) return null
+    return `stub for ${l}`
+  }
+  const allFailNoRun = await runScript('independent-review.js', {
+    cwd: tmpdir('lensfail-norun'),
+    args: { target: 'the working tree', policy: POLICY_JSON },
+    noBridge: true,
+    onAgent: deadLenses,
+  })
+
+  await test('every lens failed and no bridge ran: the breaker still stops the run, counted locally', () => {
+    assert.ok(!allFailNoRun.thrown, allFailNoRun.thrown && allFailNoRun.thrown.message)
+    const r = allFailNoRun.result
+    assert.strictEqual(r.status, 'stopped', JSON.stringify(r).slice(0, 600))
+    assert.ok(!/No findings survived/.test(JSON.stringify(r)))
+    assert.ok(allFailNoRun.logs.some(l => /BREAKER TRIPPED .*no run directory/.test(l)), allFailNoRun.logs.join('\n'))
+    assert.ok(JSON.stringify(r.blockedGates || []).includes('breaker.unrecorded'), JSON.stringify(r.blockedGates))
+  })
+
+  // The run opened, then the model stalled: every later bridge step (phase record, close) is lost.
+  const allFailLostPhase = await runScript('independent-review.js', {
+    cwd: tmpdir('lensfail-lostphase'),
+    args: { target: 'the working tree', policy: POLICY_JSON },
+    tamperBridge: (label, out) => (label === 'bridge:open' || label.startsWith('bridge:policy') || label.startsWith('bridge:learnings')
+      ? out : { ok: false, error: 'the transcriber session timed out' }),
+    onAgent: deadLenses,
+  })
+
+  await test('every lens failed and the bridge died after the run opened: stopped, never "completed"', () => {
+    assert.ok(!allFailLostPhase.thrown, allFailLostPhase.thrown && allFailLostPhase.thrown.message)
+    const r = allFailLostPhase.result
+    assert.strictEqual(r.status, 'stopped', JSON.stringify(r).slice(0, 600))
+    assert.ok(!/No findings survived/.test(JSON.stringify(r)))
+    assert.ok(allFailLostPhase.logs.some(l => /BREAKER TRIPPED .*the phase record was lost/.test(l)), allFailLostPhase.logs.join('\n'))
+  })
+
+  const oneFailNoRun = await runScript('independent-review.js', {
+    cwd: tmpdir('lensfail1-norun'),
+    args: { target: 'the working tree', policy: POLICY_JSON },
+    noBridge: true,
+    onAgent: (prompt, opts) => {
+      const l = opts.label
+      if (l && l.startsWith('review:security')) return null
+      if (l && l.startsWith('review:')) return { findings: [] }
+      return `stub for ${l}`
+    },
+  })
+
+  await test('one lens failed and no bridge ran: incomplete, below the breaker, the summary names it', () => {
+    assert.ok(!oneFailNoRun.thrown, oneFailNoRun.thrown && oneFailNoRun.thrown.message)
+    const r = oneFailNoRun.result
+    assert.strictEqual(r.status, 'incomplete', r.summary)
+    assert.ok(/^NOT A CLEAN REVIEW: 1 of 4 review lenses produced no result/.test(r.summary), r.summary)
+    assert.deepStrictEqual(r.failedLenses, ['review:security'])
+    const gates = r.blockedGates.filter(g => g.gate === 'run.deliverableMissing').map(g => g.whyGated).join(' | ')
+    assert.ok(gates.includes('review:security'), gates)
+  })
+
+  const oneFailCwd = tmpdir('lensfail1')
+  const oneFailed = await runScript('independent-review.js', {
+    cwd: oneFailCwd,
+    args: { target: 'the working tree', policy: POLICY_JSON },
+    onAgent: (prompt, opts) => {
+      const l = opts.label
+      if (l && l.startsWith('review:security')) return null // the first attempt and its retry
+      if (l && l.startsWith('review:')) return { findings: [] }
+      return `stub for ${l}`
+    },
+  })
+
+  await test('one lens failed: incomplete, the summary names it and the lenses that ran', () => {
+    const r = oneFailed.result
+    assert.strictEqual(r.status, 'incomplete', r.summary)
+    assert.deepStrictEqual(r.failedLenses, ['review:security'])
+    assert.ok(!r.lensesRun.includes('security') && r.lensesRun.length === 3, JSON.stringify(r.lensesRun))
+    assert.ok(/NOT A CLEAN REVIEW: 1 of 4 .*\(review:security\)/.test(r.summary), r.summary)
+  })
+
+  const cleanCwd = tmpdir('lensclean')
+  const clean = await runScript('independent-review.js', {
+    cwd: cleanCwd,
+    args: { target: 'the working tree', policy: POLICY_JSON },
+    onAgent: (prompt, opts) => (opts.label && opts.label.startsWith('review:') ? { findings: [] } : `stub for ${opts.label}`),
+  })
+
+  await test('every lens ran with nothing found: still completed, "No findings survived"', () => {
+    assert.strictEqual(clean.result.status, 'completed')
+    assert.ok(/^No findings survived/.test(clean.result.summary), clean.result.summary)
+    assert.deepStrictEqual(clean.result.failedLenses, [])
+  })
+
   // --------------------------------------------------------------- CHG-22 crash
   console.log('\nCHG-22 — a crashed run still produces an outcome')
 

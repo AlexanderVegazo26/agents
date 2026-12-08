@@ -94,11 +94,18 @@ def main() -> int:
     all_findings = []
     refute_tasks = []
 
+    # A lens that failed or returned no parsable result reviewed nothing: the run is then "incomplete",
+    # never a clean review. Ported from sdlc-suite/workflows/independent-review.js (2026-12-05).
+    failed_lenses = []
     for result, lens in zip(review_results, LENSES):
         if not result.success:
+            failed_lenses.append(f"review:{lens['key']}")
             continue
         findings_data = extract_json(result.output)
-        if not findings_data or not findings_data.get("findings"):
+        if not findings_data:
+            failed_lenses.append(f"review:{lens['key']}")
+            continue
+        if not findings_data.get("findings"):
             continue
         for f in findings_data["findings"]:
             f["lens"] = lens["key"]
@@ -129,12 +136,30 @@ def main() -> int:
             survived.append(finding)
 
     log(f"{len(all_findings)} raw findings, {len(survived)} survived cross-check")
+    reviewed_lenses = [l["key"] for l in LENSES if f"review:{l['key']}" not in failed_lenses]
+    status = "incomplete" if failed_lenses else "completed"
+    not_reviewed = (
+        f"NOT A CLEAN REVIEW: {len(failed_lenses)} of {len(LENSES)} review lenses produced no result "
+        f"({', '.join(failed_lenses)}), so the change was not reviewed through "
+        f"{'that lens' if len(failed_lenses) == 1 else 'those lenses'}. Re-run them before treating this change as reviewed."
+    ) if failed_lenses else None
 
     if not survived:
+        if not_reviewed:
+            rest = (
+                f"The {len(reviewed_lenses)} lens(es) that ran ({', '.join(reviewed_lenses)}) produced no surviving finding; "
+                f"{len(all_findings)} candidate finding(s) were refuted."
+            ) if reviewed_lenses else "No lens ran, so there are no findings to report, which says nothing about the change."
+            summary = f"{not_reviewed} {rest}"
+        else:
+            summary = f"No findings survived adversarial cross-check across {len(LENSES)} independent lenses. {len(all_findings)} candidate findings were refuted."
         output = {
             "target": target,
+            "status": status,
             "findings": [],
-            "summary": f"No findings survived adversarial cross-check across {len(LENSES)} independent lenses. {len(all_findings)} candidate findings were refuted.",
+            "lensesRun": reviewed_lenses,
+            "failedLenses": failed_lenses,
+            "summary": summary,
             "refutedForAudit": [f for f, _ in all_findings],
         }
         print(json.dumps(output, indent=2, ensure_ascii=False))
@@ -156,7 +181,10 @@ def main() -> int:
 
     output = {
         "target": target,
-        "lensesRun": [l["key"] for l in LENSES],
+        "status": status,
+        "lensesRun": reviewed_lenses,
+        "failedLenses": failed_lenses,
+        **({"warning": not_reviewed} if not_reviewed else {}),
         "findings": survived,
         "report": merged,
     }

@@ -974,10 +974,29 @@ process.stdout.write(JSON.stringify({ runId: run.runId, dir: run.dir, resumed: r
  * re-trip on the attempt it already recovered from.
  */
 async function recordPhase(title, artifact, nextPhase, failedLabels, carried) {
-  if (!RUN) return { tripped: false, entry: null }
   const failed = (failedLabels || []).map(label => ({
     label, agentType: AGENT_TYPES[label] || null, attempts: attemptsFor(label),
   }))
+  // NO RUN DIRECTORY: the breaker still applies. It used to return "not
+  // tripped" here, so the run whose recorder was lost — the run that most needs
+  // stopping, because whatever broke the recorder is usually what broke the
+  // agents (a stalled local model, a sleeping machine) — had no breaker at all
+  // and finished with every lens dead (smoke run, 2026-12-05). Only a trip is
+  // reported: with recording off, an unrecorded phase is the expected state.
+  if (!RUN) {
+    const count = failed.length + (carried && Array.isArray(carried.labels) ? carried.labels.length : 0)
+    const BREAKER_THRESHOLD_LOCAL = 3   // mirrors _failure.js BREAKER_THRESHOLD
+    if (count < BREAKER_THRESHOLD_LOCAL) return { tripped: false, entry: null }
+    log(`BREAKER TRIPPED in "${title}" (counted locally — this run has no run directory) — ${count} failure(s)`)
+    return { tripped: true, entry: {
+      gate: 'breaker.unrecorded',
+      actionWithheld: `continuing past phase "${title}" after ${count} failed agent(s)`,
+      whyGated: `${count} agent(s) in "${title}" returned no result, which reaches the breaker threshold; this run has no run directory, so the failures were counted in the workflow itself`,
+      prepared: 'the phase results are in this run\'s return value',
+      unblocks: `fix what made the agents fail (check that the model answers and the machine stayed awake), then re-run`,
+      authorizeBy: 'not an authorization gate — a run that could not do its work',
+    } }
+  }
   const r = await bridge('phase', `${REQUIRE_HEAD}const s = require(path.join(DIR, '_state.js'))
 const f = require(path.join(DIR, '_failure.js'))
 const run = s.openRun({ workflow: ${JSON.stringify(WORKFLOW)}, cwd: process.cwd(), resumeFrom: ${JSON.stringify(RUN.runId)} })

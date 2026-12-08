@@ -27,7 +27,7 @@ const AGENT_GUIDELINES = [
 const WORKFLOW_GUIDELINES = [
   'Run a suite pipeline with `workflow`: pass the exact `scriptPath` and the `args` OBJECT from the command template — never a bare string.',
   'The `workflow` tool executes the script in the suite sandbox and returns the pipeline\'s final result. Report that result — do not re-derive or second-guess its classification, and do not add confidence the pipeline did not.',
-  'A workflow run reaches its run recorder, policy loader and learnings through bridge agents; do not create, edit or delete anything under .claude/runs/ yourself.',
+  'A workflow run reaches its run recorder, policy loader and learnings through bridge steps, which the extension runs itself (no model session); do not create, edit or delete anything under .claude/runs/ yourself.',
   'If the tool reports failure, relay the failure. Do not improvise a substitute run and do not report a result the pipeline did not produce.',
 ];
 
