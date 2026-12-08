@@ -10,6 +10,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -140,7 +141,8 @@ class CollectTests(Base):
         with mock.patch.object(src, "collect_rss", return_value=([item(1, "rss"), item(1, "rss")], ["rss:x: down"])), \
              mock.patch.object(src, "collect_hn", side_effect=RuntimeError("boom")), \
              mock.patch.object(src, "collect_github", return_value=([item(2, "github")], [])), \
-             mock.patch.object(src, "collect_arxiv", return_value=([], [])):
+             mock.patch.object(src, "collect_arxiv", return_value=([], [])), \
+             mock.patch.object(src, "collect_reddit", return_value=([], [])):
             r = eng.collect(self.store, self.cfg)
             again = eng.collect(self.store, self.cfg)
         self.assertEqual(r["stats"]["rss"]["new"], 1)
@@ -153,6 +155,157 @@ class CollectTests(Base):
             r = eng.collect(self.store, self.cfg, ["x"])
         self.assertEqual(r["stats"]["x"]["seen"], 0)
         self.assertTrue(any(f.startswith("x:") and "not connected" in f for f in r["failures"]), r["failures"])
+
+
+FAKE_MONID = r"""#!/usr/bin/env python3
+import json, os, sys
+log = os.environ["FAKE_MONID_LOG"]
+open(log, "a").write(json.dumps(sys.argv[1:]) + "\n")
+mode = os.environ.get("FAKE_MONID_MODE", "ok")
+if mode == "nokey":
+    print("monid-free: no Monid key", file=sys.stderr); sys.exit(2)
+if sys.argv[1] == "inspect":  # the real /free/reddit/search schema (cached 2026-12-08)
+    print(json.dumps({"provider": "sft", "input": {"body": {"type": "object", "required": ["query"],
+          "additionalProperties": False, "properties": {"query": {"type": "string"},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 10}}}, "bodyType": "json"}})); sys.exit(0)
+if sys.argv[3] != "--body":
+    print("wrong input location", file=sys.stderr); sys.exit(1)
+calls = sum(1 for l in open(log) if '"run"' in l)
+if mode == "quota" and calls > 2:
+    print("monid-free: refused: hourly free limit reached", file=sys.stderr); sys.exit(75)
+if mode == "runnokey":
+    print("monid-free: no Monid key", file=sys.stderr); sys.exit(2)
+if mode == "garbage":
+    print("<html>bad gateway</html>"); sys.exit(1)
+if mode == "failed":
+    print(json.dumps({"status": "FAILED", "runId": "r", "data": None, "error": {"source": "provider", "message": "x"}}))
+    sys.exit(1)
+q = json.loads(sys.argv[4])["query"]
+posts = [  # the live Monid shape: no permalink, author object, likes/comments, postedAt often null
+    {"id": f"{q}0", "url": f"https://github.com/acme/{q}", "author": {"handle": "u0", "displayName": None},
+     "title": f"{q} link post", "subreddit": "LocalLLaMA", "text": None, "likes": 0, "comments": 0, "postedAt": None},
+    {"id": f"{q}1", "url": f"https://www.reddit.com/r/LocalLLaMA/comments/{q}1/", "author": {"handle": "u1"},
+     "title": f"{q} self post", "subreddit": "LocalLLaMA", "text": "body", "likes": 11, "comments": 3,
+     "postedAt": "2026-12-01T10:00:00Z"},
+    {"id": f"{q}2", "url": f"https://i.redd.it/{q}2.png", "author": {"handle": "u2"}, "title": f"{q} image post",
+     "subreddit": "r/LocalLLaMA", "likes": 5, "comments": 1, "postedAt": None}]
+print(json.dumps({"status": "COMPLETED", "runId": "r", "data": {"query": q, "posts": posts}, "error": None}))
+"""
+
+
+class RedditTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        exe = Path(self.tmp.name) / "monid-free"
+        exe.write_text(FAKE_MONID)
+        exe.chmod(0o755)
+        self.log = Path(self.tmp.name) / "log"
+        self.p = mock.patch.object(src, "MONID_FREE", str(exe))
+        self.p.start()
+
+    def tearDown(self):
+        self.p.stop()
+        self.tmp.cleanup()
+
+    def run_with(self, mode, queries, per_query=3, max_calls=8, offset=0):
+        with mock.patch.dict(os.environ, {"FAKE_MONID_LOG": str(self.log), "FAKE_MONID_MODE": mode}):
+            os.environ.pop("INTEL_MONID_FREE", None)
+            return src.collect_reddit(queries, per_query, max_calls, offset)
+
+    def runs(self):
+        return [json.loads(l) for l in self.log.read_text().splitlines() if '"run"' in l]
+
+    def test_body_input_and_normalisation(self):
+        items, fails = self.run_with("ok", ["llama.cpp", "mcp"], per_query=3)
+        self.assertEqual(fails, [])
+        self.assertEqual(self.runs()[0][:3], ["run", "reddit/search", "--body"])
+        self.assertEqual(json.loads(self.runs()[0][3]), {"query": "llama.cpp", "limit": 3})
+        link, selfp, img = items[:3]
+        self.assertEqual(link["url"], "https://github.com/acme/llama.cpp")  # the linked resource
+        self.assertEqual(link["refs"], ["https://www.reddit.com/comments/llama.cpp0", "https://github.com/acme/llama.cpp"])
+        self.assertEqual(link["metrics"], {"score": 0, "comments": 0})  # zero is a value, not unknown
+        self.assertTrue(link["raw"]["undated"])
+        self.assertEqual(link["author"], "u0")
+        self.assertEqual(selfp["url"], "https://www.reddit.com/r/LocalLLaMA/comments/llama.cpp1")
+        self.assertEqual(selfp["published_at"][:10], "2026-12-01")
+        self.assertNotIn("undated", selfp["raw"])
+        self.assertEqual(img["url"], "https://www.reddit.com/comments/llama.cpp2")  # media is not a resource
+        self.assertEqual(img["raw"]["subreddit"], "r/LocalLLaMA")
+
+    def test_per_query_respects_schema_max(self):
+        self.run_with("ok", ["a"], per_query=25)
+        self.assertEqual(json.loads(self.runs()[0][3])["limit"], 10)
+
+    def test_call_cap_and_rotation(self):
+        qs = [f"q{i}" for i in range(10)]
+        self.run_with("ok", qs, max_calls=8, offset=7)
+        sent = [json.loads(r[3])["query"] for r in self.runs()]
+        self.assertEqual(sent, ["q7", "q8", "q9", "q0", "q1", "q2", "q3", "q4"])
+
+    def test_refusal_stops_remaining_queries(self):
+        items, fails = self.run_with("quota", ["a", "b", "c", "d"])
+        self.assertEqual(len(self.runs()), 3)  # third call refused, d never sent
+        self.assertEqual(len(items), 6)
+        self.assertTrue(fails and "limit" in fails[-1], fails)
+
+    def test_no_key_at_inspect_and_at_run(self):
+        for mode in ("nokey", "runnokey"):
+            self.log.unlink(missing_ok=True)
+            items, fails = self.run_with(mode, ["a", "b"])
+            self.assertEqual((items, len(fails)), ([], 1), mode)
+            self.assertIn("no Monid key", fails[0])
+        self.assertEqual(len(self.runs()), 1)  # runnokey: stopped after the first refused run
+
+    def test_failed_status_and_garbage_output_do_not_abort(self):
+        for mode in ("failed", "garbage"):
+            self.log.unlink(missing_ok=True)
+            items, fails = self.run_with(mode, ["a", "b"])
+            self.assertEqual((items, len(fails)), ([], 2), (mode, fails))
+        self.assertIn("FAILED", self.run_with("failed", ["a"])[1][0])
+
+    def test_timeout_stops_the_step(self):
+        real = src._monid
+        def fake(args, timeout=300):
+            if args[0] == "run":
+                raise subprocess.TimeoutExpired("monid-free", timeout)
+            return real(args, timeout)
+        with mock.patch.object(src, "_monid", side_effect=fake):
+            items, fails = self.run_with("ok", ["a", "b", "c"])
+        self.assertEqual(len(fails), 1)
+        self.assertIn("timed out", fails[0])
+
+    def test_live_monid_shape(self):
+        """Shape recorded from the real /free/reddit/search (provider sft) on 2026-12-08."""
+        data = {"query": "llama.cpp", "posts": [{"id": "1yaspvz", "url": "https://www.reddit.com/r/LocalLLaMA/comments/1yaspvz/",
+                "author": {"handle": "Gold-Produce9591", "displayName": None}, "title": "Is llama.cpp still worth using?",
+                "subreddit": "LocalLLaMA", "text": None, "likes": 42, "comments": 7, "postedAt": None, "thumbnailUrl": None}]}
+        it = [src._reddit_item(p, "q:x") for p in src._records(data)][0]
+        self.assertEqual((it["author"], it["raw"]["subreddit"], it["metrics"]), ("Gold-Produce9591", "r/LocalLLaMA",
+                         {"score": 42, "comments": 7}))
+        self.assertEqual((it["url"], it["external_id"], it["text"]),
+                         ("https://www.reddit.com/r/LocalLLaMA/comments/1yaspvz", "1yaspvz", ""))
+        self.assertEqual(src._query_param({"input": {"body": {"properties": {"query": {}, "limit": {"maximum": 10}},
+                                                               "required": ["query"]}}}), ("body", "query", "limit", 10))
+
+
+class RedditEngineTests(Base):
+    def test_engine_passes_one_query_per_topic_cap_and_rotation(self):
+        with mock.patch.object(src, "collect_reddit", return_value=([], [])) as cr:
+            eng.collect(self.store, self.cfg, ["reddit"])
+        qs, per_query, cap = cr.call_args.args
+        self.assertEqual(qs, [t["queries"][0] for t in self.cfg["topics"] if t.get("queries")])
+        self.assertEqual((per_query, cap), (self.cfg["per_query"], self.cfg["reddit"]["max_calls_per_collect"]))
+        self.assertIsInstance(cr.call_args.kwargs["offset"], int)
+
+    def test_triage_marks_undated_items(self):
+        it = item(1, "reddit", raw={"subreddit": "r/x", "undated": True})
+        self.store.upsert_item(it, None)
+        seen = []
+        def model(instruction, payload, tier):
+            seen.append(payload)
+            return {"items": []}
+        eng.triage(self.store, self.cfg, runner=model)
+        self.assertIn("UNDATED", seen[0])
 
 
 class TriageTests(Base):
@@ -328,6 +481,7 @@ class ToolWrapperTests(unittest.TestCase):
         self.assertEqual(b({"action": "search", "query": "mcp security"}), ["search", "mcp security"])
         self.assertEqual(b({"action": "explore", "topic": "local-llm", "max_minutes": 500})[:2], ["explore", "--topic"])
         self.assertIn("90", b({"action": "explore", "max_minutes": 500}))
+        self.assertEqual(b({"action": "collect", "sources": ["reddit", "hn"]})[-2:], ["--source", "reddit,hn"])
         self.assertEqual(b({"action": "x_finish", "redirect_url": "http://127.0.0.1:8765/callback?code=1"})[:2],
                          ["x", "finish"])
         for bad in ({"action": "search", "query": "--deep"}, {"action": "show", "id": "../../etc"},

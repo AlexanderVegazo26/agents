@@ -55,6 +55,7 @@ owner enables it. The "For You" feed has no official API: it is reported unsuppo
 
 ## Tuning
 
-Topics, feeds (any RSS/Atom URL, subreddit `.rss`, YouTube `feeds/videos.xml?channel_id=`), lenses,
+Topics, feeds (any RSS/Atom URL, YouTube `feeds/videos.xml?channel_id=`; subreddit `.rss` is blocked for
+scripts, so Reddit is the `reddit` source through `monid-free`, max 8 free calls per collect), lenses,
 model tiers and budgets live in `topics.json`; the owner's override is
 `~/.hermes/plugin-data/intel/topics.json`. Model choices are `llm-ask` tiers, local by default.
