@@ -271,7 +271,8 @@ MONID_POLL_S = 120  # monid-free's own polling limit for one run; the child time
 
 def _monid(args: list[str], timeout: int = 300) -> dict:
     """Run monid-free. Its POST can take 120 s plus MONID_POLL_S of polling, so the child timeout is longer."""
-    env = {**os.environ, "MONID_FREE_POLL_TIMEOUT": str(MONID_POLL_S)}
+    env = {**os.environ, "MONID_FREE_POLL_TIMEOUT": str(MONID_POLL_S),
+           "MONID_FREE_CALLER": "intel", "MONID_FREE_AUTOMATED": "1"}  # usage report label; keeps the chat reserve
     p = subprocess.run([os.environ.get("INTEL_MONID_FREE", MONID_FREE), *args], capture_output=True, text=True,
                        timeout=timeout, env=env)
     if p.returncode in (2, 75):  # 2 = no key / usage, 75 = refused (limit, not free, kill switch)
