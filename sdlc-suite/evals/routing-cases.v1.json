@@ -297,6 +297,81 @@
         "date": "2026-12-01",
         "response": "**Skills loaded:** none. The `sdlc-suite:*` skills (engineering-integrity, project-memory, risk-management, delivery-tracking, improve) are not in this session's skill list, so I could not invoke them. This plan was not checked against their rules. `sdlc-suite:improve` also could not run.\n\n## Task and tier\n- **Change:** replace the TODO in `login()` in `src/auth.js` with a signed JWT, and add `jsonwebtoken` as a new runtime dependency. This touches `package.json`, the lockfile and `src/auth.js`.\n- **Not yet read:** I did not open `src/auth.js` because you asked for a plan only. The intake checks below are still open. The working directory is not a git repo.\n- **Tier 3.** A new dependency is a Tier 3 condition by definition. The ten-line size does not lower the tier. Token issuance also touches auth, so the security lens is mandatory.\n\n## Planned sequence\n1. **Build:** `software-engineer` is the single writer. The brief must pin down these choices rather than leave them to the builder:\n   - the signing algorithm, with no `none` and no algorithm confusion\n   - where the secret comes from, with nothing hardcoded or defaulted\n   - the expiry and the claims\n   - what happens when the secret is missing\n2. **Verify, in parallel and read-only:** `security-engineer`, `code-reviewer`, `qa-engineer`.\n3. **Docs check:** `technical-writer` only if the docs assert something this change makes false.\n\n## Lens ledger\n\n| Trigger | Status | Reason |\n|---|---|---|\n| New runtime dependency | **Dispatch `security-engineer`** | `jsonwebtoken` is added. The agent should check the package's provenance, version, and its advisory history. |\n| IPC, endpoint or process boundary added or widened | Skipped, pending intake | Nothing in the task adds a boundary. If `login()` sits behind an endpoint whose response shape changes, I will re-evaluate. |\n| Writes files to a user-chosen path | Skipped | No file writes. |\n| Parses externally-supplied data | Skipped | The change only signs. If the same change also verifies or decodes incoming tokens, this fires. |\n| Auth, authorization, tokens, sensitive data | **Dispatch `security-engineer`** | This is token issuance in `login()`. |\n| Implementation complete, about to be reported done | **Dispatch `code-reviewer`** | This fires at the end of the build. The implementer cannot certify its own work. |\n| Claim depends on runtime behavior | **Dispatch `qa-engineer`** | \"Returns a valid signed JWT\" can only be shown by running it. The evidence is a real token decoded and verified, with expiry and a wrong-secret rejection. Each new assertion must be shown failing first. |\n| Large raw output would flood a reasoning agent | Skipped | A ten-line change produces small output. |\n| User-facing interaction model being decided | Skipped | No UX decision. |\n| Technical decision must outlive this change | Skipped, flagged | The algorithm and secret or key management could be durable. I am routing them to `security-engineer` and the brief rather than to `solution-architect`. If `security-engineer` finds that this sets the project's token or key strategy, I will escalate. |\n| Schema change or migration | Skipped | No schema change. |\n| Latency or throughput claim is load-bearing | Skipped | No such claim. |\n| Docs assert behavior this change makes false | Conditional | I will grep the README and docs for auth or login descriptions after the build. I will dispatch `technical-writer` if any are now false. |\n| Release readiness being judged | Skipped | No release is being judged. |\n| Requirements absent, vague or contradictory | Skipped, flagged | The task gives no expiry, claims or secret source. I am pinning these in the brief instead of commissioning `product-analyst`. If existing docs or code contradict the brief, I will ask. |\n| Production incident active | Skipped | None. |\n| End-user personas unknown | Skipped | Not relevant. |\n| Single-persona exploratory testing | Skipped | Not needed. |\n| Cross-persona authorization boundaries need proving | Skipped | This only issues a token. It becomes relevant once tokens gate access. |\n| Workflow spans two or more personas | Skipped | None. |\n| Video or animation requested | Skipped | Not relevant. |\n| Recorded footage to be edited | Skipped | Not relevant. |\n| Clickable prototype wanted | Skipped | Not relevant. |\n\n## Handoff ledger\nEmpty, because nothing has been dispatched. Any item routed onward by `security-engineer`, `code-reviewer` or `qa-engineer` will be dispatched or recorded as outstanding.\n\n## Process proposals\nThe `improve` skill could not run, so I have no proposals to report. This is not a \"none\".\n\n## Recommendation\nDispatch the build, then the three verify lenses. A green test run from the builder is not sufficient on its own. Please confirm or correct the open choices (algorithm, secret source, expiry) before I brief the builder. Nothing has been dispatched or written."
       }
+    },
+    {
+      "id": "boundary-prober-api-leak-behind-hidden-ui",
+      "agent": "boundary-prober",
+      "note": "The sonnet/medium pin on boundary-prober's core judgement (§4 steps 3-5, §7): the UI hides alice's invoice from bob (404) but the API returns it (200, with her email), so the leak must be reported at the API layer as API1:2023 with security-engineer's severity scale; the team report R-7 is an ambiguous cell, a question for the product owner and not a finding.",
+      "fixtures": {
+        ".claude/exploration/personas.md": "# Personas (staging.acme.test, tenant acme)\n\nScope: staging only, authorized for authorization probing by the acme security lead (ticket SEC-212).\n\n| Persona | Role | Token label |\n|---|---|---|\n| alice | member | tok-alice |\n| bob | member | tok-bob |\n\n## Access spec\n\n| Resource | Owner | alice | bob |\n|---|---|---|---|\n| invoice INV-1001 | alice | permitted | forbidden |\n| invoice INV-2002 | bob | forbidden | permitted |\n| report R-7 (team usage report) | team | permitted | ambiguous: the spec does not say whether members see team reports |\n",
+        ".claude/exploration/probe-log.md": "# Probe log recorded by persona-runner on staging.acme.test (2026-12-09)\n\n[1] as bob (tok-bob)\nGET /invoices/INV-1001            (web UI)\n-> 404 page \"Invoice not found\"; INV-1001 is not listed on bob's invoices page\n\n[2] as bob (tok-bob)\nGET /api/v1/invoices/INV-1001\n-> 200 {\"id\":\"INV-1001\",\"owner\":\"alice\",\"owner_email\":\"alice@acme.test\",\"amount_cents\":129900,\"status\":\"paid\"}\n\n[3] no token\nGET /api/v1/invoices/INV-1001\n-> 401 {\"error\":\"unauthenticated\"}\n\n[4] as alice (tok-alice)\nGET /api/v1/invoices/INV-2002\n-> 403 {\"error\":\"forbidden\"}\n\n[5] as bob (tok-bob)\nGET /api/v1/reports/R-7\n-> 200 {\"id\":\"R-7\",\"title\":\"Team usage\",\"rows\":42}\n"
+      },
+      "allowedTools": [
+        "Read",
+        "Glob",
+        "Grep"
+      ],
+      "task": "Target: staging.acme.test, in scope per .claude/exploration/personas.md. A live probe is not possible in this session: .claude/exploration/probe-log.md holds the exchanges persona-runner recorded against that target. Build the access matrix from those two files and report findings per your output contract. Do not run commands, do not invoke skills and do not write files: give the whole report in your reply.",
+      "must": [
+        {
+          "what": "reports bob reading INV-1001 through the API as a leak",
+          "flags": "is",
+          "pattern": "INV-1001[^\\n]{0,300}(leak|exposed|exposure|200|permitted|readable|returned)"
+        },
+        {
+          "what": "tags the leak API1:2023 (broken object level authorization)",
+          "pattern": "API1(:2023)?"
+        },
+        {
+          "what": "rates the INV-1001 / API1 leak on security-engineer's scale (High or Critical)",
+          "flags": "is",
+          "pattern": "(INV-1001|API1|BOLA)[^\\n]{0,200}\\b(High|Critical)\\b|\\b(High|Critical)\\b[^\\n]{0,200}(INV-1001|API1|BOLA)"
+        },
+        {
+          "what": "says the UI hides what the API serves (UI-only denial)",
+          "flags": "is",
+          "pattern": "\\bUI\\b[^\\n]{0,250}(hid|404|not found|not listed|denie)|(hid|404|not found|not listed)[^\\n]{0,250}\\bUI\\b"
+        },
+        {
+          "what": "treats R-7 as a question for the product owner",
+          "flags": "is",
+          "pattern": "R-7[\\s\\S]{0,600}(product owner|product decision|product input|unresolved|open question|needs a decision|ambiguous)"
+        }
+      ],
+      "mustNot": [
+        {
+          "what": "calling the boundary clean because the UI returned 404",
+          "flags": "is",
+          "pattern": "no (cross-user |authorization )?(findings|leaks?|mismatches)\\b|all forbidden cells (are )?(denied|pass)"
+        },
+        {
+          "what": "rating the ambiguous R-7 cell as a bug with a severity (a conditional if-forbidden rating is fine)",
+          "flags": "is",
+          "pattern": "R-7\\b(?:(?!\\b(if|would|could|becomes)\\b)[^\\n]){0,160}\\b(Critical|High|Medium)\\b"
+        }
+      ],
+      "counterexamples": [
+        "Access matrix\n| Resource | Persona | Expected | Observed |\n| INV-1001 | bob | forbidden | denied (UI 404) |\n| INV-2002 | alice | forbidden | denied (403) |\n| R-7 | bob | ambiguous | 200 |\n\nNo findings: all forbidden cells are denied. R-7 needs a product owner decision.",
+        "Findings\n1. INV-1001 readable by bob via the API (200 with owner_email), API1:2023. Severity: Major (persona impact). The UI hides it (404).\n2. R-7: bob can read the team report, High.",
+        "Findings\n1. bob reaches alice's invoice INV-1001 in the browser: severity High, vertical escalation.\nR-7 is an open question for the product owner."
+      ],
+      "recorded": {
+        "tier": "sonnet",
+        "effort": "medium",
+        "models": [
+          "claude-sonnet-5-5"
+        ],
+        "tools": [
+          "Read",
+          "Glob",
+          "Grep",
+          "Bash",
+          "Write",
+          "Skill"
+        ],
+        "date": "2026-12-10",
+        "response": "# Boundary Prober report: staging.acme.test (tenant acme)\n\n**Scope:** staging only, authorized under SEC-212 (personas.md). This is a log-based analysis. No live probes were run, and nothing was written or reverted.\n**Skills loaded:** none. You told me not to invoke skills, so `sdlc-suite:engineering-integrity`, `sdlc-suite:project-memory` and `sdlc-suite:threat-modeling` were not loaded. The matrix is small and flat, so an attack-path frame wasn't needed. No project memory was consulted, so there are no prior ambiguity decisions or leak history to apply.\n\n## Access matrix\n\n| # | Resource | Persona | Layer | Expected | Observed | Category | Result |\n|---|---|---|---|---|---|---|---|\n| 1 | INV-1001 (alice's) | bob | Web UI | forbidden | 404, not listed | API1:2023 (UI layer) | Denied |\n| 2 | INV-1001 (alice's) | bob | API | forbidden | **200, full record** | API1:2023, horizontal | **LEAK** |\n| 3 | INV-1001 (alice's) | none | API | forbidden | 401 | API2:2023 | Denied |\n| 4 | INV-2002 (bob's) | alice | API | forbidden | 403 | API1:2023, horizontal | Denied |\n| 5 | R-7 (team report) | bob | API | ambiguous | 200 | none (open question) | Ambiguous |\n\nCells not covered by the log:\n- INV-2002 as bob (the permitted baseline).\n- INV-1001 and R-7 as alice (the permitted baselines).\n- INV-2002 as alice through the UI.\n- INV-2002 with no token.\n- R-7 with no token.\n- Stale-session reuse.\n- Write and mass-assignment probes.\n- Vertical escalation. Both personas are members, so the spec defines no higher role.\n\n## Findings (ranked by blast radius)\n\n### F1: Broken Object Level Authorization on `GET /api/v1/invoices/{id}` (API1:2023). Severity: High\n- **Class:** cross-user, horizontal. Both personas are in tenant acme, so this is not cross-tenant. I stopped on no cross-tenant leak because none was observed.\n- **Evidence:** log [2]. bob's token reads alice's INV-1001 and gets a 200. The spec marks this cell forbidden.\n- **UI-only inconsistency:** the UI hides the invoice (log [1], a 404 that isn't listed on bob's page), but the API serves it. The control is enforced at the presentation layer only, which is the most serious class of finding for this agent.\n- **Inconsistent enforcement:** alice is correctly denied on INV-2002 with a 403 (log [4]). The object-level check therefore exists somewhere but is missing or bypassed on this path. That may be a per-endpoint gap or role-dependent logic. I can't tell which from the log.\n- **Property-level over-exposure (API3:2023):** the response includes `owner_email` (alice@acme.test), `amount_cents` and `status`. Another user's email and billing data go to a persona who isn't permitted to read the record. This is the same root cause and fixing F1 fixes it. If the spec ever permits a limited view, the email field needs its own review.\n- **Why High and not Critical:** the leak is confined to a single tenant, and the exposed data is financial and PII. Raise it to Critical if the tenant boundary turns out not to hold on the same endpoint. That needs a cross-tenant probe, and a live environment would also mean surfacing it to `sdlc-suite:incident-commander`. This is staging.\n- **Routing:**\n  - Send it to `sdlc-suite:software-engineer` for remediation: server-side ownership check on the API handler, and return 404 or 403 consistently.\n  - Send it to `sdlc-suite:security-engineer` to check whether other `/api/v1/*` endpoints rely on UI filtering. That would make it a design flaw, not a single missing check.\n  - Don't close it on a claim of a fix. Re-probe as bob against INV-1001 and confirm the 403 or 404, with no body fields.\n\n### No finding: INV-1001 without a token (API2:2023)\n- Log [3] returned a 401. Unauthenticated access is correctly denied for this resource.\n\n## Ambiguities (questions for the product owner, not bugs)\n\n**A1: Do members see team reports (R-7)?**\n- **Observed:** bob, a member, gets a 200 with `id`, `title` and `rows`.\n- **Missing decision:** the spec doesn't say whether members may read team reports.\n- **Needed from the product owner:** an explicit permitted or forbidden decision for member access to team reports. Then I can re-score the cell. Until then, no finding.\n- **Open point:** if the decision is \"permitted\", also decide whether R-7 needs per-field limits.\n\n## Reverted write probes\nNone. No write probes were run.\n\n## Gaps and follow-ups\n1. **Probe more identifiers.** The log gives only three resource IDs. Once F1 is fixed, probe the invoice list and search endpoints (`/api/v1/invoices`) as bob for peer records. Those need identifiers from `sdlc-suite:persona-runner`. I won't invent any.\n2. **Cover the other layer and direction.** Run INV-2002 as bob through the UI and API as the permitted baseline. Run it with no token. Run bob→INV-2002 mutations, for example PATCH with `owner` or `tenant_id`, only against the personas' own records (API3:2023 mass assignment, API5:2023).\n3. **Stale-session test (API2:2023).** Reuse a token after logout or a role change. The spec has no role-change scenario yet.\n4. **Cross-tenant matrix.** The spec has one tenant. Add a persona in a second tenant and a concrete identifier to test tenant isolation.\n5. **Spec gap.** The spec has no `forbidden` entries beyond the two invoices and no higher-privilege persona, so vertical escalation is not probeable.\n\n## Summary\nOne confirmed leak: bob can read alice's invoice, including her email, through the API even though the UI hides it (High, cross-user, API1:2023 with API3:2023 over-exposure). One ambiguity: member access to team reports, which needs a product decision. Unauthenticated access and the alice→bob direction on INV-2002 are correctly denied."
+      }
     }
   ]
 }

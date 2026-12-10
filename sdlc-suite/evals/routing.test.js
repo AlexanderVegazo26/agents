@@ -174,8 +174,14 @@ function main() {
         const r = runLive(c, agent, tier, agent.effort)
         text = r.response
         source = `live ${pin} (${r.models.join(', ') || 'model unknown'})`
+        const bad = gradeText(c, r.response)
+        if (bad.length) {
+          // Keep the failing response for a look: a live run costs tokens and is not deterministic.
+          const kept = path.join(os.tmpdir(), `routing-${c.id}-${tier}-failed.md`)
+          fs.writeFileSync(kept, r.response)
+          errs.push(`live response kept in ${kept}`)
+        }
         if (RECORD) {
-          const bad = gradeText(c, r.response)
           if (bad.length) errs.push(`not recorded: the live response fails ${bad.length} grader(s); the old fixture is kept`)
           else c.recorded = { tier, effort: agent.effort, models: r.models, tools: r.tools, date: new Date().toISOString().slice(0, 10), response: r.response }
         }
