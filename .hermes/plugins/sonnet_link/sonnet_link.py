@@ -189,8 +189,34 @@ def _check_port_number(port) -> int:
 
 def _listeners(port: int) -> list[str]:
     """Local addresses with a TCP listener on this port, as `ss` prints them."""
+    if shutil.which("ss") is None:  # minimal containers (act, slim images) ship no iproute2
+        return _proc_listeners(port)
     out = _run(["ss", "-Hltn", f"sport = :{port}"], timeout=10).stdout
     return [line.split()[3] for line in out.splitlines() if len(line.split()) >= 4]
+
+
+def _proc_listeners(port: int) -> list[str]:
+    """_listeners from /proc/net/tcp{,6} (state 0A = LISTEN), formatted like `ss`:
+    `127.0.0.1:4317`, `[::1]:4317`. The kernel prints addresses as hex in host order,
+    one 32-bit word at a time."""
+    found = []
+    for name, v6 in (("/proc/net/tcp", False), ("/proc/net/tcp6", True)):
+        try:
+            rows = Path(name).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            f = row.split()
+            if len(f) < 4 or f[3] != "0A":
+                continue
+            hexip, hexport = f[1].split(":")
+            if int(hexport, 16) != port:
+                continue
+            raw = bytes.fromhex(hexip)
+            raw = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4))
+            host = socket.inet_ntop(socket.AF_INET6 if v6 else socket.AF_INET, raw)
+            found.append(f"[{host}]:{port}" if v6 else f"{host}:{port}")
+    return found
 
 
 def _loopback_only(addrs: list[str]) -> bool:

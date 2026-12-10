@@ -49,6 +49,19 @@ const path = require('path')
 const vm = require('vm')
 const { execFileSync } = require('child_process')
 
+/**
+ * Whether a process still runs. A zombie (killed, not yet reaped) counts as gone: in a
+ * container whose PID 1 never reaps orphans (act's job container) a killed grandchild
+ * stays a zombie forever, and kill(pid, 0) still succeeds on it. Without /proc
+ * (macOS, Windows) kill(pid, 0) alone decides.
+ */
+function pidAlive(pid) {
+  try { process.kill(pid, 0) } catch (e) { return false }
+  let stat
+  try { stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8') } catch (e) { return true }
+  return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z'
+}
+
 const argv = process.argv.slice(2)
 const srcFlag = argv.indexOf('--src')
 const SRC = srcFlag >= 0 ? path.resolve(argv[srcFlag + 1]) : __dirname
@@ -4473,7 +4486,7 @@ async function main() {
     assert.ok(pid > 0)
     let alive = true
     for (let i = 0; i < 20 && alive; i++) {
-      try { process.kill(pid, 0); await new Promise(res => setTimeout(res, 100)) } catch (e) { alive = false }
+      if (pidAlive(pid)) await new Promise(res => setTimeout(res, 100)); else alive = false
     }
     assert.ok(!alive, `the command (pid ${pid}) is still running after the timeout`)
   })
@@ -4636,7 +4649,7 @@ async function main() {
   console.log('\nCI hardening — the launcher owns the deadline; a stale pid is never killed; the log is untrusted data')
   const cpm = require('child_process')
   const waitFor = async (fn, ms) => { const end = Date.now() + ms; for (;;) { const v = fn(); if (v) return v; if (Date.now() > end) return null; await new Promise(res => setTimeout(res, 100)) } }
-  const isAlive = pid => { try { process.kill(pid, 0); return true } catch (e) { return false } }
+  const isAlive = pidAlive
   const tryJson = p => { try { return readJson(p) } catch (e) { return null } }
   // Functions cut out of the workflow's source that need `require`, as the bridge steps they are pasted into have it.
   const withNode = fns => {

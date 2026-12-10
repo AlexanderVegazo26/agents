@@ -166,6 +166,23 @@ class Validation(Base):
         port = self.m._free_port(set())
         self.assertIn("nothing is listening", self.run_cli("up", "demo", f"--port={port}")["message"])
 
+    def test_proc_listeners_match_ss_for_loopback_wildcard_and_none(self):
+        local, wild, free = self.serve_http(), self.serve_http("0.0.0.0"), self.m._free_port(set())
+        want = {local: [f"127.0.0.1:{local}"], wild: [f"0.0.0.0:{wild}"], free: []}
+        for port, expected in want.items():
+            self.assertEqual(self.m._proc_listeners(port), expected, f"/proc/net/tcp listeners on {port}")
+            if self.m.shutil.which("ss"):
+                self.assertEqual(self.m._listeners(port), expected, f"ss listeners on {port}")
+        self.assertTrue(self.m._loopback_only(self.m._proc_listeners(local)))
+        self.assertFalse(self.m._loopback_only(self.m._proc_listeners(wild)), "0.0.0.0 must not pass as loopback")
+
+    def test_listeners_fall_back_to_proc_without_ss(self):
+        port = self.serve_http("0.0.0.0")
+        which = self.m.shutil.which
+        with mock.patch.object(self.m.shutil, "which", lambda n, *a, **kw: None if n == "ss" else which(n, *a, **kw)), \
+                mock.patch.object(self.m, "_run", side_effect=AssertionError("ss must not run when it is missing")):
+            self.assertEqual(self.m._listeners(port), [f"0.0.0.0:{port}"])
+
     def test_rejects_port_listening_beyond_loopback(self):
         port = self.serve_http("0.0.0.0")
         self.assertIn("127.0.0.1 only", self.run_cli("up", "demo", f"--port={port}")["message"])
