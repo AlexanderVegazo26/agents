@@ -11,6 +11,7 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Added
 
+- **`/sdlc-feature`: design-returned items are built or stop the run, and late findings get one extra round.** The ux-designer now returns what it cannot settle as `- **RET-n** — … | fix: … | criteria: AC-n | scope: within|changes`; an item with a fix inside the approved criteria goes into every builder's brief and the lenses' criteria, one whose fix changes scope stops the run before Build (`design.scopeChange`, not an authorization gate), an unbuilt one is `design.returned.unbuilt`. Opt-in `args.externalRound` (`findingsFile`, `fromCi`, `maxFindings`) gives findings that arrive after the repair loop one extra, separately capped, independently re-verified repair round against the approved plan, re-running `ciCommand` afterwards when `fromCi` is set; the 2-round repair cap and the plan pause are untouched. Not ported to `commandcode-suite/` or `.kimi-code/`, whose `sdlc-feature` has no repair loop, CI step or plan pause.
 - **`live-install/`**, a manifest and installer that point every service-visible link (Hermes skills, plugins and scripts, `llm-ask`, `~/.agents/skills`) at one stable checkout of `main`. `check` is a dry run.
 - **`session-distiller/`**, a standalone skill outside the generated trees. It
   records the shell commands of six agents, classifies sessions and turns
