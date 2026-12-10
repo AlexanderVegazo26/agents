@@ -189,6 +189,8 @@ Phases are sequential; agents within a phase run concurrently (`Promise.all` ove
 
 **3. `incident-commander` is deliberately not driven by a workflow in this port.** (In the Claude Code tree, `sdlc-maintain` dispatches it to write an incident record. It recommends a mitigation and applies none.) Incident response needs human judgment on irreversible mitigation *during* the run, which is exactly what a workflow cannot provide. Use the agent directly. Same reasoning limits `product-manager`: prioritization is a human business-value call.
 
+**Known gap — design-returned items.** The Claude Code `sdlc-feature` reads the items the UX designer returns (`## Returned items`, `- **RET-n** — … | fix: … | criteria: … | scope: …`), builds those with a fix inside the approved criteria and stops before Build on the rest. This port does not: its `sdlc-feature` has no plan approval for that stop to protect, its builders return free text rather than a manifest that could say an item was built, and only the frontend builder is given the UX spec, so an item whose fix is in the backend reaches no builder. A person reads the returned items in the UX spec before accepting the build.
+
 `qa-runner` also appears in no workflow script — correctly. It's reached at runtime via task-tool delegation from `qa-engineer`, `database-engineer`, and `performance-engineer` when a run would otherwise flood their context.
 
 ## Memory

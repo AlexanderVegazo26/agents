@@ -352,7 +352,8 @@ approved `spec.md`'s own ids:
   the spec does not have, or none) **stops the run before Build** with status
   `stopped` and the blocked gate `design.scopeChange`, naming each item and why.
   This is not an authorization gate and `autonomy.json` cannot open it: the plan
-  was approved by a person, and only a person changes it. To **accept** a fix, add
+  was approved by a person, and only a person changes it (without `specDir` there
+  is no committed spec to amend: the stop says to start a run with `specDir`). To **accept** a fix, add
   it to `spec.md` and `plan.md`, commit them and start a fresh run with
   `approvedPlan: true`. To **reject** it, list it in `spec.md` under
   `## Rejected design items` (one line per item: its RET id and why), commit and
@@ -417,12 +418,18 @@ adds ONE separate round, with its own cap, without a new plan:
   is on what drives the cost.
 - **Same integrity controls as the CI repair.** The commit guard (commits with no
   repository hooks) is set before a builder runs; git's own before/after
-  snapshot of configuration, hooks, nested repositories and refs gates a tampered
-  repair (`external.repair_tampered`) and **nothing is committed**; the changed
-  files are read from git, not from a manifest. A path on the deny list (`.git`,
-  `.github`, `.claude`, hooks, CI configuration, lockfiles and package manifests)
-  is `external.repair_denied` and nothing is committed; a file that no build
-  manifest and no finding names is the gate `external.outOfScope` (outcome
+  snapshot of configuration, hooks, nested repositories, the root `.claude/`
+  directory (hashed, less the run records) and refs gates a tampered repair
+  (`external.repair_tampered`) and **nothing is committed**; more than 2000
+  changed paths is treated as tampered (git status was cut short). A tampered or
+  denied repair is left in the working tree and the Readiness stage does not
+  commit either (as for `ci.repair_tampered`), so the filters and hooks it may
+  have planted never run. The changed files are read from git, not from a
+  manifest. A path on the deny list (any hidden segment such as `.github/`, the
+  instruction files `CLAUDE.md` and `AGENTS.md`, lockfiles and package manifests,
+  and the script `args.ciCommand` runs) is `external.repair_denied` and nothing is
+  committed; a file that no build
+  manifest names (a finding's own `file` widens nothing) is the gate `external.outOfScope` (outcome
   `out-of-scope`); a ref that moved is `external.repair_pushed`. Like the CI
   repair, this detects common tampering; it is not a security boundary against a
   builder with a shell, and a person reads the repair before pushing.
@@ -442,6 +449,10 @@ adds ONE separate round, with its own cap, without a new plan:
   `no-repair-produced`, `tampered`, `denied`, `out-of-scope`, `pushed`,
   `no-blocking-findings`, `unreadable`, `unsupported`, `refused-after-ci-repair`,
   `already-spent`) is never better than what the lenses and git said.
+- **A dead re-verifier is not a pass.** If the review or the security lens
+  returns nothing, every finding of the round stays open (`external.exhausted`
+  names the lens). A findings file that is readable but holds no finding in a
+  recognised form is `external.unreadable`, not a clean review.
 - **What an outside source wrote stays out of the model's way.** The Readiness
   prompt and the gates carry counts only; the text of what was repaired, not
   repaired and over the cap is in `repairRounds.external.unverifiedExternalData`,
