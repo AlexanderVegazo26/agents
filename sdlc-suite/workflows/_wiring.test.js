@@ -1600,19 +1600,21 @@ async function main() {
 
   // A downstream project ran the flow four times on one parser of free text:
   // every review and re-verification found a new phrase, graded it Must Fix, and
-  // the loop ended `exhausted` each time. Only an explicit `new-case` demotes, and
-  // only a severity: a missing or unknown basis, or a blocking subject, blocks.
+  // the loop ended `exhausted` each time. Only an explicit `new-case` that its
+  // refuter confirmed (basisHolds: true) demotes, and only a severity: everything
+  // the code cannot establish blocks. The default refuter here confirms the basis.
   const NEW_PHRASE = '"pastel, olvidalo" leaves the cake selected'
-  const basisRun = (tag, finding, extra = {}) => runScript('sdlc-feature.js', {
-    cwd: tmpdir(`basis-${tag}`),
+  const basisRun = (tag, finding, extra = {}, cwd = tmpdir(`basis-${tag}`)) => runScript('sdlc-feature.js', {
+    cwd,
     args: { initiative: 'add a CSV export', policy: POLICY_JSON },
     onAgent: featureAgents({
       ...repairBase,
       'verify:qa': { verdict: 'x', findings: [{ evidence: 'src/export.ts:12', file: 'src/export.ts', ...finding }] },
+      'refute:qa': { refuted: false, reasoning: 'reproduced; the input is in no list', basisHolds: true },
       'reverify:qa': { verdict: 'fixed', findings: [] },
       ...extra,
     }),
-  })
+  }).then(r => Object.assign(r, { cwd }))
   const repaired = r => r.calls.some(c => /^repair:/.test(c.label))
 
   await test('a Must Fix whose basis is new-case is not repaired: it is listed for the PR, tagged by its basis', () => {
@@ -1672,6 +1674,68 @@ async function main() {
       assert.strictEqual(r.calls.filter(c => /^repair:/.test(c.label)).length, 1)
       assert.ok(!r.result.blockedGates.some(g => g.gate === 'repair.exhausted'), 'the loop was reported exhausted')
       assert.deepStrictEqual(r.result.findings.newCase.map(f => f.summary), [fresh.summary])
+      assert.strictEqual(r.result.repairRounds.rounds[0].demoted, 1, JSON.stringify(r.result.repairRounds.rounds[0]))
+      const o = readJson(path.join(runDirs(r.cwd)[0], 'outcome.json'))
+      assert.strictEqual(o.findings.newCase, 1, JSON.stringify(o.findings))
+    })
+  })
+
+  // Fail closed in code, not by prompt: what follows blocks whatever a lens or a refuter says.
+  const sameAgain = { severity: 'Must Fix', summary: 'Empty export  crashes', evidence: 'src/export.ts:12', file: 'src/export.ts', blockingBasis: 'new-case' }
+  await test('a re-verifier that relabels the finding it re-checks as new-case cannot close the loop', () => {
+    return basisRun('relabel', { severity: 'Must Fix', summary: 'empty export crashes' },
+      { 'reverify:qa': { verdict: 'still there, but a new case', findings: [sameAgain] } }).then(r => {
+      assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+      assert.strictEqual(r.result.repairRounds.outcome, 'exhausted', JSON.stringify(r.result.repairRounds))
+      assert.deepStrictEqual(r.result.findings.newCase, [])
+      const reRefuter = r.calls.find(c => c.label === 'refute:qa' && c.opts.phase === 'Re-verify')
+      assert.ok(/FINDINGS THE REPAIR WAS MEANT TO FIX:\n- empty export crashes/.test(reRefuter.prompt), 'the re-verify refuter is not shown what was re-checked')
+    })
+  })
+
+  await test('a basis disputed in the cross-check is not washed out by a later refuter that confirms it', () => {
+    return basisRun('washout', { severity: 'Must Fix', summary: 'empty export crashes', blockingBasis: 'new-case' }, {
+      'refute:qa': (p, o) => ({ refuted: false, reasoning: 'reproduced', basisHolds: o.phase === 'Re-verify' }),
+      'reverify:qa': { verdict: 'still there', findings: [sameAgain] },
+    }).then(r => {
+      assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+      assert.ok(repaired(r), 'the disputed finding was not repaired')
+      assert.strictEqual(r.result.repairRounds.outcome, 'exhausted', JSON.stringify(r.result.repairRounds))
+      assert.deepStrictEqual(r.result.findings.newCase, [])
+    })
+  })
+
+  for (const [what, finding, extra] of [
+    ['a new case that names an invariant id', { severity: 'Must Fix', summary: 'XX-INV-01: a suspended member still books through a new phrasing', blockingBasis: 'new-case' }, {}],
+    ['a new case from the security lens', { severity: 'High', summary: 'another tenant\'s menu is reachable with a new id form', blockingBasis: 'new-case' }, 'security'],
+    ['a new case whose refuter left basisHolds out', { severity: 'Must Fix', summary: NEW_PHRASE, blockingBasis: 'new-case' }, { 'refute:qa': { refuted: false, reasoning: 'reproduced' } }],
+  ]) {
+    await test(`${what} is still repaired`, () => {
+      const sec = extra === 'security'
+      const f = { evidence: 'src/export.ts:12', file: 'src/export.ts', ...finding }
+      return basisRun(`closed-${what.replace(/\W+/g, '-')}`, finding, sec ? {
+        'verify:qa': { verdict: 'clean', findings: [] },
+        'verify:security': { verdict: 'x', findings: [f] },
+        'refute:security': { refuted: false, reasoning: 'reproduced', basisHolds: true },
+        'reverify:security': { verdict: 'fixed', findings: [] },
+      } : extra).then(r => {
+        assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+        assert.ok(repaired(r), `not repaired: ${JSON.stringify(r.result.repairRounds)}`)
+        assert.deepStrictEqual(r.result.findings.newCase, [])
+      })
+    })
+  }
+
+  await test('a new case whose re-verify refuter returned nothing stays open', () => {
+    const fresh = { severity: 'Must Fix', summary: '"el pastel, somos las tres" adds a second cake', evidence: 'src/export.ts:40', file: 'src/export.ts', line: 40, blockingBasis: 'new-case' }
+    return basisRun('dead-refuter', { severity: 'Must Fix', summary: 'empty export crashes', blockingBasis: 'listed-case' }, {
+      'refute:qa': (p, o) => (o.phase === 'Re-verify' ? null : { refuted: false, reasoning: 'reproduced' }),
+      'reverify:qa': { verdict: 'fixed, one new case', findings: [fresh] },
+    }).then(r => {
+      assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+      assert.strictEqual(r.result.repairRounds.rounds[0].remaining, 1, JSON.stringify(r.result.repairRounds))
+      assert.strictEqual(r.result.repairRounds.outcome, 'exhausted', JSON.stringify(r.result.repairRounds))
+      assert.deepStrictEqual(r.result.findings.newCase, [])
     })
   })
 
@@ -1683,7 +1747,8 @@ async function main() {
       for (const c of lensCalls) {
         assert.ok(/BLOCKING BASIS/.test(c.prompt) && /RE-VERIFICATION round, a finding you were asked to re-check is never "new-case"/.test(c.prompt), `${c.label} is not given the basis rule`)
         const item = c.opts.schema.properties.findings.items
-        assert.ok(item.properties.blockingBasis && item.properties.blockingBasis.enum.includes('new-case'), `${c.label}'s schema has no blockingBasis`)
+        assert.ok(item.properties.blockingBasis && ['new-case', 'invariant'].every(b => item.properties.blockingBasis.enum.includes(b)), `${c.label}'s schema has no blockingBasis`)
+        assert.ok(/"invariant" \(it breaks an invariant, with ANY input/.test(c.prompt), `${c.label} is not told an invariant blocks with any input`)
         assert.ok(!(item.required || []).includes('blockingBasis'), `${c.label}: a lens that omits the basis must not fail its schema`)
       }
       const plan = r.calls.find(c => c.label === 'architecture').prompt

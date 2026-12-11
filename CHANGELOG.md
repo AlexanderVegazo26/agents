@@ -22,10 +22,14 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 - **`/sdlc-feature`: a new case no longer blocks, and the plan decides how free
   text is classified.** Lens findings carry an optional `blockingBasis`. A
   blocking-severity finding filed as `new-case` (a real defect on an input the
-  spec, plan and intent do not list, with no security, data, money, production
-  or regression impact) skips the repair loop. It goes to `findings.newCase` and a
-  `New case for the PR / backlog` line instead. This is fail closed: a missing or
-  unknown basis, a blocking subject, or a basis the refuter disputes still blocks.
+  spec, plan and intent do not list, breaking no invariant, with no security,
+  data, money, production or regression impact) skips the repair loop, but only
+  when its refuter explicitly confirms that basis. It goes to `findings.newCase`
+  and a `New case for the PR / backlog` line instead. This is fail closed and
+  enforced in code: a missing or unknown basis, a refuter that disputes, omits or
+  does not answer, a blocking subject, a security-lens finding, one naming an
+  invariant id, and a re-verified finding relabelled `new-case` all still block.
+  A new `invariant` basis covers invariants broken with any input.
   Measured downstream: one parser of free text ran the flow four times, every
   re-verification found a new phrase, and every run ended `repair.exhausted`.
   The plan stage now has to say how free user text is classified into a closed

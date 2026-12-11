@@ -168,19 +168,31 @@ Five rules the run carries every time, with nothing to switch on:
   finding, covers its sibling cases with tests and lists them in the manifest's
   optional `siblingCases`; the re-verifier keeps a finding open while a sibling is
   uncovered. The siblings are kept in each round's record in `repairRounds`.
-- **A new case does not block.** Each finding carries an optional
-  `blockingBasis`, saying why it blocks: `listed-case`, `regression`, `security`,
-  `data`, `money`, `production`, `process-gate`, or `new-case`. A `new-case` is a
-  real defect found with an input the spec, the plan and the intent do not list,
-  with none of the other impacts. A Must Fix, Critical, Blocker or High filed as
-  `new-case` skips the repair loop and stays confirmed. It is listed in the
-  return value's `findings.newCase`, as a `New case for the PR / backlog` line in
-  `humanDecisionRequired`, and in its own section for readiness. In
+- **A confirmed new case does not block.** Each finding carries an optional
+  `blockingBasis`, saying why it blocks: `listed-case`, `invariant`,
+  `regression`, `security`, `data`, `money`, `production`, `process-gate`, or
+  `new-case`. `invariant` means it breaks an invariant (numbered, or stated in
+  words: tenant isolation, visibility, ownership, a suspension or permission
+  check) with any input. A `new-case` is a real defect found with an input the
+  spec, the plan and the intent do not list, with none of the other impacts. A
+  Must Fix, Critical, Blocker or High filed as `new-case` skips the repair loop
+  only when its refuter explicitly confirms the basis (`basisHolds: true`). It
+  stays confirmed and is listed in three places: the return value's
+  `findings.newCase`, a `New case for the PR / backlog` line in
+  `humanDecisionRequired`, and its own section for readiness. The outcome
+  record's `findings.newCase` count and each repair round's `demoted` count keep
+  the trail. `findings.confirmed` still includes every new case. In
   re-verification, a defect on a new input that the repair did not cause is a
   `new-case`, so a lens that keeps probing new phrases cannot hold a change out
-  of Go on its own. Anything else still blocks: a missing or unknown basis, a
-  blocking subject (`surviving mutant`, `plan step not done` and the rest), or a
-  `new-case` its refuter disputed (`basisHolds: false`).
+  of Go on its own. The code enforces the rest, whatever the prompts say; each of
+  these still blocks:
+  - a missing or unknown basis;
+  - a refuter that disputed the basis, left `basisHolds` out or returned nothing;
+  - a blocking subject (`surviving mutant`, `plan step not done` and the rest);
+  - a finding from the security lens, or one whose summary or evidence names an
+    invariant id;
+  - a re-verified `new-case` that matches a finding the repair was sent to fix
+    (same lens, and the same summary or the same file and line).
 - **Free text into a closed set.** When a change classifies what a user writes
   freely into a closed set (a catalog item, a category, a yes/no), the plan must
   say how. The preferred design is the model filling a tool argument that the
