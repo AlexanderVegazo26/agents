@@ -19,6 +19,18 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Changed
 
+- **`/sdlc-feature`: a new case no longer blocks, and the plan decides how free
+  text is classified.** Lens findings carry an optional `blockingBasis`. A
+  blocking-severity finding filed as `new-case` (a real defect on an input the
+  spec, plan and intent do not list, with no security, data, money, production
+  or regression impact) skips the repair loop. It goes to `findings.newCase` and a
+  `New case for the PR / backlog` line instead. This is fail closed: a missing or
+  unknown basis, a blocking subject, or a basis the refuter disputes still blocks.
+  Measured downstream: one parser of free text ran the flow four times, every
+  re-verification found a new phrase, and every run ended `repair.exhausted`.
+  The plan stage now has to say how free user text is classified into a closed
+  set. Word lists or regular expressions need a justification, a safe result
+  under ambiguity and property tests.
 - **No stage of `/sdlc-feature` runs on Fable, and refuters run on Sonnet.**
   `fable` is gone from the workflow's tier vocabulary (and `/sdlc-maintain`'s),
   so an `args.tiers` override naming it is logged and ignored like any unknown

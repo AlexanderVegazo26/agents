@@ -2525,6 +2525,16 @@ const BUILD_MANIFEST_SCHEMA = {
   },
 }
 
+// WHY A FINDING BLOCKS. Severity alone used to decide, and a re-verifier may
+// report any new defect: a downstream project ran the flow four times on one
+// parser of free text, every review found a new phrase, graded it Must Fix, and
+// the loop ended exhausted every time. Only `new-case` changes routing — see
+// demotedByBasis(). Optional in the schema: a missing basis blocks as before.
+const BLOCKING_BASES = ['listed-case', 'regression', 'security', 'data', 'money', 'production', 'process-gate', 'new-case']
+const BASIS_RULE = 'BLOCKING BASIS. Give every finding a blockingBasis, the first that applies: "listed-case" (it breaks a numbered criterion or invariant, reproduced with a case the spec, the plan or the intent lists); "regression" (it passed on the commit before and fails now); "security"; "data" (stored data lost or corrupted); "money" (a wrong charge, price or refund); "production" (breaks or degrades production for users); "process-gate" (a surviving or uncovered mutant, an unjustified disable, a plan step not done, an invariant without adversarial table); otherwise "new-case": a real defect found with an input the spec, the plan and the intent do not list, with none of those impacts. Report a new case at its real severity: it goes to the PR and the backlog for a person, not to another repair round. In a RE-VERIFICATION round, a finding you were asked to re-check is never "new-case" while it is still present; a defect you find with a new input is "regression" when the repair caused it and "new-case" when it fails on the commit before the repair too.'
+// The plan stage's rule for the design that kept that parser out of Go.
+const FREE_TEXT_RULE = 'FREE TEXT INTO A CLOSED SET. If the change classifies text a user writes freely into a closed set (a catalog item, a category, a yes/no), the plan says how. Preferred: the language model fills a tool argument the code validates against the catalog. A plan that chooses word lists or regular expressions instead says why, states the safe result under ambiguity (record nothing that carries a price or a side effect), and requires generated or property tests over the input, not only fixed phrases — for example "adding a time or party-size clause never adds items", "adding a rejection of X never leaves X selected". If the plan cannot decide it yet, it goes under "Open decisions".'
+
 const FINDINGS_SCHEMA = {
   type: 'object',
   required: ['findings', 'verdict'],
@@ -2542,6 +2552,7 @@ const FINDINGS_SCHEMA = {
           file: { type: 'string' },
           line: { type: 'number' },
           needsExecution: { type: 'boolean' },
+          blockingBasis: { enum: BLOCKING_BASES, description: 'Why the finding blocks (BLOCKING BASIS rule). "new-case": a real defect on an input the spec, plan and intent do not list, with no security, data, money, production or regression impact; it is listed for the PR instead of repaired.' },
         },
       },
     },
@@ -2855,10 +2866,11 @@ function refuteFindings(result, lensKey, criteriaText, phaseLabel = 'Cross-check
   // The cross-check's own marks are set here and only here. A lens's finding
   // is model output: a `crossChecked: false` or `unverified: true` it carried
   // in would take a Must Fix out of the repair loop (isBlocking), so any copy
-  // the lens supplied is dropped before the finding is spread.
+  // the lens supplied is dropped before the finding is spread. So is a
+  // `basisDisputed`: only a refuter disputes a basis (demotedByBasis).
   const raised = result.findings.map(f => {
     if (!f || typeof f !== 'object') return f
-    const { crossChecked, unverified, refuted, why, ...rest } = f
+    const { crossChecked, unverified, refuted, why, basisDisputed, ...rest } = f
     return rest
   })
   // A Nit is not handed to a refuter (see skipsRefuter): it is kept, marked
@@ -2881,6 +2893,8 @@ ${SURVIVOR_RULE} ${DISABLE_RULE}${PLAN_STEP_SUBJECT_RE.test(String(f.summary || 
   ? `\n\nAn "${INVARIANT_TABLE_SUBJECT}" finding stands when the criterion it names forbids an outcome and the tests hold no table over equivalence classes of the input: one row per class, each saying which class it covers. Read the tests. Only such a table refutes it; single examples, or rows that all belong to one class, do not. ${ADVERSARIAL_TABLE_RULE}`
   : ''}${lensKey === 'security' || INVARIANT_ID_RE.test(`${f.summary || ''} ${f.evidence || ''}`)
   ? `\n\n${INVARIANT_TRACE_RULE}`
+  : ''}${f.blockingBasis === 'new-case'
+  ? `\n\nThe lens says this finding does not block (blockingBasis "new-case"): a real defect on an input the spec, the plan and the intent do not list, with no security, data, money, production or regression impact. Check that as well: set basisHolds to false when the input is one they list, or the defect has one of those impacts — the finding then blocks. ${planRef('IMPLEMENTATION PLAN — the cases it lists')}`
   : ''}
 
 Criteria for context:\n${criteriaText}`),
@@ -2892,7 +2906,7 @@ Criteria for context:\n${criteriaText}`),
           schema: {
             type: 'object',
             required: ['refuted', 'reasoning'],
-            properties: { refuted: { type: 'boolean' }, reasoning: { type: 'string' } },
+            properties: { refuted: { type: 'boolean' }, reasoning: { type: 'string' }, basisHolds: { type: 'boolean', description: 'Only for a finding whose blockingBasis is "new-case": false when it should block after all.' } },
           },
         },
       // A refuter that returned nothing has NOT refuted the finding. This used
@@ -2902,7 +2916,7 @@ Criteria for context:\n${criteriaText}`),
       // the finding, flagged.
       ).then(v => (v === null || v === undefined
         ? { ...f, lens: lensKey, refuted: false, unverified: true, why: null }
-        : { ...f, lens: lensKey, refuted: v.refuted === true, why: v.reasoning })),
+        : { ...f, lens: lensKey, refuted: v.refuted === true, why: v.reasoning, ...(f.blockingBasis === 'new-case' && v.basisHolds === false ? { basisDisputed: true } : {}) })),
     ),
   ).then(checked => [...checked, ...nits])
 }
@@ -3683,7 +3697,16 @@ const LIVE_MUTANT_SUBJECT_RE = new RegExp(`${SUBJECT_LEAD}(?:surviving|uncovered
 const PLAN_STEP_SUBJECT_RE = new RegExp(`${SUBJECT_LEAD}plan step not done`, 'i')
 const INVARIANT_TABLE_SUBJECT_RE = new RegExp(`${SUBJECT_LEAD}${INVARIANT_TABLE_SUBJECT}`, 'i')
 function blocksByItself(f) {
-  return BLOCKING_RE.test(String(f.severity || '')) || BLOCKING_SUBJECT_RE.test(String(f.summary || ''))
+  return (BLOCKING_RE.test(String(f.severity || '')) || BLOCKING_SUBJECT_RE.test(String(f.summary || ''))) && !demotedByBasis(f)
+}
+// A finding blocking by its severity alone that its lens filed as a NEW CASE
+// (BASIS_RULE) does not block: it stays confirmed, and goes to the PR as a "New
+// case" line and to readiness in its own section. Fail closed everywhere else: a
+// missing or unknown basis, a blocking subject (a surviving mutant, a plan step
+// not done...) and a new case a refuter disputed all block as before.
+function demotedByBasis(f) {
+  return !!f && f.blockingBasis === 'new-case' && f.basisDisputed !== true
+    && BLOCKING_RE.test(String(f.severity || '')) && !BLOCKING_SUBJECT_RE.test(String(f.summary || ''))
 }
 
 // Refuters only for Must and Should; a Nit goes straight to the PR (the team's
@@ -3735,10 +3758,10 @@ let planGaps = []
 // forbid an outcome, and the numbered invariants. Set once the criteria exist.
 let FORBID_CRITERIA = []
 let INVARIANT_IDS = []
-/** The run-specific rules a lens is given after its own brief; '' when none applies. */
+/** The rules a lens is given after its own brief, in verification and re-verification: the run-specific one, then BASIS_RULE. */
 function lensRules(key) {
   const rule = key === 'review' || key === 'qa' ? forbidRule(key, FORBID_CRITERIA) : key === 'security' ? invariantRule(INVARIANT_IDS) : ''
-  return rule ? `\n\n${rule}` : ''
+  return `${rule ? `\n\n${rule}` : ''}\n\n${BASIS_RULE}`
 }
 // The plan as the Plan stage returned it, for the stages that check the change
 // against it outside the Build scope (refuters, re-verification).
@@ -4050,7 +4073,7 @@ ${humanIntent ? `INTENT: ${humanIntent}\n\n` : ''}ACCEPTANCE CRITERIA:\n${criter
 
 SURFACES: ${reqs.surfaces.join(', ') || '(none classified)'}
 
-Decide the tier per your §2 — a Tier 1 change gets a short plan, not a manufactured ADR. Then state, concretely enough that a builder never has to make a design decision: the files to create or change and what changes in each; interfaces, data shapes and error behaviour; the order of the steps; which test proves each criterion; and NFRs as measurable numbers, never "scalable" or "fast". Anything you cannot decide yet goes in an explicit "Open decisions" section — builders are told to escalate those back, not to guess. Flag anything that constrains the UX, so design reconciles it rather than the build. ${ownersInstruction(reqs.surfaces)} Return plan.md as markdown.${writeInstruction('plan.md')}`),
+Decide the tier per your §2 — a Tier 1 change gets a short plan, not a manufactured ADR. Then state, concretely enough that a builder never has to make a design decision: the files to create or change and what changes in each; interfaces, data shapes and error behaviour; the order of the steps; which test proves each criterion; and NFRs as measurable numbers, never "scalable" or "fast". Anything you cannot decide yet goes in an explicit "Open decisions" section — builders are told to escalate those back, not to guess. Flag anything that constrains the UX, so design reconciles it rather than the build. ${FREE_TEXT_RULE} ${ownersInstruction(reqs.surfaces)} Return plan.md as markdown.${writeInstruction('plan.md')}`),
       { agentType: 'solution-architect', label: 'architecture', phase: 'Plan', ...tier('plan') },
     )
     // One chance to fix the Owners table before the run stops on it: a plan
@@ -4377,7 +4400,7 @@ ${handoffRef('plan.md', 'IMPLEMENTATION PLAN — execute it; do not redesign it'
 
 ${ownership(surface, earlier)}
 
-When the plan does not settle something you need — an interface, a data shape, an error behaviour, anything listed under "Open decisions" — do NOT make the design decision yourself. Implement what the plan does settle and put each open decision in planGaps, worded so a planner can answer it. An escalated gap costs one planning round; an improvised design choice at build tier costs a review cycle and usually a rewrite.
+When the plan does not settle something you need — an interface, a data shape, an error behaviour, anything listed under "Open decisions" — do NOT make the design decision yourself. Implement what the plan does settle and put each open decision in planGaps, worded so a planner can answer it. An escalated gap costs one planning round; an improvised design choice at build tier costs a review cycle and usually a rewrite. That includes classifying free text a user writes into a closed set (a catalog item, a category, a yes/no): if the plan does not say how, it is a plan gap — do not choose word lists or regular expressions yourself.
 
 Report a BUILD MANIFEST, not prose. The reviewers that follow you read the code themselves — your summary is at most 2000 characters and exists to tell them what to look at and why, never to reproduce the diff. List every file you changed with its role, give a diffRef a reader can reach the change through (a git range, or the worktree path you were given), and name the criteria you addressed. Any criterion you did not address goes in notAddressed with the reason — an omission that is written down is a decision; one that is not is a defect found later.${checkoutRules(earlier)}`),
     // retry: false — a builder mutates the tree; see dispatch().
@@ -5142,6 +5165,8 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
   const verified = confirmed.filter(f => !f.unverified && f.crossChecked !== false)
   const unverified = confirmed.filter(f => f.unverified)
   const notCrossChecked = confirmed.filter(f => f.crossChecked === false)
+  // Confirmed defects on an input nobody listed (blockingBasis new-case): for the PR and the backlog.
+  const newCase = verified.filter(demotedByBasis)
   findingCounts = {
     confirmed: verified.length,
     unverified: unverified.length,
@@ -5198,7 +5223,7 @@ The autonomy policy in force is stated at the top of this prompt — you do not 
 VERIFICATION COVERAGE — every lens of this run and what it did. A lens marked RAN looked at the change even when none of its findings survived; never report it as missing or as not having run. A PARTIAL brief means that lens may have missed part of the change — say so where it matters:
 ${coverageText}
 
-CONFIRMED FINDINGS (an independent refuter checked each; after the bounded repair loop):\n${JSON.stringify(verified, null, 2)}
+CONFIRMED FINDINGS (an independent refuter checked each; after the bounded repair loop):\n${JSON.stringify(verified.filter(f => !demotedByBasis(f)), null, 2)}${newCase.length ? `\n\nCONFIRMED, NOT BLOCKING — NEW CASE: real defects a refuter confirmed, found with an input the spec, the plan and the intent do not list and with no security, data, money, production or regression impact (blockingBasis "new-case"), so the repair loop did not take them. List each in the report as a new case for the PR and the backlog; on its own it does not make the technical verdict no-go:\n${JSON.stringify(newCase, null, 2)}` : ''}
 
 UNVERIFIED FINDINGS — raised by a lens, but the refuter returned NOTHING, so no one has confirmed or dismissed them. Treat each as open and classify it Claimed-not-verified, never Confirmed:\n${JSON.stringify(unverified, null, 2)}
 
@@ -5300,7 +5325,8 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
     // NOT the count a refuter confirmed (that is findingCounts.confirmed).
     // `unverified` names the subset whose refuter returned nothing;
     // `notCrossChecked` the Nits no refuter was asked about.
-    findings: { confirmed, unverified, notCrossChecked, refutedCount: findingCounts.refuted },
+    // `newCase` the confirmed ones its lens filed as a new case, which did not block (demotedByBasis).
+    findings: { confirmed, unverified, notCrossChecked, newCase, refutedCount: findingCounts.refuted },
     // Still the prose a caller relays verbatim, as before: the report when the
     // answer came in the two-verdict shape (independent review).
     readinessRecommendation: requireResult('readiness',
@@ -5318,6 +5344,7 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
       // Nits reach the person who opens the PR without depending on readiness
       // choosing to copy findings it was told never block.
       ...nitDecisionLines(notCrossChecked),
+      ...newCaseDecisionLines(newCase),
     ],
   }
 }
@@ -5329,6 +5356,14 @@ function nitDecisionLines(nits) {
   const lines = nits.slice(0, NIT_LINES_MAX).map(f =>
     `Nit for the PR, not cross-checked (${one(f.lens)}): ${one(f.summary)}${f.file ? ` — ${one(f.file)}${f.line ? `:${one(f.line)}` : ''}` : ''}`)
   if (nits.length > NIT_LINES_MAX) lines.push(`Nit for the PR: ${nits.length - NIT_LINES_MAX} more in findings.notCrossChecked`)
+  return lines
+}
+
+function newCaseDecisionLines(found) {
+  const one = s => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+  const lines = found.slice(0, NIT_LINES_MAX).map(f =>
+    `New case for the PR / backlog (not blocking: blockingBasis new-case; ${one(f.lens)}, ${one(f.severity)}): ${one(f.summary)}${f.file ? ` — ${one(f.file)}${f.line ? `:${one(f.line)}` : ''}` : ''}`)
+  if (found.length > NIT_LINES_MAX) lines.push(`New case for the PR / backlog: ${found.length - NIT_LINES_MAX} more in findings.newCase`)
   return lines
 }
 

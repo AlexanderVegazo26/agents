@@ -151,7 +151,7 @@ runs, so it can follow every run and be compared across runs.
 
 ### Forbidden outcomes, invariants and repairs (`/sdlc-feature`)
 
-Three rules the lenses carry on every run, with nothing to switch on:
+Five rules the run carries every time, with nothing to switch on:
 
 - **A criterion that forbids an outcome** ("never", "must not", "cannot", "no
   one", "nunca", "jamás", "no debe", "no puede", "ningún", "nadie") must be tested
@@ -168,6 +168,27 @@ Three rules the lenses carry on every run, with nothing to switch on:
   finding, covers its sibling cases with tests and lists them in the manifest's
   optional `siblingCases`; the re-verifier keeps a finding open while a sibling is
   uncovered. The siblings are kept in each round's record in `repairRounds`.
+- **A new case does not block.** Each finding carries an optional
+  `blockingBasis`, saying why it blocks: `listed-case`, `regression`, `security`,
+  `data`, `money`, `production`, `process-gate`, or `new-case`. A `new-case` is a
+  real defect found with an input the spec, the plan and the intent do not list,
+  with none of the other impacts. A Must Fix, Critical, Blocker or High filed as
+  `new-case` skips the repair loop and stays confirmed. It is listed in the
+  return value's `findings.newCase`, as a `New case for the PR / backlog` line in
+  `humanDecisionRequired`, and in its own section for readiness. In
+  re-verification, a defect on a new input that the repair did not cause is a
+  `new-case`, so a lens that keeps probing new phrases cannot hold a change out
+  of Go on its own. Anything else still blocks: a missing or unknown basis, a
+  blocking subject (`surviving mutant`, `plan step not done` and the rest), or a
+  `new-case` its refuter disputed (`basisHolds: false`).
+- **Free text into a closed set.** When a change classifies what a user writes
+  freely into a closed set (a catalog item, a category, a yes/no), the plan must
+  say how. The preferred design is the model filling a tool argument that the
+  code validates against the catalog. A plan that picks word lists or regular
+  expressions has to say why, state the safe result under ambiguity (record
+  nothing that has a price or a side effect), and require generated or property
+  tests rather than only fixed phrases. A plan that leaves this undecided puts it
+  under "Open decisions", and a builder escalates it as a plan gap.
 
 ### CI inside the loop (opt-in)
 

@@ -1595,6 +1595,105 @@ async function main() {
     })
   })
 
+  // ------------------------------------- why a finding blocks: blockingBasis
+  console.log('\nBlocking basis — a real defect on an input nobody listed goes to the PR, not to another repair round')
+
+  // A downstream project ran the flow four times on one parser of free text:
+  // every review and re-verification found a new phrase, graded it Must Fix, and
+  // the loop ended `exhausted` each time. Only an explicit `new-case` demotes, and
+  // only a severity: a missing or unknown basis, or a blocking subject, blocks.
+  const NEW_PHRASE = '"pastel, olvidalo" leaves the cake selected'
+  const basisRun = (tag, finding, extra = {}) => runScript('sdlc-feature.js', {
+    cwd: tmpdir(`basis-${tag}`),
+    args: { initiative: 'add a CSV export', policy: POLICY_JSON },
+    onAgent: featureAgents({
+      ...repairBase,
+      'verify:qa': { verdict: 'x', findings: [{ evidence: 'src/export.ts:12', file: 'src/export.ts', ...finding }] },
+      'reverify:qa': { verdict: 'fixed', findings: [] },
+      ...extra,
+    }),
+  })
+  const repaired = r => r.calls.some(c => /^repair:/.test(c.label))
+
+  await test('a Must Fix whose basis is new-case is not repaired: it is listed for the PR, tagged by its basis', () => {
+    return basisRun('new-case', { severity: 'Must Fix', summary: NEW_PHRASE, blockingBasis: 'new-case' }).then(r => {
+      assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+      assert.ok(r.calls.some(c => c.label === 'refute:qa'), 'the finding never reached the refuter')
+      assert.ok(!repaired(r), `a new-case finding was sent to repair: ${JSON.stringify(r.result.repairRounds)}`)
+      assert.strictEqual(r.result.repairRounds.outcome, 'not-needed')
+      assert.deepStrictEqual((r.result.findings.newCase || []).map(f => f.summary), [NEW_PHRASE])
+      assert.ok(r.result.findings.confirmed.some(f => f.summary === NEW_PHRASE), 'the finding left the confirmed list')
+      assert.ok(r.result.humanDecisionRequired.some(l => /^New case for the PR \/ backlog/.test(l) && /not blocking: blockingBasis new-case/.test(l) && l.includes(NEW_PHRASE)),
+        r.result.humanDecisionRequired.join('\n'))
+      // Readiness gets the findings as JSON, where the phrase's quotes are escaped.
+      const inJson = JSON.stringify(NEW_PHRASE).slice(1, -1)
+      const readiness = r.calls.find(c => c.label === 'readiness').prompt
+      const sect = readiness.indexOf('CONFIRMED, NOT BLOCKING — NEW CASE')
+      assert.ok(sect > 0 && readiness.indexOf(inJson, sect) > 0, 'readiness is not told the finding is a new case')
+      const confirmedSect = readiness.slice(readiness.indexOf('CONFIRMED FINDINGS'), sect)
+      assert.ok(!confirmedSect.includes(inJson), 'readiness reads the new case among the blocking confirmed findings')
+    })
+  })
+
+  for (const [what, finding] of [
+    ['a Must Fix with no basis (fail closed)', { severity: 'Must Fix', summary: 'empty export crashes' }],
+    ['a Must Fix with an unknown basis (fail closed)', { severity: 'Must Fix', summary: 'empty export crashes', blockingBasis: 'new case, probably' }],
+    ['a Must Fix whose basis is listed-case', { severity: 'Must Fix', summary: 'empty export crashes', blockingBasis: 'listed-case' }],
+    ['a High whose basis is regression', { severity: 'High', summary: 'empty export crashes again', blockingBasis: 'regression' }],
+    ['a surviving mutant whose lens wrote new-case', { severity: 'Must Fix', summary: 'surviving mutant in src/export.ts:12 (ConditionalExpression)', blockingBasis: 'new-case' }],
+  ]) {
+    await test(`${what} is still repaired, and no new case is recorded`, () => {
+      return basisRun(`blocks-${what.replace(/\W+/g, '-')}`, finding).then(r => {
+        assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+        assert.ok(repaired(r), `no repair was dispatched; rounds: ${JSON.stringify(r.result.repairRounds)}`)
+        assert.deepStrictEqual(r.result.findings.newCase, [], 'a blocking finding was recorded as a new case')
+      })
+    })
+  }
+
+  await test('a refuter that disputes the new-case basis keeps the finding blocking', () => {
+    return basisRun('disputed', { severity: 'Must Fix', summary: NEW_PHRASE, blockingBasis: 'new-case' },
+      { 'refute:qa': { refuted: false, reasoning: 'reproduced; the phrase is the spec\'s own example 3', basisHolds: false } }).then(r => {
+      assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+      const refuter = r.calls.find(c => c.label === 'refute:qa')
+      assert.ok(/blockingBasis "new-case"/.test(refuter.prompt) && /basisHolds/.test(refuter.prompt), 'the refuter is not asked to check the basis')
+      assert.ok(refuter.opts.schema.properties.basisHolds, 'the refuter has no field to dispute the basis with')
+      assert.ok(repaired(r), 'a disputed new case was not repaired')
+      assert.deepStrictEqual(r.result.findings.newCase, [])
+    })
+  })
+
+  await test('in re-verification a new defect on a new input closes the loop as a new case instead of exhausting it', () => {
+    const fresh = { severity: 'Must Fix', summary: '"el pastel, somos las tres" adds a second cake', evidence: 'src/export.ts:40', file: 'src/export.ts', blockingBasis: 'new-case' }
+    return basisRun('reverify', { severity: 'Must Fix', summary: 'empty export crashes', blockingBasis: 'listed-case' },
+      { 'reverify:qa': { verdict: 'fixed, one new case', findings: [fresh] } }).then(r => {
+      assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+      assert.strictEqual(r.result.repairRounds.outcome, 'closed', JSON.stringify(r.result.repairRounds))
+      assert.strictEqual(r.calls.filter(c => /^repair:/.test(c.label)).length, 1)
+      assert.ok(!r.result.blockedGates.some(g => g.gate === 'repair.exhausted'), 'the loop was reported exhausted')
+      assert.deepStrictEqual(r.result.findings.newCase.map(f => f.summary), [fresh.summary])
+    })
+  })
+
+  await test('every lens is given the basis rule and the field, in verification and re-verification; plan and build get the free-text rule', () => {
+    return basisRun('prompts', { severity: 'Must Fix', summary: 'empty export crashes', blockingBasis: 'listed-case' }).then(r => {
+      assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+      const lensCalls = r.calls.filter(c => /^(verify|reverify):/.test(c.label))
+      assert.ok(lensCalls.some(c => c.label === 'reverify:qa'), 'no re-verification ran')
+      for (const c of lensCalls) {
+        assert.ok(/BLOCKING BASIS/.test(c.prompt) && /RE-VERIFICATION round, a finding you were asked to re-check is never "new-case"/.test(c.prompt), `${c.label} is not given the basis rule`)
+        const item = c.opts.schema.properties.findings.items
+        assert.ok(item.properties.blockingBasis && item.properties.blockingBasis.enum.includes('new-case'), `${c.label}'s schema has no blockingBasis`)
+        assert.ok(!(item.required || []).includes('blockingBasis'), `${c.label}: a lens that omits the basis must not fail its schema`)
+      }
+      const plan = r.calls.find(c => c.label === 'architecture').prompt
+      assert.ok(/FREE TEXT INTO A CLOSED SET/.test(plan) && /tool argument/.test(plan) && /property tests/.test(plan), 'the plan is not told how to classify free text')
+      for (const c of r.calls.filter(x => /^build:/.test(x.label))) {
+        assert.ok(/free text a user writes into a closed set/.test(c.prompt), `${c.label} is not told an undecided free-text classifier is a plan gap`)
+      }
+    })
+  })
+
   // ------------------------ a criterion that forbids an outcome; the invariants
   console.log('\nForbidden outcomes, invariants and classes — an adversarial table, a path-by-path walk, and a repair that fixes the class')
 
