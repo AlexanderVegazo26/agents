@@ -11,6 +11,7 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Added
 
+- **`/sdlc-feature`: design-returned items are built or stop the run, and late findings get one extra round.** The ux-designer now returns what it cannot settle as `- **RET-n** — … | fix: … | criteria: AC-n | scope: within|changes`; an item with a fix inside the approved criteria goes into every builder's brief and the lenses' criteria, one whose fix changes scope stops the run before Build (`design.scopeChange`, not an authorization gate), an unbuilt one is `design.returned.unbuilt`. Anything the workflow cannot read under `## Returned items` (`design.returned.unparsed`) stops the run too, a RET item counts as built only when a builder lists it in `criteriaAddressed`, and a rejected item is recorded in `spec.md` under `## Rejected design items`, which the designer reads. Opt-in `args.externalRound` (`findingsFile`, `fromCi`, `maxFindings`) gives findings that arrive after the repair loop one extra, separately capped repair round against the approved plan, on a checkout build only: the CI repair's integrity controls apply (commit guard, git before/after snapshot, deny list, changed files read from git), review and security always re-verify, a re-verifier reporting a widened scope blocks it, the findings reach Readiness as counts only, and it is refused after a CI repair. The workflow never runs `ciCommand` a second time (`fromCi` only feeds the red result in as a finding; re-running is the caller's job); the 2-round repair cap and the plan pause are untouched. Not ported to `commandcode-suite/workflows/sdlc-feature.js` or `.kimi-code/workflows/sdlc-feature.py` (a known gap, listed in both READMEs): they do have a ux-designer stage, and commandcode-suite has an end-to-end runner test (`_runner.test.js`), but the parser would have to be copied into the JavaScript runner and re-implemented in Python, their builders return free text, not the build manifest whose `criteriaAddressed` the built-or-not check reads, only the frontend builder is given the UX spec (a returned item with a backend fix reaches no builder), and they have no plan approval for the stop to protect. Their ux-designer therefore still writes returned items in its own words. Review fixes: a repair committed by the external round after a green CI run is never reported as covered by that run (`callerMustRerunCi`, `ci.coversDeliveredCommit: false`, gate `external.ciNotRerun`, a human-decision line); returned items are read from `design.md` as well as from the designer's reply; a `.claude/` snapshot that hits its 5000-entry cap counts as tampering; the free-text "returned to the architect" marker needs a whole-word destination and item or gap context, so UX prose about a plan list no longer stops the run; the Readiness error names the real cause of a tampered CI repair.
 - **`live-install/`**, a manifest and installer that point every service-visible link (Hermes skills, plugins and scripts, `llm-ask`, `~/.agents/skills`) at one stable checkout of `main`. `check` is a dry run.
 - **`session-distiller/`**, a standalone skill outside the generated trees. It
   records the shell commands of six agents, classifies sessions and turns
@@ -19,6 +20,29 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Changed
 
+- **`/sdlc-feature`: a new case no longer blocks, and the plan decides how free
+  text is classified.** Lens findings carry an optional `blockingBasis`. A
+  blocking-severity finding filed as `new-case` (a real defect in reading or
+  classifying an input the spec, plan and intent do not list, breaking no
+  invariant, with no security,
+  data, money, production or regression impact) skips the repair loop, but only
+  when its refuter explicitly confirms that basis. It goes to `findings.newCase`
+  and a `New case for the PR / backlog` line instead. This is fail closed and
+  enforced in code: a missing or unknown basis, a refuter that disputes, omits or
+  does not answer, a blocking subject, a security-lens finding, one naming an
+  invariant id, one naming a criterion that forbids an outcome (a "never" /
+  "must not" criterion), and a re-verified finding matching one the repair was
+  sent to fix (the same summary, or the same file at any line, whichever lens)
+  all still block; an uncovered sibling of a repaired class is never a new case.
+  The external round's findings reach the refuter inside the same data fence as
+  the builder's, and each `refutations` ledger row carries `basisConfirmed` /
+  `basisDisputed`.
+  A new `invariant` basis covers invariants broken with any input.
+  Measured downstream: one parser of free text ran the flow four times, every
+  re-verification found a new phrase, and every run ended `repair.exhausted`.
+  The plan stage now has to say how free user text is classified into a closed
+  set. Word lists or regular expressions need a justification, a safe result
+  under ambiguity and property tests.
 - **No stage of `/sdlc-feature` runs on Fable, and refuters run on Sonnet.**
   `fable` is gone from the workflow's tier vocabulary (and `/sdlc-maintain`'s),
   so an `args.tiers` override naming it is logged and ignored like any unknown
