@@ -173,8 +173,13 @@ Five rules the run carries every time, with nothing to switch on:
   `regression`, `security`, `data`, `money`, `production`, `process-gate`, or
   `new-case`. `invariant` means it breaks an invariant (numbered, or stated in
   words: tenant isolation, visibility, ownership, a suspension or permission
-  check) with any input. A `new-case` is a real defect found with an input the
+  check) with any input. A `new-case` is a real defect in reading or classifying
+  an input (free text, or a format the spec does not fix) found with an input the
   spec, the plan and the intent do not list, with none of the other impacts. A
+  calculation that fails with a valid value the criterion admits (a schedule
+  crossing midnight, a timezone, an amount at a boundary) is `listed-case`, never
+  `new-case`; a priced item recorded from a misread phrase, which the user sees
+  before confirming and is not charged, is not `money`. A
   Must Fix, Critical, Blocker or High filed as `new-case` skips the repair loop
   only when its refuter explicitly confirms the basis (`basisHolds: true`). It
   stays confirmed and is listed in three places: the return value's

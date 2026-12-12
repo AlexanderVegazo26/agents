@@ -1749,6 +1749,8 @@ async function main() {
         const item = c.opts.schema.properties.findings.items
         assert.ok(item.properties.blockingBasis && ['new-case', 'invariant'].every(b => item.properties.blockingBasis.enum.includes(b)), `${c.label}'s schema has no blockingBasis`)
         assert.ok(/"invariant" \(it breaks an invariant, with ANY input/.test(c.prompt), `${c.label} is not told an invariant blocks with any input`)
+        assert.ok(/valid value the criterion admits/.test(c.prompt) && /calculation that fails with a valid value is never "new-case"/.test(c.prompt), `${c.label} is not told a valid-value calculation blocks`)
+        assert.ok(/not a priced item recorded from a misread phrase/.test(c.prompt), `${c.label} is not told a misread, uncharged priced item is not money`)
         assert.ok(!(item.required || []).includes('blockingBasis'), `${c.label}: a lens that omits the basis must not fail its schema`)
       }
       const plan = r.calls.find(c => c.label === 'architecture').prompt
