@@ -22,8 +22,9 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 - **`/sdlc-feature`: a new case no longer blocks, and the plan decides how free
   text is classified.** Lens findings carry an optional `blockingBasis`. A
-  blocking-severity finding filed as `new-case` (a real defect on an input the
-  spec, plan and intent do not list, breaking no invariant, with no security,
+  blocking-severity finding filed as `new-case` (a real defect in reading or
+  classifying an input the spec, plan and intent do not list, breaking no
+  invariant, with no security,
   data, money, production or regression impact) skips the repair loop, but only
   when its refuter explicitly confirms that basis. It goes to `findings.newCase`
   and a `New case for the PR / backlog` line instead. This is fail closed and
