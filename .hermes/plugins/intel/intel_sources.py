@@ -10,6 +10,8 @@ knowledge engine".
   github   GitHub repository search (new repos by stars per topic)
   arxiv    arXiv API query per topic
   x        the owner's X account: OAuth 2.0 + PKCE, read-only, pay-per-use, hard spend cap
+  reddit   Reddit search through `monid-free` (Monid's free tier only: 50 calls/hour, 200/day,
+           enforced by that CLI's own ledger); Reddit's RSS answers scripts with 404/429
 
 Network rules (PRD §10.4): http(s) only, no private/loopback destinations (an article cannot make
 us fetch 127.0.0.1:11435), redirects re-checked, response size and time capped, no proxy env.
@@ -28,6 +30,7 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -251,6 +254,152 @@ def collect_rss(feeds: list[dict], per_feed: int) -> tuple[list[dict], list[str]
                               "metrics": {}, "raw": {"feed_topics": f.get("topics", [])}})
         except Exception as ex:
             failures.append(f"rss:{f['name']}: {type(ex).__name__}: {str(ex)[:80]}")
+    return items, failures
+
+
+# ------------------------------------------------------------------------------------------- reddit
+MONID_FREE = os.environ.get("INTEL_MONID_FREE", "monid-free")
+_QUERY_KEYS = ("query", "q", "keyword", "keywords", "search", "searchTerm", "term")
+
+
+class MonidRefused(RuntimeError):
+    """monid-free refused (quota, kill switch, no key): stop calling it for this collection."""
+
+
+MONID_POLL_S = 120  # monid-free's own polling limit for one run; the child timeout below leaves room for it
+
+
+def _monid(args: list[str], timeout: int = 300) -> dict:
+    """Run monid-free. Its POST can take 120 s plus MONID_POLL_S of polling, so the child timeout is longer."""
+    env = {**os.environ, "MONID_FREE_POLL_TIMEOUT": str(MONID_POLL_S),
+           "MONID_FREE_CALLER": "intel", "MONID_FREE_AUTOMATED": "1"}  # usage report label; keeps the chat reserve
+    p = subprocess.run([os.environ.get("INTEL_MONID_FREE", MONID_FREE), *args], capture_output=True, text=True,
+                       timeout=timeout, env=env)
+    if p.returncode in (2, 75):  # 2 = no key / usage, 75 = refused (limit, not free, kill switch)
+        raise MonidRefused((p.stderr.strip().splitlines() or ["refused"])[-1][:200])
+    if p.returncode != 0 and not p.stdout.strip():
+        raise RuntimeError((p.stderr.strip().splitlines() or [f"exit {p.returncode}"])[-1][:200])
+    return json.loads(p.stdout or "{}")
+
+
+def _query_param(inspect: dict) -> tuple[str, str, str | None, int]:
+    """(location, search-text param, result-count param or None, its maximum) from the input schema."""
+    for loc in ("queryParams", "body"):
+        props = (((inspect.get("input") or {}).get(loc) or {}).get("properties") or {})
+        name = next((k for k in _QUERY_KEYS if k in props), None)
+        req = (((inspect.get("input") or {}).get(loc) or {}).get("required") or [])
+        if not name and len(req) == 1:
+            name = req[0]
+        if name:
+            lim = next((k for k in ("limit", "maxResults", "max_results", "count") if k in props), None)
+            return loc, name, lim, int((props.get(lim) or {}).get("maximum") or 10) if lim else 0
+    return "queryParams", "query", None, 0
+
+
+def _records(data) -> list[dict]:
+    """The list of post-like dicts anywhere in a provider response (shapes differ per vendor)."""
+    if isinstance(data, list):
+        if data and all(isinstance(x, dict) for x in data):
+            if any(("title" in x) or ("data" in x and isinstance(x["data"], dict)) for x in data):
+                return [x.get("data") if isinstance(x.get("data"), dict) and "title" in x["data"] else x
+                        for x in data]
+        for x in data:
+            r = _records(x)
+            if r:
+                return r
+    elif isinstance(data, dict):
+        for k in ("posts", "results", "items", "children", "data"):
+            if k in data:
+                r = _records(data[k])
+                if r:
+                    return r
+        for v in data.values():
+            if isinstance(v, (list, dict)):
+                r = _records(v)
+                if r:
+                    return r
+    return []
+
+
+def _is_reddit(u: str) -> bool:
+    host = urllib.parse.urlparse(u).netloc.lower()
+    return host.endswith("reddit.com") or host.endswith("redd.it")
+
+
+def _first(p: dict, *keys):
+    """First present value (0 counts: a post with zero comments is not 'unknown')."""
+    for k in keys:
+        if p.get(k) is not None:
+            return p[k]
+    return None
+
+
+def _reddit_item(p: dict, feed: str) -> dict | None:
+    title = (p.get("title") or "").strip()
+    if not title:
+        return None
+    link = p.get("url") or p.get("link") or ""
+    perma = p.get("permalink") or ""
+    if perma and not perma.startswith("http"):
+        perma = "https://www.reddit.com" + perma
+    rid = str(p.get("id") or "").removeprefix("t3_")
+    thread = perma or (link if link and "reddit.com" in urllib.parse.urlparse(link).netloc.lower() else "") or \
+        (f"https://www.reddit.com/comments/{rid}" if rid else "")
+    external = link if link and not _is_reddit(link) else ""  # i.redd.it / v.redd.it media is not a resource
+    pid = rid or str(p.get("name") or norm_url(thread or link))
+    sub = p.get("subreddit") or p.get("subreddit_name_prefixed") or p.get("community") or ""
+    sub = sub if not sub or str(sub).startswith("r/") else f"r/{sub}"
+    when = _first(p, "created_utc", "created", "createdAt", "created_at", "postedAt")
+    author = p.get("author") or p.get("username")
+    if isinstance(author, dict):  # Monid's free tier: {"handle", "displayName"}
+        author = author.get("handle") or author.get("displayName")
+    refs = []
+    for u in (thread, external):  # ordered, normalised, no duplicates
+        if u and norm_url(u) not in refs:
+            refs.append(norm_url(u))
+    return {"source": "reddit", "feed": feed, "external_id": pid, "kind": "discussion",
+            "author": author or sub, "title": title,
+            "text": (p.get("selftext") or p.get("body") or p.get("text") or "")[:4000],
+            "url": norm_url(external or thread or link),
+            # Monid's free search has no time filter and often no post date: an undated post is not "new"
+            "published_at": iso(when), "conversation_id": pid, "refs": refs,
+            "metrics": {"score": _first(p, "score", "ups", "upvotes", "likes"),
+                        "comments": _first(p, "num_comments", "comments", "numComments")},
+            "raw": {"subreddit": sub, **({} if when else {"undated": True})}}
+
+
+def collect_reddit(queries: list[str], per_query: int, max_calls: int = 8, offset: int = 0) -> tuple[list[dict], list[str]]:
+    """One free Monid call per query, at most `max_calls` per collection, so a daily run uses a small,
+    fixed share of the 200/day free tier and leaves the rest for interactive research. When there are more
+    queries than calls, `offset` rotates the starting query, so every topic gets its turn over a few days."""
+    items, failures = [], []
+    try:
+        loc, name, lim, lim_max = _query_param(_monid(["inspect", "reddit/search"]))
+    except MonidRefused as ex:
+        return [], [f"reddit: {ex}"]
+    except Exception as ex:
+        return [], [f"reddit:inspect: {type(ex).__name__}: {str(ex)[:120]}"]
+    flag = "--query" if loc == "queryParams" else "--body"
+    if queries:
+        k = offset % len(queries)
+        queries = (queries[k:] + queries[:k])[:max_calls]
+    for q in queries:
+        try:
+            args = {name: q, **({lim: max(1, min(per_query, lim_max))} if lim else {})}
+            d = _monid(["run", "reddit/search", flag, json.dumps(args)])
+            if d.get("status") != "COMPLETED":
+                failures.append(f"reddit:{q}: {d.get('status')} {str(d.get('error'))[:80]}")
+                continue
+            got = [it for it in (_reddit_item(p, f"q:{q}") for p in _records(d.get("data"))) if it]
+            items += got[:per_query]
+        except MonidRefused as ex:  # limit reached or no key: the remaining queries would be refused too
+            failures.append(f"reddit: {ex}")
+            break
+        except subprocess.TimeoutExpired:  # Monid is degraded: do not burn more free calls waiting
+            failures.append(f"reddit:{q}: timed out; skipped the remaining queries")
+            break
+        except Exception as ex:
+            failures.append(f"reddit:{q}: {type(ex).__name__}: {str(ex)[:80]}")
     return items, failures
 
 
