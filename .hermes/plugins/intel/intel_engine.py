@@ -126,6 +126,11 @@ def collect(store: Store, cfg: dict, sources: list[str] | None = None, deep: boo
                 rq = [q for t in cfg["topics"] if t["id"] in ("research", "local-llm", "agents")
                       for q in t.get("queries", [])[:1]]
                 items, fails = src.collect_arxiv(rq, per_query)
+            elif s == "reddit":
+                rcfg = cfg.get("reddit", {})
+                rq = [t["queries"][0] for t in cfg["topics"] if t.get("queries")]  # one query per topic
+                items, fails = src.collect_reddit(rq, per_query, rcfg.get("max_calls_per_collect", 8),
+                                                  offset=dt.date.today().toordinal())  # rotate topics daily
             elif s == "x":
                 x = x_client or src.XClient(default_home(), cfg.get("x", {}), store, cid)
                 prev = store.one("SELECT v FROM meta WHERE k='x_cursor'")
@@ -177,7 +182,8 @@ def triage(store: Store, cfg: dict, limit: int = 120, batch: int = 12, runner=No
         for n, r in enumerate(chunk, 1):
             m = json.loads(r["metrics"] or "{}")
             mt = " ".join(f"{k}={v}" for k, v in m.items() if isinstance(v, (int, float)))
-            lines.append(f"[{n}] ({r['source']}/{r['kind']} · {r['feed']} · {r['author'] or ''} {mt})\n"
+            undated = " · UNDATED: may be old, judge novelty by content" if '"undated": true' in (r["raw"] or "") else ""
+            lines.append(f"[{n}] ({r['source']}/{r['kind']} · {r['feed']} · {r['author'] or ''} {mt}{undated})\n"
                          f"{r['title'] or ''}\n{(r['text'] or '')[:600]}\n{r['url'] or ''}")
         try:
             out, model = llm_json(instr, untrusted("\n\n".join(lines), 20000), cfg["models"]["triage"],

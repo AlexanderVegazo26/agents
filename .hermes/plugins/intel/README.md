@@ -17,8 +17,8 @@ connectors ──▶ items ──▶ triage (local fast model) ──▶ brief (
  hacker news                                     explore (bounded loop)
  github                                            plan → fetch primary sources, discussions,
  arxiv                                             related HN/GitHub/arXiv/X → analyse → claims →
- x (optional, paid, capped)                        verify (independent domains) → artifact (versioned)
-                                                   → integrate with existing knowledge → follow-ups
+ reddit (Monid free tier)                          verify (independent domains) → artifact (versioned)
+ x (optional, paid, capped)                        → integrate with existing knowledge → follow-ups
                                                             │
                                          report (PRD §8.3) ◀┤
                                          ideas (mix artifacts → hypotheses)
@@ -92,6 +92,12 @@ conversation next to `intel`; the engine itself only uses the official API conne
 1. **Multi-source from day one.** PRD §16 listed RSS, HN, GitHub, arXiv and YouTube as "future
    connectors". They are the MVP sources because they are free and already part of how you work.
    X is connector #6. The PRD's MVP workflow (§15) runs end to end without X.
+   Reddit is connector #7: its RSS answers scripts with 404/429, so it goes through `monid-free`
+   (Monid's free tier, 50 calls/hour and 200/day, enforced by that CLI): one search per topic, at most
+   `reddit.max_calls_per_collect` (8) per collection, starting from a different topic each day so all
+   topics take turns. That search has no time filter and often no post date: such items are marked
+   undated and triage is told so. The key comes from the Monid CLI (`monid keys add`) or MONID_API_KEY.
+   Without a key it reports one failure.
 2. **Lenses** on top of topic categories: `tool, talk, idea, experiment, business, research, risk`.
    They answer "what is this good for" separately from "what is it about".
 3. **`ideas`** goes beyond the PRD's reporting. It cross-pollinates at least two artifacts or items into
