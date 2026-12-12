@@ -179,7 +179,9 @@ Five rules the run carries every time, with nothing to switch on:
   calculation that fails with a valid value the criterion admits (a schedule
   crossing midnight, a timezone, an amount at a boundary) is `listed-case`, never
   `new-case`; a priced item recorded from a misread phrase, which the user sees
-  before confirming and is not charged, is not `money`. A
+  before confirming and is not charged, is neither `money` nor `data`. A defect
+  that fits no basis leaves it out and blocks. The refuter checks the same
+  limits before it confirms a `new-case`. A
   Must Fix, Critical, Blocker or High filed as `new-case` skips the repair loop
   only when its refuter explicitly confirms the basis (`basisHolds: true`). It
   stays confirmed and is listed in three places: the return value's

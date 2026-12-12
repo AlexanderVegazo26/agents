@@ -1659,6 +1659,8 @@ async function main() {
       assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
       const refuter = r.calls.find(c => c.label === 'refute:qa')
       assert.ok(/blockingBasis "new-case"/.test(refuter.prompt) && /basisHolds/.test(refuter.prompt), 'the refuter is not asked to check the basis')
+      assert.ok(/not one of reading or classifying an input/.test(refuter.prompt) && /valid value the criterion admits/.test(refuter.prompt) && /storing the wrong option is not corruption/.test(refuter.prompt),
+        'the refuter is not given what a new case is not')
       assert.ok(refuter.opts.schema.properties.basisHolds, 'the refuter has no field to dispute the basis with')
       assert.ok(repaired(r), 'a disputed new case was not repaired')
       assert.deepStrictEqual(r.result.findings.newCase, [])
@@ -1751,6 +1753,7 @@ async function main() {
         assert.ok(/"invariant" \(it breaks an invariant, with ANY input/.test(c.prompt), `${c.label} is not told an invariant blocks with any input`)
         assert.ok(/valid value the criterion admits/.test(c.prompt) && /calculation that fails with a valid value is never "new-case"/.test(c.prompt), `${c.label} is not told a valid-value calculation blocks`)
         assert.ok(/not a priced item recorded from a misread phrase/.test(c.prompt), `${c.label} is not told a misread, uncharged priced item is not money`)
+        assert.ok(/storing the wrong option from a misread phrase is not corruption/.test(c.prompt) && /leave blockingBasis out, and it blocks/.test(c.prompt), `${c.label} is not told the data exclusion or what to do with no basis`)
         assert.ok(!(item.required || []).includes('blockingBasis'), `${c.label}: a lens that omits the basis must not fail its schema`)
       }
       const plan = r.calls.find(c => c.label === 'architecture').prompt
