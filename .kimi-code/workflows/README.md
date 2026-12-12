@@ -88,6 +88,7 @@ Each workflow:
 
 - Agents are invoked via `kimi -p` (print mode), so each agent run is a fresh session. There is no persistent agent state across phases.
 - The workflows rely on agents returning parseable JSON. If an agent returns prose instead of JSON, the workflow logs a warning and treats the phase as failed.
+- Design-returned items are not handled: the Claude Code `sdlc-feature` reads the items the UX designer returns and builds or stops on them; this `sdlc-feature.py` has no plan approval for that stop to protect and its builders return free text, with no manifest that could say an item was built, so a person reads the returned items in the UX spec.
 - Subagent nesting is not used (Kimi Code subagents cannot spawn further subagents). The workflows orchestrate everything from the top level.
 
 ## Choosing between workflows and flow skills
