@@ -6707,6 +6707,88 @@ async function main() {
     assert.strictEqual(Number(m[1]), require('./_failure.js').BREAKER_THRESHOLD)
   })
 
+  // ---- review of PR #30: a pass that does not cover the delivered commit, the design file, the .claude cap, the marker, the cause
+  await test('B1: CI green and a findings file — the round commits a repair AFTER the CI run, so the pass is never reported as covering the delivered commit', async () => {
+    const cwd = ciRepo()
+    putFile(cwd, 'review.json', JSON.stringify([EXT_MUST]))
+    const r = await runScript('sdlc-feature.js', { cwd, args: ciArgs('0', { externalRound: { findingsFile: 'review.json' } }), onAgent: extCiAgents(cwd) })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 300))
+    const x = extOf(r)
+    assert.strictEqual(x.outcome, 'closed', JSON.stringify(x))
+    const ci = r.result.ci
+    const delivered = r.result.verification.verifiedCommit
+    assert.ok(ci.outcome === 'passed' && ci.runs.length === 1 && ci.runs[0].ranOn && ci.runs[0].ranOn !== delivered, 'control: the round moved the verified commit off the commit CI ran on: ' + JSON.stringify(ci.runs))
+    assert.strictEqual(x.callerMustRerunCi, true, 'the caller is not told to run CI again on the repaired commit')
+    assert.ok(ci.coversDeliveredCommit === false && ci.deliveredCommit === delivered, JSON.stringify(ci))
+    assert.ok(gates(r).includes('external.ciNotRerun'), JSON.stringify(gates(r)))
+    assert.ok(r.result.verification.errors.some(e => /^CI: passed at [0-9a-f]{12}, but .*delivered commit [0-9a-f]{12} has not been run through CI/.test(e)), JSON.stringify(r.result.verification.errors))
+    assert.ok(r.result.humanDecisionRequired.some(l => /^CI passed at [0-9a-f]{12}; the delivered commit [0-9a-f]{12} has not been run through CI/.test(l)), JSON.stringify(r.result.humanDecisionRequired))
+    assert.ok(/has NO CI result/.test(byLabel(r, 'readiness').prompt), 'Readiness was not told the pass does not cover the delivered commit')
+    // Control: a green CI and no round (nothing blocking) claims nothing extra.
+    const cwd2 = ciRepo()
+    const r2 = await runScript('sdlc-feature.js', { cwd: cwd2, args: fromCi('0'), onAgent: extCiAgents(cwd2) })
+    assert.ok(extOf(r2).callerMustRerunCi === false && !('coversDeliveredCommit' in r2.result.ci) && !gates(r2).includes('external.ciNotRerun'), JSON.stringify([extOf(r2), r2.result.ci]))
+  })
+
+  await test('Nit: the Readiness error names the real cause of a tampered CI repair — a .claude file is not "git configuration or hooks"', async () => {
+    const cwd = ciRepo()
+    const r = await runScript('sdlc-feature.js', { cwd, args: ciArgs('1,0'), onAgent: ciAgents(cwd, { 'ci-repair:backend': () => { writeIn(cwd, 'src/export.ts', 'export const csv = "fixed for CI"' + NL); writeIn(cwd, '.claude/settings.json', '{}'); return { ...manifest('ci-repair:backend', BACKEND_FILES), notAddressed: [] } } }) })
+    const e = r.result.verification.errors.find(y => /^Readiness: not committed/.test(y))
+    assert.ok(e && /the root \.claude directory/.test(e) && !/git configuration or hooks/.test(e), String(e))
+    assert.ok(r.result.humanDecisionRequired.some(l => /^CI is red/.test(l) && /the root \.claude directory/.test(l) && !/git configuration or hooks/.test(l)), JSON.stringify(r.result.humanDecisionRequired))
+  })
+
+  await test('S2: a .claude/ snapshot that hit the 5000-entry cap is tampering, never "no change"', async () => {
+    const cwd = ciRepo()
+    fs.mkdirSync(path.join(cwd, '.claude', 'bulk'), { recursive: true })
+    for (let i = 0; i < 5001; i++) fs.writeFileSync(path.join(cwd, '.claude', 'bulk', `f${String(i).padStart(5, '0')}.txt`), 'x')
+    gitIn(cwd, 'add', '-A', '-f')
+    gitIn(cwd, 'commit', '-q', '-m', 'bulk')
+    extFinding(cwd)
+    const r = await runScript('sdlc-feature.js', { cwd, args: extArgs({ findingsFile: 'review.json' }), onAgent: EXT_AGENTS(cwd, { 'repair:backend': repairWrites(cwd, 'src/export.ts') }) })
+    assert.strictEqual(extOf(r).outcome, 'tampered', JSON.stringify(extOf(r)).slice(0, 400))
+    assert.ok(extOf(r).unverifiedExternalData.paths.tamper.claude.includes('.claude/(more than 5000 entries)'), JSON.stringify(extOf(r).unverifiedExternalData.paths))
+    assert.ok(gates(r).includes('external.repair_tampered') && repairCommits(r).length === 0, JSON.stringify(gates(r)))
+  })
+
+  await test('S1: items are read from design.md too — a designer reply shortened to "None." cannot hide a RET item the builders will read in the file', async () => {
+    const cwd = tmpdir('ret-file')
+    const writeDesign = () => {
+      const dir = path.join(runDirs(cwd)[0], 'handoff')
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, 'design.md'), uxWith([RET_OK]))
+      return 'UX spec: one button. Nothing is unsettled.'
+    }
+    const r = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ 'ux-spec': writeDesign, 'build:frontend': builtRet('build:frontend', FRONTEND_FILES) }) })
+    assert.ok(/design\.md$/.test(r.result.handoff && r.result.handoff.files && r.result.handoff.files['design.md'] || ''), 'control: design.md is the confirmed handoff file ' + JSON.stringify(r.result.handoff && r.result.handoff.files))
+    for (const label of ['build:backend', 'build:frontend']) {
+      const p = byLabel(r, label).prompt
+      assert.ok(/DESIGN-RETURNED ITEMS/.test(p) && p.includes('RET-1') && p.includes('show "No rows to export"'), `${label} was not given the item that only design.md holds`)
+    }
+    // A file the reply contradicts the other way: an unreadable item in the FILE stops the run even if the reply is clean.
+    const cwd2 = tmpdir('ret-file-bad')
+    const badFile = () => {
+      const dir = path.join(runDirs(cwd2)[0], 'handoff')
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, 'design.md'), uxWith(['| id | gap |', '|----|-----|', '| RET-1 | empty state |']))
+      return 'UX spec: one button. Nothing is unsettled.'
+    }
+    const r2 = await runScript('sdlc-feature.js', { cwd: cwd2, args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ 'ux-spec': badFile }) })
+    assert.ok(r2.result.status === 'stopped' && gates(r2).includes('design.returned.unparsed') && !r2.calls.some(c => c.label.startsWith('build:')), JSON.stringify(gates(r2)))
+  })
+
+  await test('S3: UX prose about a plan list or a planning screen is not a hand-off to the architect; a real marker still is', async () => {
+    for (const prose of ['After saving, the user is returned to the plan list; the planning screen keeps its filters.', 'Cancel goes back: returned to the plan page, nothing else changes.', 'Se vuelve a la pantalla de planificación; el ítem queda seleccionado.']) {
+      const r = await runScript('sdlc-feature.js', { cwd: tmpdir('ret-prose'), args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ 'ux-spec': 'UX spec. ' + prose }) })
+      noStop(r)
+      assert.ok(!gates(r).includes('design.returned.unparsed'), `${JSON.stringify(prose)} stopped the run`)
+    }
+    for (const real of ['Gap: the empty state is undefined, returned to the architect.', '3 items returned to the architect with no fix.', 'Brecha abierta: estado vacío devuelto al arquitecto.']) {
+      const r = await runScript('sdlc-feature.js', { cwd: tmpdir('ret-marker'), args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ 'ux-spec': 'UX spec. ' + real }) })
+      assert.ok(r.result.status === 'stopped' && gates(r).includes('design.returned.unparsed'), `${JSON.stringify(real)} was not read as a hand-off: ${JSON.stringify(r.result).slice(0, 200)}`)
+    }
+  })
+
   console.log(`\n${passed} passed, ${failures.length} failed`)
   if (failures.length) {
     console.error(`FAILED: ${failures.join(' | ')}`)

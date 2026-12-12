@@ -365,7 +365,12 @@ approved `spec.md`'s own ids:
   readable item and no `None.`, a bullet or table row in the section that is not
   an item, a `RET-n` named outside the section that no item defines, a repeated
   field or id, more than 30 items, or items "returned to the architect" in free
-  text. An unread design gap is a requirement nobody owns; a person fixes
+  text (the phrase counts only with item or gap context in the same sentence;
+  "returned to the plan list" or "the planning screen" is UX prose and does not
+  stop the run). The items are read from `design.md` as well as from the
+  designer's reply, as a union, so a shortened reply cannot hide an item the
+  builders will read in the file; a `design.md` that cannot be read in full is
+  unparsed too. An unread design gap is a requirement nobody owns; a person fixes
   `design.md` (or settles the items) and starts a fresh run.
 
 ### One extra repair round for late findings (`args.externalRound`, opt-in)
@@ -408,6 +413,10 @@ adds ONE separate round, with its own cap, without a new plan:
   workflow never runs the command a second time**: re-running it on the repaired
   commit is yours to do, and until you do the CI result stays `red`
   (`ci.branch: external-round`, `repairRounds.external.callerMustRerunCi`). The
+  same holds for any round whose repair is committed after a CI run, with a
+  green CI too: `callerMustRerunCi` is true, `ci.coversDeliveredCommit` is false,
+  and the gate `external.ciNotRerun` and a human-decision line say "CI passed at
+  X; the delivered commit Y has not been run through CI". The
   legacy behaviour (one unreviewed CI repair, never re-run) is unchanged without
   `fromCi`.
 - **`maxFindings`** — the cost cap, 1 to 20, default 8. Each finding costs a

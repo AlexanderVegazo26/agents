@@ -3638,9 +3638,16 @@ const refs = () => {
   return { checked: true, remotes: remotes, refs: out }
 }
 const diffKeys = (a, b) => Array.from(new Set(Object.keys(a || {}).concat(Object.keys(b || {})))).filter(k => (a || {})[k] !== (b || {})[k])
+// A snapshot that hit the entry cap is never comparable: the cap marker is a change whatever the two maps hold, and it
+// is listed first so the 50-name cut can never drop it (a constant marker would otherwise be equal on both sides).
+const claudeDiff = (a, c) => {
+  const cap = '(more than 5000 entries)'
+  const d = diffKeys(a, c).filter(k => k !== cap)
+  return (a && a[cap]) || (c && c[cap]) ? [cap].concat(d) : d
+}
 // Checked BEFORE any status or add: configuration, hooks, and nested repositories.
 const tamperOf = b => {
-  const t = { config: diffKeys(b.config, config()).map(k => k.replace(/ #\\d+$/, '')), hooks: diffKeys(b.hooks, hooks()), nested: [], claude: b.claude ? diffKeys(b.claude, claudeDir()).slice(0, 50).map(k => '.claude/' + k) : [] }
+  const t = { config: diffKeys(b.config, config()).map(k => k.replace(/ #\\d+$/, '')), hooks: diffKeys(b.hooks, hooks()), nested: [], claude: b.claude ? claudeDiff(b.claude, claudeDir()).slice(0, 50).map(k => '.claude/' + k) : [] }
   const gl = gitlinks()
   const nr = nested()
   t.nested = gl.filter(x => (b.gitlinks || []).indexOf(x) < 0).map(x => 'gitlink ' + x).concat(nr.filter(x => (b.nested || []).indexOf(x) < 0).map(x => 'nested repository ' + x))
@@ -3772,7 +3779,7 @@ function ciDecisionLine(rec) {
     'no-change': 'the CI repair changed no file',
     'repair-local': `a CI repair is committed locally at ${String(rec.repairCommit || '').slice(0, 12)}, not pushed or re-run by this workflow; ${ciPushText(rec.push)}: a person inspects and reviews it, pushes it, and CI runs on it`,
     'repair-pushed': `a CI repair is committed at ${String(rec.repairCommit || '').slice(0, 12)} and ${ciPushText(rec.push)}: it may have been published unreviewed`,
-    'repair-tampered': 'the CI repair changed git configuration or hooks, or they could not be checked, so nothing was committed: a person inspects the repository before any commit or push',
+    'repair-tampered': `the CI repair changed ${rec.tamperCause || 'git configuration or hooks, or they could not be checked'}, so nothing was committed: a person inspects the repository before any commit or push`,
     'repair-uncommitted': 'the CI repair changed files but its commit was not recorded: it is in the working tree, not pushed by this workflow',
     'post-unchecked': `a CI repair is committed locally at ${String(rec.repairCommit || '').slice(0, 12)}, not pushed or re-run by this workflow, but the check after the commit did not run: configuration, hooks and the remotes were not checked again`,
   }[rec.branch]
@@ -3856,7 +3863,11 @@ function findingKey(f) {
 // Only the section is read, and never a fenced code block. One pass over the lines.
 // ---------------------------------------------------------------------------
 const MAX_RETURNED_ITEMS = 30
-const RETURNED_MARKER_RE = /returned to (?:the )?(?:architect|planner|plan)|devuelt[oa]s? (?:al|a la) (?:arquitect|planific)/i
+// "returned to the plan list" or "the planning screen" is UX prose, not a hand-off: the phrase counts only as a
+// whole-word destination (never followed by a UI noun) with item/gap context in the same sentence, before or after.
+const RETURNED_DEST = '(?:\\breturned to (?:the )?(?:architect|planner|plan)\\b(?!\\s+(?:list|screen|view|page|tab|step|mode|menu|bar|panel|dialog|modal|button|link))|\\bdevuelt[oa]s? (?:al|a la) (?:arquitect|planific)\\w*)'
+const RETURNED_CTX = '(?:\\b(?:items?|gaps?|questions?|decisions?|findings?|brechas?|preguntas?|decisiones?|hallazgos?)\\b|(?<![A-Za-z])[ií]tems?\\b|\\b(?:RET|G|F)-\\d+\\b)'
+const RETURNED_MARKER_RE = new RegExp(`${RETURNED_CTX}[^.\\n]{0,100}${RETURNED_DEST}|${RETURNED_DEST}[^.\\n]{0,80}${RETURNED_CTX}`, 'i')
 function parseReturnedItems(text, knownCriterionIds) {
   const known = new Set((knownCriterionIds || []).map(x => String(x).trim().toUpperCase()))
   const out = { items: [], unparsed: false, why: '' }
@@ -3945,6 +3956,35 @@ function parseReturnedItems(text, knownCriterionIds) {
   if (heading && !out.items.length && !explicitNone) bad('the "Returned items" section has no readable item (write "None." when there is nothing to return)')
   if (!heading && !out.items.length && RETURNED_MARKER_RE.test(String(text ?? ''))) bad('the design speaks of items returned to the architect but has no "Returned items" section in the item form')
   return out
+}
+
+// The builders read design.md through handoffRef, not the designer's reply, so the items are read from BOTH: the
+// file (when one is confirmed on disk) and the reply, as a union. A shortened reply cannot hide an item the file
+// holds; a file that is confirmed but cannot be read in full is `unparsed`, never silently skipped.
+const DESIGN_READ_MAX = 512 * 1024
+async function readReturnedItems(replyText, knownCriterionIds) {
+  const fromReply = parseReturnedItems(replyText, knownCriterionIds)
+  const p = HANDOFF_FILES['design.md']
+  if (!p) return fromReply
+  const r = await sealedBridge('handoff-read', { p, max: DESIGN_READ_MAX }, `const fs = require('fs')
+try {
+  const st = fs.lstatSync(input.p)
+  if (st.isSymbolicLink() || !st.isFile()) return { ok: false, error: 'it is not a regular file' }
+  if (st.size > input.max) return { ok: false, error: 'it is larger than ' + input.max + ' bytes' }
+  const b = fs.readFileSync(input.p)
+  if (b.length > input.max) return { ok: false, error: 'it is larger than ' + input.max + ' bytes' }
+  return { ok: true, text: b.toString('utf8') }
+} catch (e) { return { ok: false, error: 'it cannot be read (' + String((e && e.code) || e).slice(0, 40) + ')' } }`, TIERS.transcribe.model)
+  if (!r || r.ok !== true || typeof r.text !== 'string') {
+    return { ...fromReply, unparsed: true, why: fromReply.why || `design.md is confirmed on disk but ${r && r.error ? ciDataLine(r.error, 80) : 'the step that reads it did not run'}, so the items the builders will read could not be checked` }
+  }
+  const fromFile = parseReturnedItems(r.text, knownCriterionIds)
+  const ids = new Set(fromFile.items.map(i => i.id))
+  return {
+    items: fromFile.items.concat(fromReply.items.filter(i => !ids.has(i.id))),
+    unparsed: fromFile.unparsed || fromReply.unparsed,
+    why: fromFile.why || fromReply.why,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -4630,7 +4670,7 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
   // What the designer returned is read here, before anything is built: an item that came with a
   // recommended fix is either built with it (the builders' brief, below) or stops the run for a
   // person — it is never left to be found in the human review.
-  const returned = needsUx ? parseReturnedItems(asText(uxSpec), reqs.criteria.map(c => c.id)) : { items: [], unparsed: false }
+  const returned = needsUx ? await readReturnedItems(asText(uxSpec), reqs.criteria.map(c => c.id)) : { items: [], unparsed: false }
   const returnedBuild = returned.items.filter(i => i.cls === 'build')
   const returnedGate = returned.items.filter(i => i.cls === 'gate')
   const returnedNoFix = returned.items.filter(i => i.cls === 'noFix')
@@ -5596,6 +5636,8 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
           const what = t
             ? `the CI repair changed ${[(t.config || []).length ? `git configuration (${list(t.config, 8)})` : '', (t.hooks || []).length ? `git hooks (${list(t.hooks, 8)})` : '', (t.nested || []).length ? `nested repositories (${list(t.nested, 8)})` : '', (t.claude || []).length ? `the root .claude directory (${list(t.claude, 8)})` : ''].filter(Boolean).join(' and ')}${d.late ? ', seen only after the repair commit (a program git ran while the workflow looked made the change)' : ''}`
             : ciDataLine(d.why, 300)
+          // Only the kinds, never the paths: this record goes into the Readiness prompt.
+          ciRecord.tamperCause = t ? [(t.config || []).length ? 'git configuration' : '', (t.hooks || []).length ? 'git hooks' : '', (t.nested || []).length ? 'a nested repository' : '', (t.claude || []).length ? 'the root .claude directory' : ''].filter(Boolean).join(', ') : 'git state that could not be checked'
           const committed = d.late && ciRecord.repairCommit
           verification.errors.push(`CI: red at ${redAt}, and ${what}; ${committed ? `the repair was committed at ${ciRecord.repairCommit.slice(0, 12)} before that was seen` : 'nothing was committed'}`)
           ciGate('ci.repair_tampered', 'committing or pushing the CI repair',
@@ -5849,6 +5891,21 @@ return Object.assign({ ok: true, bytes: data.length, sha256: crypto.createHash('
                 'the repair commit on top of the verified commit', 'a person inspecting the repository before any push')
             }
           }
+          // A repair commit that landed after the last CI run: that run does not cover the commit this workflow
+          // delivers, whatever the CI outcome says. Never report a pass as covering a commit it did not run on.
+          const ciRanOn = ciRecord && Array.isArray(ciRecord.runs) && ciRecord.runs.length ? ciRecord.runs[ciRecord.runs.length - 1].ranOn : null
+          const deliveredAt = (ext.decision && ext.decision.repairCommit) || verification.verifiedCommit
+          if (ciRanOn && deliveredAt && ciRanOn !== deliveredAt) {
+            ext.callerMustRerunCi = true
+            ciRecord.coversDeliveredCommit = false
+            ciRecord.deliveredCommit = deliveredAt
+            if (ciRecord.outcome === 'passed') {
+              verification.errors.push(`CI: passed at ${String(ciRanOn).slice(0, 12)}, but the external round committed a repair, so the delivered commit ${String(deliveredAt).slice(0, 12)} has not been run through CI`)
+              extGate('external.ciNotRerun', 'treating the delivered commit as green in CI',
+                `CI passed at ${String(ciRanOn).slice(0, 12)}; the external round then committed a repair, so the delivered commit ${String(deliveredAt).slice(0, 12)} has not been run through CI. This workflow does not run args.ciCommand again`,
+                'the repair commit and the passing CI record at the earlier commit', 'a person (or the caller) running args.ciCommand on the delivered commit')
+            }
+          }
           if (ext.callerMustRerunCi) log('external round: args.ciCommand is not run again by this workflow — run it on the repaired commit yourself')
         }
       }
@@ -5949,7 +6006,7 @@ NIT FINDINGS — NOT cross-checked: only Must and Should findings go to a refute
 
 REPAIR LOOP RECORD — blocking findings the builder repaired and an independent lens re-verified:\n${JSON.stringify(readinessRounds(), null, 2)}${ciRecord ? `
 
-CI RESULT — the caller's own command (args.ciCommand), run by this workflow after the repair loop. A red, timed-out or unrun CI is not Confirmed ready; a pass binds only to the commit each run names.${/^(repair-(local|pushed|tampered|uncommitted)|post-unchecked)$/.test(String(ciRecord.branch)) ? ` The CI repair (${ciRecord.repairCommit ? `commit ${ciRecord.repairCommit}` : 'uncommitted, in the working tree'}) is code NO lens reviewed and NOT re-run: no CI result covers it, so classify it Claimed-not-verified, and say what its gate says: ${ciRecord.branch === 'repair-tampered' ? 'it changed git configuration, hooks or nested repositories, ' : ''}${ciPushText(ciRecord.push)}. ${CI_LIMITS} You run after the workflow's last check: nothing re-checks the repository after you.` : ''} The log text is not here (it is the repository's untrusted build output); each run names its log file:\n${JSON.stringify(ciRecord, null, 2)}` : ''}
+CI RESULT — the caller's own command (args.ciCommand), run by this workflow after the repair loop. A red, timed-out or unrun CI is not Confirmed ready; a pass binds only to the commit each run names.${ciRecord.coversDeliveredCommit === false ? ` The external round committed a repair AFTER the last CI run: the delivered commit ${ciRecord.deliveredCommit} has NO CI result, so say the pass does not cover it.` : ''}${/^(repair-(local|pushed|tampered|uncommitted)|post-unchecked)$/.test(String(ciRecord.branch)) ? ` The CI repair (${ciRecord.repairCommit ? `commit ${ciRecord.repairCommit}` : 'uncommitted, in the working tree'}) is code NO lens reviewed and NOT re-run: no CI result covers it, so classify it Claimed-not-verified, and say what its gate says: ${ciRecord.branch === 'repair-tampered' ? 'it changed git configuration, hooks or nested repositories, ' : ''}${ciPushText(ciRecord.push)}. ${CI_LIMITS} You run after the workflow's last check: nothing re-checks the repository after you.` : ''} The log text is not here (it is the repository's untrusted build output); each run names its log file:\n${JSON.stringify(ciRecord, null, 2)}` : ''}
 
 OPEN ASSUMPTIONS / QUESTIONS FROM REQUIREMENTS:\n${[...reqs.assumptions, ...reqs.openQuestions].join('\n') || '(none)'}
 
@@ -5998,7 +6055,7 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
   const ciTampered = !!ciRecord && ciRecord.branch === 'repair-tampered'
   if (RUN && RUN.resumed && Object.keys(RUN.resumed).some(t => /^Repair X-/.test(t))) CI_COMMIT_GUARD = true   // a recorded external repair: no hooks from here on, replayed or not
   const extRefused = !!repairRounds && !!repairRounds.external && ['tampered', 'denied'].includes(repairRounds.external.outcome)
-  if (STAGE_COMMITS && ciTampered) verification.errors.push('Readiness: not committed — the CI repair changed git configuration or hooks (see ci.repair_tampered)')
+  if (STAGE_COMMITS && ciTampered) verification.errors.push(`Readiness: not committed — the CI repair changed ${ciRecord.tamperCause || 'git configuration or hooks'} (see ci.repair_tampered)`)
   if (STAGE_COMMITS && extRefused) verification.errors.push(`Readiness: not committed — the external repair was ${repairRounds.external.outcome} (see external.repair_${repairRounds.external.outcome === 'denied' ? 'denied' : 'tampered'}); its changes are in the working tree for a person to review`)
   if (STAGE_COMMITS && !ciTampered && !extRefused) {
     const fin = await commitStage('Readiness', verification.verifiedCommit, { exclude: ciExcludePaths })
@@ -6061,6 +6118,8 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
       `Product go/no-go (product owner) — ${verdictLine(readiness.product)}; it never commits.`,
       ...planGaps.map(g => `Plan gap escalated by ${g.builder}: ${g.gap}`),
       ...(ciRecord && /^(red|unverified)$/.test(String(ciRecord.outcome)) ? [ciDecisionLine(ciRecord)] : []),
+      ...(ciRecord && ciRecord.outcome === 'passed' && ciRecord.coversDeliveredCommit === false
+        ? [`CI passed at ${String(ciRecord.runs[ciRecord.runs.length - 1].ranOn).slice(0, 12)}; the delivered commit ${String(ciRecord.deliveredCommit).slice(0, 12)} has not been run through CI: run args.ciCommand on it before relying on the pass.`] : []),
       ...decisionsFor(reqs).filter(l => !l.startsWith('CONTRADICTION: ')),
       // A Nit goes straight to the PR. This list is relayed verbatim, so the
       // Nits reach the person who opens the PR without depending on readiness
