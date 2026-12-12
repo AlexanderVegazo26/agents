@@ -191,8 +191,15 @@ Five rules the run carries every time, with nothing to switch on:
   - a blocking subject (`surviving mutant`, `plan step not done` and the rest);
   - a finding from the security lens, or one whose summary or evidence names an
     invariant id;
-  - a re-verified `new-case` that matches a finding the repair was sent to fix
-    (same lens, and the same summary or the same file and line).
+  - a finding whose summary or evidence names a criterion that forbids an outcome
+    (a "never" / "must not" criterion), or says it comes from the adversarial
+    check of a forbidden outcome: a rejected item that stays selected is never a
+    new case, whatever input triggers it;
+  - a re-verified `new-case` that matches a finding the repair was sent to fix:
+    the same summary, or the same file at any line, whichever lens reported it
+    (a repair shifts lines and a lens rewords). The FIX THE CLASS rule wins over
+    the basis rule: an uncovered sibling of the repaired class keeps the finding
+    open and is never a new case.
 - **Free text into a closed set.** When a change classifies what a user writes
   freely into a closed set (a catalog item, a category, a yes/no), the plan must
   say how. The preferred design is the model filling a tool argument that the

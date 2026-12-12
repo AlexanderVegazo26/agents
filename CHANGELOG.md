@@ -29,7 +29,13 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
   and a `New case for the PR / backlog` line instead. This is fail closed and
   enforced in code: a missing or unknown basis, a refuter that disputes, omits or
   does not answer, a blocking subject, a security-lens finding, one naming an
-  invariant id, and a re-verified finding relabelled `new-case` all still block.
+  invariant id, one naming a criterion that forbids an outcome (a "never" /
+  "must not" criterion), and a re-verified finding matching one the repair was
+  sent to fix (the same summary, or the same file at any line, whichever lens)
+  all still block; an uncovered sibling of a repaired class is never a new case.
+  The external round's findings reach the refuter inside the same data fence as
+  the builder's, and each `refutations` ledger row carries `basisConfirmed` /
+  `basisDisputed`.
   A new `invariant` basis covers invariants broken with any input.
   Measured downstream: one parser of free text ran the flow four times, every
   re-verification found a new phrase, and every run ended `repair.exhausted`.

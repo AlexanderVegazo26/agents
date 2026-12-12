@@ -2549,7 +2549,7 @@ const BUILD_MANIFEST_SCHEMA = {
 // the loop ended exhausted every time. Only `new-case` changes routing — see
 // demotedByBasis(). Optional in the schema: a missing basis blocks as before.
 const BLOCKING_BASES = ['listed-case', 'invariant', 'regression', 'security', 'data', 'money', 'production', 'process-gate', 'new-case']
-const BASIS_RULE = 'BLOCKING BASIS. Give every finding a blockingBasis, the first that applies: "listed-case" (it breaks a numbered acceptance criterion, reproduced with a case the spec, the plan or the intent lists); "invariant" (it breaks an invariant, with ANY input: a numbered one, or one the spec or the constitution states in words — tenant isolation, visibility, ownership, a suspension or permission check); "regression" (it passed on the commit before and fails now); "security"; "data" (stored data lost or corrupted); "money" (a wrong charge, price or refund); "production" (breaks or degrades production for users); "process-gate" (a surviving or uncovered mutant, an unjustified disable, a plan step not done, an invariant without adversarial table); otherwise "new-case": a real defect found with an input the spec, the plan and the intent do not list, with none of those impacts. Report a new case at its real severity: once its refuter confirms the basis, it goes to the PR and the backlog for a person, not to another repair round. In a RE-VERIFICATION round, a finding you were asked to re-check is never "new-case" while it is still present; a defect you find with a new input is "regression" when the repair caused it and "new-case" when it fails on the commit before the repair too.'
+const BASIS_RULE = 'BLOCKING BASIS. Give every finding a blockingBasis, the first that applies: "listed-case" (it breaks a numbered acceptance criterion, reproduced with a case the spec, the plan or the intent lists); "invariant" (it breaks an invariant, with ANY input: a numbered one, or one the spec or the constitution states in words — tenant isolation, visibility, ownership, a suspension or permission check); "regression" (it passed on the commit before and fails now); "security"; "data" (stored data lost or corrupted); "money" (a wrong charge, price or refund); "production" (breaks or degrades production for users); "process-gate" (a surviving or uncovered mutant, an unjustified disable, a plan step not done, an invariant without adversarial table); otherwise "new-case": a real defect found with an input the spec, the plan and the intent do not list, with none of those impacts. A defect that makes a criterion forbidding an outcome ("never", "must not", "nunca", "no debe": a rejected item that stays selected, an excluded thing that still happens) come true is "listed-case", never "new-case", whatever input triggers it. Report a new case at its real severity: once its refuter confirms the basis, it goes to the PR and the backlog for a person, not to another repair round. In a RE-VERIFICATION round, a finding you were asked to re-check is never "new-case" while it is still present; a defect you find with a new input is "regression" when the repair caused it and "new-case" when it fails on the commit before the repair too. The FIX THE CLASS rule wins over this one: a sibling of the repaired class that no test covers keeps the finding open and is never "new-case", even when its input is one the repair did not list.'
 // The plan stage's rule for the design that kept that parser out of Go.
 const FREE_TEXT_RULE = 'FREE TEXT INTO A CLOSED SET. If the change classifies text a user writes freely into a closed set (a catalog item, a category, a yes/no), the plan says how. Preferred: the language model fills a tool argument the code validates against the catalog. A plan that chooses word lists or regular expressions instead says why, states the safe result under ambiguity (record nothing that carries a price or a side effect), and requires generated or property tests over the input, not only fixed phrases — for example "adding a time or party-size clause never adds items", "adding a rejection of X never leaves X selected". If the plan cannot decide it yet, it goes under "Open decisions".'
 
@@ -2570,7 +2570,7 @@ const FINDINGS_SCHEMA = {
           file: { type: 'string' },
           line: { type: 'number' },
           needsExecution: { type: 'boolean' },
-          blockingBasis: { enum: BLOCKING_BASES, description: 'Why the finding blocks (BLOCKING BASIS rule). "new-case": a real defect on an input the spec, plan and intent do not list, breaking no invariant, with no security, data, money, production or regression impact; once a refuter confirms the basis it is listed for the PR instead of repaired.' },
+          blockingBasis: { enum: BLOCKING_BASES, description: 'Why the finding blocks (BLOCKING BASIS rule). "new-case": a real defect on an input the spec, plan and intent do not list, breaking no invariant, with no security, data, money, production or regression impact; once a refuter confirms the basis it is listed for the PR instead of repaired. A defect against a criterion that forbids an outcome is never new-case.' },
         },
       },
     },
@@ -2860,7 +2860,7 @@ function invariantIds(texts) {
 const ADVERSARIAL_TABLE_RULE = 'A criterion that forbids an outcome ("never", "must not", "no one", "nunca", "no debe", ...) is not proven by examples that avoid it. It is proven by a TABLE over the equivalence classes of the input that could wrongly trigger the forbidden outcome — one row per class, each row saying which class it covers — not by single examples. For text input the classes include: a number read as a quantity ("we are 8"), as an hour ("1:30"), as a date ("March 5") or as a row or item id ("3"); each separator (":", ".", ","); the token at the start, in the middle and at the end of the message; and the locale forms (decimal comma or point, 12 or 24 hour clock, day-first or month-first dates). For any other input name the analogous classes (an id or a count, the owner or another tenant, empty, one, many, the boundary values) and every path that can produce the outcome, not only the one the criterion\'s wording suggests. A class with no row is a class nobody tested.'
 const INVARIANT_TABLE_SUBJECT = 'invariant without adversarial table'
 const INVARIANT_TRACE_RULE = 'A finding about an invariant (every security finding, and any finding that names an invariant id) is refuted, or found fixed, only by tracing THAT SAME path — the one the finding names — through the code and showing that the protected data cannot reach the forbidden reader. A different path being safe, a passing test, or an argument that the case is unlikely does not close it. Say which path you traced.'
-const CLASS_RULE = 'FIX THE CLASS, NOT THE INSTANCE. A defect is one member of a class — a family of inputs ("a number at the start of the message") or of code paths ("every place that stores the inbound line") — and the next review round finds its neighbour. The repairing builder, before closing a finding: names the class it belongs to, enumerates its sibling cases (the other separators, positions and locale forms; the other write and emit paths), adds a test per sibling — shown FAILING on the current code first where the sibling is also broken — and lists them in siblingCases (one entry per finding: the finding, its class, and each case with its test). The re-verifier: a finding is fixed only if the siblings of its class are covered — those in the repair manifest where you are shown one, and any you find by naming the class yourself. A sibling that no test covers and the code does not handle keeps the finding open: report the finding as still present and name the sibling.'
+const CLASS_RULE = 'FIX THE CLASS, NOT THE INSTANCE. A defect is one member of a class — a family of inputs ("a number at the start of the message") or of code paths ("every place that stores the inbound line") — and the next review round finds its neighbour. The repairing builder, before closing a finding: names the class it belongs to, enumerates its sibling cases (the other separators, positions and locale forms; the other write and emit paths), adds a test per sibling — shown FAILING on the current code first where the sibling is also broken — and lists them in siblingCases (one entry per finding: the finding, its class, and each case with its test). The re-verifier: a finding is fixed only if the siblings of its class are covered — those in the repair manifest where you are shown one, and any you find by naming the class yourself. A sibling that no test covers and the code does not handle keeps the finding open: report the finding as still present and name the sibling. This rule wins over BLOCKING BASIS: an uncovered sibling of the repaired class is the same open finding, never a "new-case".'
 
 /** What a lens or builder is told about the criteria that forbid an outcome; '' when none do. */
 function forbidRule(kind, forbidden) {
@@ -2880,7 +2880,9 @@ function invariantRule(ids) {
 }
 
 // `rechecked`: in re-verification, the lens's findings the repair was meant to fix (a new case is never one of them).
-function refuteFindings(result, lensKey, criteriaText, phaseLabel = 'Cross-check', rechecked = []) {
+// `recheckedText`: the same findings already rendered as DATA (the external round's fenced block); used instead of
+// the plain list, because an external finding's summary is text from outside this workflow.
+function refuteFindings(result, lensKey, criteriaText, phaseLabel = 'Cross-check', rechecked = [], recheckedText = null) {
   if (!result?.findings?.length) return []
   // The cross-check's own marks are set here and only here. A lens's finding
   // is model output: a `crossChecked: false` or `unverified: true` it carried
@@ -2914,7 +2916,7 @@ ${SURVIVOR_RULE} ${DISABLE_RULE}${PLAN_STEP_SUBJECT_RE.test(String(f.summary || 
   : ''}${lensKey === 'security' || INVARIANT_ID_RE.test(`${f.summary || ''} ${f.evidence || ''}`)
   ? `\n\n${INVARIANT_TRACE_RULE}`
   : ''}${f.blockingBasis === 'new-case'
-  ? `\n\nThe lens says this finding does not block (blockingBasis "new-case"): a real defect on an input the spec, the plan and the intent do not list, breaking no invariant, with no security, data, money, production or regression impact. Check that as well. Set basisHolds to true only when it holds; set it to false when the input is one they list, the defect breaks an invariant (a numbered one, or one the spec or the constitution states in words — tenant isolation, visibility, ownership, a suspension or permission check), it has one of those impacts${rechecked.length ? ', or it is the same defect as one of the findings the repair was meant to fix (below)' : ''}. Left out, the finding blocks. ${planRef('IMPLEMENTATION PLAN — the cases it lists')}${rechecked.length ? `\n\nFINDINGS THE REPAIR WAS MEANT TO FIX:\n${rechecked.map(t => `- ${t.summary}${t.file ? ` — ${t.file}${t.line ? `:${t.line}` : ''}` : ''}`).join('\n')}` : ''}`
+  ? `\n\nThe lens says this finding does not block (blockingBasis "new-case"): a real defect on an input the spec, the plan and the intent do not list, breaking no invariant, with no security, data, money, production or regression impact. Check that as well. Set basisHolds to true only when it holds; set it to false when the input is one they list, the defect breaks an invariant (a numbered one, or one the spec or the constitution states in words — tenant isolation, visibility, ownership, a suspension or permission check), it makes a criterion that forbids an outcome come true (a "never" / "must not" criterion${FORBID_CRITERIA.length ? `: ${FORBID_CRITERIA.map(c => c.id).join(', ')}` : ''} — a rejected item that stays selected, an excluded thing that still happens), it has one of those impacts${rechecked.length ? ', or it is the same defect as, or an uncovered sibling of the class of, one of the findings the repair was meant to fix (below)' : ''}. Left out, the finding blocks. ${planRef('IMPLEMENTATION PLAN — the cases it lists')}${rechecked.length ? `\n\nFINDINGS THE REPAIR WAS MEANT TO FIX:\n${recheckedText || rechecked.map(t => `- ${t.summary}${t.file ? ` — ${t.file}${t.line ? `:${t.line}` : ''}` : ''}`).join('\n')}` : ''}`
   : ''}
 
 Criteria for context:\n${criteriaText}`),
@@ -3827,6 +3829,15 @@ const SCOPE_WIDENED_RE = /^[^a-z]*scope[ -]*widen/i
 function blocksByItself(f) {
   return (BLOCKING_RE.test(String(f.severity || '')) || BLOCKING_SUBJECT_RE.test(String(f.summary || ''))) && !demotedByBasis(f)
 }
+// A finding that makes a criterion forbidding an outcome come true (a "never" / "must not" criterion: FORBID_CRITERIA,
+// the same ids forbidRule hands to the lenses) is never a new case, whatever input triggers it: it blocks when its
+// summary or evidence names such a criterion's id, or says it comes from the adversarial check of a forbidden outcome.
+const FORBID_CHECK_RE = /\b(?:forbidden outcome|adversarial (?:table|case|check))\b/i
+function violatesForbidCriterion(f) {
+  const text = `${f.summary || ''} ${f.evidence || ''}`
+  if (FORBID_CHECK_RE.test(text)) return true
+  return FORBID_CRITERIA.some(c => !!c.id && new RegExp(`(?<![\\p{L}\\p{N}_-])${c.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_]|-\\d)`, 'iu').test(text))
+}
 // A finding blocking by its severity alone that its lens filed as a NEW CASE
 // (BASIS_RULE) and whose refuter CONFIRMED that basis (basisHolds: true) does
 // not block: it stays confirmed, and goes to the PR as a "New case" line and to
@@ -3834,11 +3845,11 @@ function blocksByItself(f) {
 // only where the code can establish it: a missing or unknown basis, a refuter
 // that disputed the basis, left it out or returned nothing, a blocking subject (a
 // surviving mutant, a plan step not done...), a finding that names an invariant
-// id or comes from the security lens, and a re-verified finding matching one the
+// id or comes from the security lens, one that names a criterion forbidding an outcome (violatesForbidCriterion), and a re-verified finding matching one the
 // repair was sent to fix (basisDisputed, set in the repair loop) all block.
 function demotedByBasis(f) {
   return !!f && f.blockingBasis === 'new-case' && f.basisConfirmed === true && f.basisDisputed !== true
-    && f.lens !== 'security' && !INVARIANT_ID_RE.test(`${f.summary || ''} ${f.evidence || ''}`)
+    && f.lens !== 'security' && !INVARIANT_ID_RE.test(`${f.summary || ''} ${f.evidence || ''}`) && !violatesForbidCriterion(f)
     && BLOCKING_RE.test(String(f.severity || '')) && !BLOCKING_SUBJECT_RE.test(String(f.summary || ''))
 }
 
@@ -5078,6 +5089,7 @@ ${buildCommit ? `- The code under test is commit ${buildCommit.commit} on the cu
   refutations = allFindings.map(f => ({
     lens: f.lens, severity: f.severity, summary: f.summary, refuted: f.refuted === true, why: f.why ?? null,
     ...(f.crossChecked === false ? { crossChecked: false } : {}),
+    ...(f.basisConfirmed === true ? { basisConfirmed: true } : {}), ...(f.basisDisputed === true ? { basisDisputed: true } : {}),
   }))
 
   // -------------------------------------------------------------------------
@@ -5302,7 +5314,11 @@ ${criteriaText}${lens.key === 'qa' ? refreshBrief : ''}`),
           if (r === null || r === undefined) reverifyFailed.push(`reverify:${lens.key}`)
           return r
         }),
-        (result, lens) => refuteFindings(result, lens.key, criteriaText, 'Re-verify', target.filter(t => t.lens === lens.key)),
+        (result, lens) => {
+          const mine = o.external ? target : target.filter(t => t.lens === lens.key)   // the same set the re-verifier above is shown
+          // The external round's findings are another party's text: the refuter reads them in the same fence as the builder and the re-verifier, never as a plain list (no evidence, no CI log).
+          return refuteFindings(result, lens.key, criteriaText, 'Re-verify', mine, o.external && mine.length ? externalBlock(mine.map(f => ({ ...f, evidence: '', ciLog: undefined }))) : null)
+        },
       )
       return {
         agents: reLenses.map((l, i) => ({ label: `reverify:${l.key}`, result: out[i] })),
@@ -5326,13 +5342,13 @@ ${criteriaText}${lens.key === 'qa' ? refreshBrief : ''}`),
     }
     const reFindings = (reArtifact.agents || []).flatMap(a => a.result || []).filter(Boolean)
     // A lens cannot demote what it was sent to re-check. A re-verified new case that
-    // matches a targeted finding — same lens, and the same summary or the same file
-    // and line — is disputed here, whatever its refuter said. A false match costs one
-    // more repair round; a missed one would let a relabel close the loop.
+    // matches a targeted finding — the same summary, or the same file at ANY line (a repair
+    // shifts lines and a lens rewords a summary), whichever lens reported it — is
+    // disputed here, whatever its refuter said. A false match costs one more repair
+    // round; a missed one would let a relabel close the loop.
     const normText = x => String(x ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
-    const sameDefect = (f, t) => f.lens === t.lens && (
-      (!!normText(f.summary) && normText(f.summary) === normText(t.summary))
-      || (!!f.file && !!t.file && f.line != null && t.line != null && normPath(f.file) === normPath(t.file) && Number(f.line) === Number(t.line)))
+    const sameDefect = (f, t) => (!!normText(f.summary) && normText(f.summary) === normText(t.summary))
+      || (!!f.file && !!t.file && normPath(f.file) === normPath(t.file))
     for (const f of reFindings) {
       if (f.blockingBasis === 'new-case' && target.some(t => sameDefect(f, t))) f.basisDisputed = true
     }
@@ -5357,7 +5373,7 @@ ${criteriaText}${lens.key === 'qa' ? refreshBrief : ''}`),
     confirmed = kept.concat(reFindings.filter(f => !f.refuted && !keptKeys.has(findingKey(f))))
     seenFindings.push(...reFindings)
     for (const f of reFindings) {
-      refutations.push({ lens: f.lens, severity: f.severity, summary: f.summary, refuted: f.refuted === true, why: f.why ?? null, ...(f.crossChecked === false ? { crossChecked: false } : {}) })
+      refutations.push({ lens: f.lens, severity: f.severity, summary: f.summary, refuted: f.refuted === true, why: f.why ?? null, ...(f.crossChecked === false ? { crossChecked: false } : {}), ...(f.basisConfirmed === true ? { basisConfirmed: true } : {}), ...(f.basisDisputed === true ? { basisDisputed: true } : {}) })
     }
     // In RE-verification a blocking finding stays open unless it was refuted —
     // even if its refuter died. The lens has positively said "still present";
