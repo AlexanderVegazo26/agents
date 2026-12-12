@@ -11,6 +11,7 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Added
 
+- **`.hermes/plugins/ptc/`, programmatic tool calling for Hermes.** The `run_program` tool runs a short, model-written JavaScript program in a node process under `--permission` (no fs, sockets, child processes, workers or eval). The program calls the repo's plugin tools itself, and only its return value goes back to the model, so N tool calls cost one model turn. Hermes's built-in `execute_code` already does this, but only for seven core tools. This plugin reaches `project_manager` and `intel`, narrowed to read-only actions (no `post`, no RAID writes, no background research). Every call still goes through Hermes's `handle_function_call` hooks and the session's tool grant. A program that worked can be saved (`save_as`) and rerun by name. The repo ships `weekly-status`, which turns five `project_manager` calls into one consolidated result. The `ptc` skill says when to use a saved script, a new program, or step-by-step calls.
 - **`live-install/`**, a manifest and installer that point every service-visible link (Hermes skills, plugins and scripts, `llm-ask`, `~/.agents/skills`) at one stable checkout of `main`. `check` is a dry run.
 - **`session-distiller/`**, a standalone skill outside the generated trees. It
   records the shell commands of six agents, classifies sessions and turns
