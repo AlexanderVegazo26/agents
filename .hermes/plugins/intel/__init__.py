@@ -70,7 +70,7 @@ SCHEMA = {
             "query": {"type": "string", "description": "Search text (<= 200 chars)."},
             "items": {"type": "boolean", "description": "search raw items instead of knowledge artifacts"},
             "deep": {"type": "boolean", "description": "collect a larger window"},
-            "sources": {"type": "array", "items": {"type": "string", "enum": ["rss", "hn", "github", "arxiv", "x"]}},
+            "sources": {"type": "array", "items": {"type": "string", "enum": ["rss", "hn", "github", "arxiv", "reddit", "x"]}},
             "n": {"type": "integer", "minimum": 1, "maximum": 12},
             "days": {"type": "integer", "minimum": 1, "maximum": 60},
             "focus": {"type": "string", "description": "ideas: what the ideas should aim at (<= 300 chars)"},
@@ -157,7 +157,7 @@ def build_argv(p: dict) -> list[str]:
             av.append("--deep")
         srcs = p.get("sources")
         if srcs:
-            if not all(s in ("rss", "hn", "github", "arxiv", "x") for s in srcs):
+            if not all(s in ("rss", "hn", "github", "arxiv", "reddit", "x") for s in srcs):
                 raise ValueError("bad source")
             av += ["--source", ",".join(srcs)]
     if act in ("explore", "run"):
@@ -213,7 +213,8 @@ def build_argv(p: dict) -> list[str]:
 def _env() -> dict:
     env = {"HOME": str(Path.home()), "PATH": f"{Path.home()}/.local/bin:/usr/local/bin:/usr/bin:/bin",
            "LANG": "C.UTF-8"}
-    for k in ("HERMES_HOME", "INTEL_HOME", "GITHUB_TOKEN", "X_CLIENT_ID", "X_CLIENT_SECRET"):
+    for k in ("HERMES_HOME", "INTEL_HOME", "GITHUB_TOKEN", "X_CLIENT_ID", "X_CLIENT_SECRET", "MONID_API_KEY",
+              "INTEL_MONID_FREE"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     return env

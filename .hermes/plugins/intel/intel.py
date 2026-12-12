@@ -2,7 +2,7 @@
 """intel.py -- Hermes Intelligence command line (the Hermes `intel` tool calls this too).
 
     intel status                              store counts, sources, X connection + spend, model tiers
-    intel collect [--deep] [--source rss,hn,github,arxiv,x]
+    intel collect [--deep] [--source rss,hn,github,arxiv,reddit,x]
     intel triage [--limit 120]                local model scores what was collected
     intel brief [--days 2]                    today's best items grouped by lens (tools, talks, ideas...)
     intel explore [--topic local-llm] [--lens tool] [--item ID ...] [--objective TEXT]

@@ -41,7 +41,7 @@
     {"name": "YouTube · Dwarkesh Patel", "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCXl4i9dYBrFOabk0xGmbkRA", "kind": "video"}
   ],
 
-  "sources": {"rss": true, "hn": true, "github": true, "arxiv": true, "x": false},
+  "sources": {"rss": true, "hn": true, "github": true, "arxiv": true, "reddit": true, "x": false},
   "per_feed": 8,
   "per_query": 5,
   "days": 3,
@@ -67,6 +67,10 @@
     "stop_after_dry": 2
   },
 
+  "reddit": {
+    "_comment": "Reddit search through monid-free (Monid free tier: 50 calls/hour, 200/day, enforced by that CLI). One call per topic, at most max_calls_per_collect per run, rotating the first topic daily, so the daily collection leaves most of the free quota for interactive research. Without a Monid key the run reports one reddit failure and carries on.",
+    "max_calls_per_collect": 8
+  },
   "x": {
     "_comment": "Pay-per-use since Feb 2026. Prices are what this tool assumes for its cap; check developer.x.com and adjust.",
     "redirect_uri": "http://127.0.0.1:8765/callback",

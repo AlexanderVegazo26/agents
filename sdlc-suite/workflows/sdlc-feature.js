@@ -1812,7 +1812,17 @@ if (CFG.reuse) {
   return { refused: true, recordRejected }
 }
 const errText = e => String((e && e.stderr) || (e && e.message) || e).slice(0, 600)
-try { run.apply(null, ['add', '-A', '--', '.', ':(exclude).claude'].concat(CFG.exclude.map(p => ':(exclude,literal)' + p))) } catch (e) { return { error: 'git add failed: ' + errText(e) } }
+// An intent.md is an approved INPUT a person writes: no stage writes one, so no stage commit stages one (a draft for
+// the next run, sitting in the spec directory while this run is alive, was swept into a Readiness commit).
+try { run.apply(null, ['add', '-A', '--', '.', ':(exclude).claude', ':(exclude,glob)**/intent.md'].concat(CFG.exclude.map(p => ':(exclude,literal)' + p))) } catch (e) { return { error: 'git add failed: ' + errText(e) } }
+let intentLeftOut = []
+// Only the intent.md pathspec: git ORs positive pathspecs, so a '.' here would list every dirty file. run() trims its
+// output, which breaks the first ' M path' record, so this reads the raw -z records.
+try {
+  const raw = execFileSync('git', guard.concat(['status', '--porcelain=v1', '-z', '-uall', '--no-renames', '--', ':(glob)**/intent.md']), { cwd: CFG.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv })
+  // Not staged in the index: untracked ('??') or modified in the work tree only (blank index column).
+  intentLeftOut = raw.split(String.fromCharCode(0)).filter(Boolean).filter(rec => rec[0] === ' ' || rec[0] === '?').map(rec => rec.slice(3)).slice(0, 10)
+} catch (e) { intentLeftOut = [] }
 let empty = false
 try { run('diff', '--cached', '--quiet'); empty = true } catch (e) { if (e.status !== 1) return { error: 'git diff --cached failed: ' + errText(e) } }
 if (!empty) {
@@ -1830,7 +1840,7 @@ if (CFG.since) {
   } catch (e) { matches = null }
 }
 try { const all = readRec(); all[CFG.stage] = { commit, tree, empty }; fs.writeFileSync(CFG.record, JSON.stringify(all)) } catch (e) { /* a resume then commits again, as before */ }
-return { commit, tree, empty, matches, changed: changed.slice(0, 50) }`, TIERS.transcribe.model)
+return { commit, tree, empty, matches, changed: changed.slice(0, 50), intentLeftOut }`, TIERS.transcribe.model)
   if (!r || typeof r !== 'object') {
     verification.errors.push(`${stage}: the commit step did not run`)
     log(`stage commit after ${stage} did not run — the change stays uncommitted`)
@@ -1849,6 +1859,7 @@ return { commit, tree, empty, matches, changed: changed.slice(0, 50) }`, TIERS.t
   }
   const rec = { stage, commit: r.commit, tree: r.tree, empty: r.empty === true }
   verification.commits.push(rec)
+  if (Array.isArray(r.intentLeftOut) && r.intentLeftOut.length) log(`stage commit after ${stage}: left out (an intent.md is a person's input, never committed by a stage): ${r.intentLeftOut.join(', ')}`)
   if (checkSince) {
     verification.deliveredMatchesVerified = r.matches === true ? true : r.matches === false ? false : null
     verification.changedAfterVerification = Array.isArray(r.changed) ? r.changed : []
@@ -2399,8 +2410,11 @@ function mutationText(m) {
   return `mutation score ${m.score}%${over}${tail}${many}`
 }
 
-function renderTestReport(raw, findings, criteria) {
+/** `commit` is the code the Test stage ran on (the Build commit): this report is committed on top of it, so its own SHA cannot be in it. */
+function renderTestReport(raw, findings, criteria, commit = null) {
+  const sha = /^[0-9a-f]{40}$/.test(String(commit || '')) ? String(commit) : null
   const lines = ['# test-report.md', '']
+  lines.push(sha ? `Verified on commit: ${sha} (code under test: the Build stage commit; this report is committed on top of it)` : 'Verified on commit: unknown', '')
   lines.push(`Verdict (qa-engineer): ${raw && raw.verdict ? raw.verdict : '(qa-engineer returned no verdict — the test stage produced no evidence)'}`, '')
   const t = traceability(raw, criteria)
   const cell = v => String(v ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim() || '—'
@@ -4575,7 +4589,7 @@ ${buildCommit ? `- The code under test is commit ${buildCommit.commit} on the cu
       '  Authorize by: not an authorization gate — missing verification',
     ].join('\n'))
   }
-  const testReport = renderTestReport(testRaw, testFindings, reqs.criteria)
+  const testReport = renderTestReport(testRaw, testFindings, reqs.criteria, buildCommit ? buildCommit.commit : null)
   await writeRendered('test-report.md', testReport)
   // The tests the test stage added and its evidence, committed together: Review
   // reads this tree, so this is the commit the verification ran on.

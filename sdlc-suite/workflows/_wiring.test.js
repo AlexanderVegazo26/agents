@@ -4404,6 +4404,47 @@ async function main() {
     assert.ok(!r.result.blockedGates.some(g => g.gate === 'verification.drift'))
   })
 
+  await test('no stage commit stages an intent.md: a draft for the next run, untracked under the spec directory, stays out', async () => {
+    const { cwd, d } = gitSpecRepo()
+    const base = gitIn(cwd, 'rev-parse', 'HEAD').trim()
+    writeIn(d, 'sub/intent.md', '# DRAFT, not approved\n')
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      // A draft outside the spec directory cannot exist at the start (the dirty check stops the run), so it appears mid-run.
+      onAgent: stageAgents(cwd, { 'build:backend': () => { writeIn(cwd, 'src/export.ts', 'export const csv = 1\n'); writeIn(cwd, 'specs/features/HU-10/intent.md', '# DRAFT for another HU\n'); return manifest('build:backend', BACKEND_FILES) } }),
+    })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
+    const committed = gitIn(cwd, 'log', '--name-only', '--format=', `${base}..HEAD`).split('\n').map(x => x.trim()).filter(Boolean)
+    assert.ok(committed.includes(`${SPEC}/test-report.md`) && committed.includes('src/export.ts'), `the stage commits did not run: ${committed}`)
+    assert.ok(!committed.some(f => /(^|\/)intent\.md$/.test(f)), `a stage commit staged an intent.md: ${committed}`)
+    assert.strictEqual(gitIn(cwd, 'status', '--porcelain', '-uall', '--', `${SPEC}/sub/intent.md`).trim(), `?? ${SPEC}/sub/intent.md`, 'the draft is no longer an untracked file')
+    assert.ok(fs.existsSync(path.join(d, 'sub', 'intent.md')), 'the draft was removed')
+    assert.strictEqual(gitIn(cwd, 'status', '--porcelain', '-uall', '--', 'specs/features/HU-10/intent.md').trim(), '?? specs/features/HU-10/intent.md', 'the draft outside the spec directory is no longer untracked')
+    // The log names the intent.md files left out, and nothing else that is dirty (git ORs positive pathspecs).
+    const left = r.logs.filter(l => /left out \(an intent\.md/.test(l))
+    assert.ok(left.length && left.every(l => l.includes(`${SPEC}/sub/intent.md`) && l.includes('specs/features/HU-10/intent.md')), `the log does not name the intent.md files: ${left.join(' | ')}`)
+    assert.ok(!left.some(l => /src\/export\.ts|test-report|export\.test/.test(l)), `the log names files that are not an intent.md: ${left.join(' | ')}`)
+  })
+
+  await test('test-report.md names the commit the tests ran on; with no commit it says unknown, never the working tree', async () => {
+    const { cwd, d } = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false }, onAgent: stageAgents(cwd),
+    })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
+    const build = r.result.verification.commits.find(c => c.stage === 'Build')
+    const rep = fs.readFileSync(path.join(d, 'test-report.md'), 'utf8')
+    assert.ok(rep.includes(`Verified on commit: ${build.commit} (`), `the report does not name the code under test: ${rep.slice(0, 300)}`)
+    assert.ok(!/working tree|árbol de trabajo/i.test(rep.split('\n').slice(0, 3).join('\n')), 'the header speaks of the working tree')
+
+    const u = gitSpecRepo()
+    const off = await runScript('sdlc-feature.js', {
+      cwd: u.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false, commitStages: false }, onAgent: stageAgents(u.cwd),
+    })
+    assert.strictEqual(off.result.status, 'completed', JSON.stringify(off.result).slice(0, 300))
+    assert.ok(/^Verified on commit: unknown$/m.test(fs.readFileSync(path.join(u.d, 'test-report.md'), 'utf8')), 'an uncommitted run does not say the commit is unknown')
+  })
+
   await test('a repair is committed before re-verification, and that commit becomes the verified one', async () => {
     const { cwd } = gitSpecRepo()
     const r = await runScript('sdlc-feature.js', {
