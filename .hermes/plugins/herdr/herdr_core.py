@@ -18,14 +18,11 @@ import html
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
-import textwrap
 import time
 import unicodedata
 from pathlib import Path
-from typing import NamedTuple
 from urllib.parse import urlsplit
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -38,7 +35,7 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\
 CTRL_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff]")
 JOINERS = "\u200c\u200d"
 # fillers and marks that draw nothing, beyond what the Unicode categories below catch
-HIDDEN_EXTRA = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
+HIDDEN_EXTRA = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180f\u2800\u3164\uffa0")
 
 
 def hidden_kind(ch: str) -> str | None:
@@ -55,18 +52,37 @@ def hidden_kind(ch: str) -> str | None:
     return None
 
 
+VS16 = "\ufe0f"
+
+
 def _visible(ch: str) -> bool:
     return not ch.isspace() and ch not in JOINERS and hidden_kind(ch) is None
 
 
+def _emoji_selector_ok(text: str, i: int) -> bool:
+    """U+FE0F (emoji presentation) is allowed only directly after a visible symbol, a digit, `#` or `*`: each one
+    costs a visible character of its own, so it cannot pad. Never after a letter, a space, a joiner, another
+    selector or at the start; so at most one per base."""
+    if i == 0:
+        return False
+    base = text[i - 1]
+    return (base in "#*" or unicodedata.category(base)[0] == "S" or unicodedata.category(base) == "Nd") and hidden_kind(base) is None
+
+
 def find_hidden(text: str, joiners: bool = True) -> str | None:
     """A description of the first character in text that the owner could not see, or None. With `joiners`,
-    U+200C/U+200D pass when they sit between two visible characters (emoji sequences such as the technologist),
-    so a run of them can never be used as padding."""
+    U+200C/U+200D pass when they sit between two visible characters (emoji sequences such as the technologist)
+    and U+FE0F passes after a symbol or digit (a heart, a warning sign, a keycap); a "symbol + FE0F" counts as
+    visible for the joiner rule, so none of them can be used as padding."""
+    def vis(j: int) -> bool:
+        return _visible(text[j]) or (joiners and text[j] == VS16 and _emoji_selector_ok(text, j))
+
     for i, ch in enumerate(text):
         if joiners and ch in JOINERS:
-            if 0 < i < len(text) - 1 and _visible(text[i - 1]) and _visible(text[i + 1]):
+            if 0 < i < len(text) - 1 and vis(i - 1) and vis(i + 1):
                 continue
+        if joiners and ch == VS16 and _emoji_selector_ok(text, i):
+            continue
         if kind := hidden_kind(ch):
             return f"{kind} character U+{ord(ch):04X} at position {i}"
     return None
@@ -197,7 +213,7 @@ def _run(argv: list[str], timeout: int = 30) -> tuple[int, str, str]:
 
 SECRET_PATTERNS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[^-]|-(?!-{4})){0,8000}(?:-----END [A-Z ]*PRIVATE KEY-----)?"),
-    re.compile(r"(?im)^\s*authorization\s*:.*$"),
+    re.compile(r"(?im)^[ \t]*authorization[ \t]*:.*$"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"),
     re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}"),
@@ -207,23 +223,22 @@ SECRET_PATTERNS = [
     re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"),
     re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b"),  # telegram bot token
     re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{8,}"),  # stripe
-    re.compile(r"(?im)^\s*(?:set-)?cookie\s*:.*$"),
+    re.compile(r"(?im)^[ \t]*(?:set-)?cookie[ \t]*:.*$"),
     re.compile(r"(?i)\bsshpass\s+-p\s*(?:'[^']*'|\"[^\"]*\"|\S+)"),
     re.compile(r"\b1//[A-Za-z0-9_-]{20,}"),  # google refresh token
     re.compile(r"-----END [A-Z ]*PRIVATE KEY-----"),  # (its body, if the BEGIN line was cut off, is removed in redact)
 ]
 URL_PASSWORD = re.compile(r"(://[^\s:/@]{1,100}:)[^\s@/]{1,200}@")
-BARE_HEX = re.compile(r"(?<![0-9a-fA-F/])[0-9a-fA-F]{32,}(?![0-9a-fA-F/])")  # a piece of a path is not a key
+BARE_HEX = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32,}(?![0-9a-fA-F])")
 DIGEST_BEFORE = re.compile(r"(?:sha(?:1|224|256|384|512)|md5|blake2b?|blake3):$", re.I)  # `sha256:<hex>` is a digest, not a key
 BARE_B64 = re.compile(r"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{40,}={0,2}")
-B64_LINE = re.compile(r"[A-Za-z0-9+/=]{20,}")
 KEY_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 # KEY=VALUE / KEY: VALUE where the key names a secret (.env files, export lines, JSON-ish pairs). Every part is
 # bounded, and a match can only start at the start of a token, so no input makes this slower than linear.
-_PAIR_TAIL = r"""[A-Za-z0-9_.-]{0,40})(["']?\s*[=:]\s*["']?)([^\s"',;]{4,})"""
-KEYED_SECRET = re.compile(r"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,40}"
+_PAIR_TAIL = r"""[A-Za-z0-9_.-]{0,100})(["']?\s*[=:]\s*["']?)([^\s"',;]{4,})"""
+KEYED_SECRET = re.compile(r"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,100}"
                           r"(?:api[_-]?key|secret|token|passw(?:or)?d|credential|private[_-]?key)" + _PAIR_TAIL)
-KEYED_GENERIC = re.compile(r"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,40}[A-Za-z0-9]_key" + _PAIR_TAIL)
+KEYED_GENERIC = re.compile(r"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,100}[A-Za-z0-9]_key" + _PAIR_TAIL)
 MAX_REDACT = 100_000  # characters looked at; the rest is cut, never passed through unscanned
 
 
@@ -232,22 +247,65 @@ def _has_entropy(v: str) -> bool:
     return len(v) >= 20 or (any(c.isdigit() for c in v) and any(c.isalpha() for c in v))
 
 
+B64_BODY = re.compile(r"(?:[>|]\s*)*[A-Za-z0-9+/]{40,}={0,2}\s*\Z")  # a line of key material, maybe quoted or in a table
+WORDLIKE = re.compile(r"[a-z0-9_.+-]*|[A-Z0-9_.+-]*|[A-Z][a-z0-9_.+-]*")
+
+
+def _b64(line: str, minlen: int) -> bool:
+    """A line made only of base64 (optionally behind `> ` or `| `), at least `minlen` characters long."""
+    body = re.sub(r"^(?:[>|]\s*)+", "", line.strip())
+    return len(body) >= minlen and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", body) is not None
+
+
 def _strip_key_bodies(text: str) -> str:
-    """The base64 body above an `-----END ... PRIVATE KEY-----` line whose BEGIN line is not in the text."""
-    out, pos = [], 0
-    for m in KEY_END.finditer(text):
-        start = m.start()
-        lines = text[max(pos, start - 12000):start].split("\n")
-        n = 0
-        while n < 120 and n < len(lines) - 1 and B64_LINE.fullmatch(lines[-2 - n].strip()):
-            n += 1
-        if n:
-            begin = start - len(lines[-1]) - sum(len(x) + 1 for x in lines[len(lines) - 1 - n:len(lines) - 1])
-            if begin >= pos:
-                out.append(text[pos:begin])
-                pos = start  # the body goes; the END line stays and is redacted below
-    out.append(text[pos:])
-    return "".join(out)
+    """Private-key material that has no BEGIN line to anchor on: three or more consecutive lines of 40+ base64
+    characters (with the line cut off above them, and a short last line below them), and whatever base64 sits
+    directly above an END marker, the last line of it of any length. One pass over the lines."""
+    lines = text.split("\n")
+    n = len(lines)
+    drop = [False] * n
+    flags = [len(x) >= 40 and B64_BODY.match(x.strip()) is not None for x in lines]
+    i = 0
+    while i < n:
+        if not flags[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and flags[j]:
+            j += 1
+        if j - i >= 3:
+            for k in range(i, j):
+                drop[k] = True
+            if i > 0 and _b64(lines[i - 1], 20):  # the first line, cut off by the screen
+                drop[i - 1] = True
+            if j < n and _b64(lines[j], 4) and len(re.sub(r"^(?:[>|]\s*)+", "", lines[j].strip())) % 4 == 0:
+                drop[j] = True  # a PEM body's last line is a multiple of four characters
+        i = j
+    for k, x in enumerate(lines):
+        if KEY_END.search(x) and k:
+            m = k - 1
+            if _b64(lines[m], 1):
+                drop[m] = True
+                m -= 1
+                while m >= 0 and k - 1 - m < 120 and _b64(lines[m], 20):
+                    drop[m] = True
+                    m -= 1
+    out, prev = [], False
+    for x, d in zip(lines, drop):
+        if d:
+            if not prev:
+                out.append("[redacted]")
+        else:
+            out.append(x)
+        prev = d
+    return "\n".join(out)
+
+
+def _pathlike(token: str) -> bool:
+    """A file path, not a key: absolute (the tokens `./x` and `~/x` start at their slash too), or every segment is
+    short and word-like (lowercase, uppercase or Capitalised words, digits, . _ + -). A base64 secret with
+    slashes in it mixes cases inside its segments."""
+    return token.startswith("/") or all(len(s) <= 24 and WORDLIKE.fullmatch(s) for s in token.split("/"))
 
 
 def redact(text: str) -> str:
@@ -263,11 +321,16 @@ def redact(text: str) -> str:
         h = m.group(0)
         if len(h) == 40 or DIGEST_BEFORE.search(text[max(0, m.start() - 8):m.start()]):
             return h
+        beside_slash = text[max(0, m.start() - 1):m.start()] == "/" or text[m.end():m.end() + 1] == "/"
+        if beside_slash and len(set(h.lower())) < 10:  # a repeated pattern in a path is not a key; random hex is
+            return h
         return "[redacted]"
 
-    def b64key(m):  # a token with a slash is a path or a URL piece; a key mixes upper, lower and digits
+    def b64key(m):  # a key mixes upper, lower and digits; a path with slashes in it is not one
         t = m.group(0)
-        if "/" in t or not (any(c.isupper() for c in t) and any(c.islower() for c in t) and any(c.isdigit() for c in t)):
+        if not (any(c.isupper() for c in t) and any(c.islower() for c in t) and any(c.isdigit() for c in t)):
+            return t
+        if "/" in t and _pathlike(t):
             return t
         return "[redacted]"
 
@@ -483,13 +546,19 @@ def is_opus(m: dict) -> bool:
     return m.get("kind") == "claude" and "opus" in str(m.get("model")).lower()
 
 
+def normalize_reason(reason) -> str:
+    """The reason as shown and keyed: every kind of Unicode whitespace (U+3000 and the rest) becomes one space."""
+    return " ".join(reason.split()) if isinstance(reason, str) else ""
+
+
 def check_opus(members: list[dict], opus_reason) -> list[str]:
     """Opus only with an explicit reason. Returns the roles that use it."""
     roles = [m["role"] for m in members if is_opus(m)]
     if roles:
         if isinstance(opus_reason, str) and any(c in "\n\r\t" for c in opus_reason):
             raise Refused("opus_reason must be one line of plain text")
-        words = re.findall(r"[^\W\d_]{2,}", opus_reason) if isinstance(opus_reason, str) else []
+        opus_reason = normalize_reason(opus_reason)
+        words = re.findall(r"[^\W\d_]{2,}", opus_reason)
         if len(words) < 3 or sum(c.isalpha() for c in opus_reason) < MIN_OPUS_REASON:
             raise Refused(f"Opus requested for {', '.join(roles)} without a real opus_reason (at least 3 words and "
                           f"{MIN_OPUS_REASON} letters): Opus is only for high-risk, security, architecture or migration "
@@ -1161,7 +1230,7 @@ def launch(*, task, repo_id, name=None, hints: dict | None = None, members: list
              for m in res["members"] if m["role"] in asked and sorted(asked[m["role"]]) != sorted(m["after"])]
     return {"success": True, "name": base, "repo": repo["id"], "mode": mode, **res,
             "agents": _status_rows(res["started"]), "gpu": gpu, "overlap_check": overlap,
-            "opus_roles": opus_roles, "opus_reason": opus_reason.strip()[:300] if opus_roles else None,
+            "opus_roles": opus_roles, "opus_reason": normalize_reason(opus_reason)[:300] if opus_roles else None,
             "accept_trust": bool(accept_trust), "warnings": warnings + drift,
             "notify": arm_notifier(base, live, team=base if res["waiting"] else None)}
 
@@ -1352,15 +1421,7 @@ def _digest(fields: dict) -> str:
 
 
 CARD_BUDGET = 470  # Telegram's approval card keeps 500 escaped characters of reason (_EA_REASON_BUDGET)
-PANEL_COLS = 40  # the terminal panel's text is at least 44 cells wide; wrapped here with a margin
 FULL_MESSAGE_CAP = 4096  # one Telegram message is 4096 UTF-16 units (tg_send sends plain text)
-
-
-class Budget(NamedTuple):
-    """What an approval surface can show: "tg" = escaped UTF-16 units (Telegram counts units, not characters),
-    "panel" = rows of PANEL_COLS cells (the terminal panel keeps at most 10 and clips the rest)."""
-    kind: str
-    limit: int
 
 
 def _u16(text: str) -> int:
@@ -1368,68 +1429,40 @@ def _u16(text: str) -> int:
 
 
 def _elen(text: str) -> int:
+    """Telegram counts UTF-16 units of the HTML-escaped text."""
     return _u16(html.escape(text))
-
-
-def _cells(ch: str) -> int:
-    return 2 if unicodedata.east_asian_width(ch) in "WF" or ord(ch) > 0xFFFF else 1
-
-
-def _rows(text: str) -> int:
-    n = 0
-    for line in text.split("\n"):
-        wide = sum(_cells(c) for c in line)
-        w = len(textwrap.wrap(line, PANEL_COLS, replace_whitespace=False, drop_whitespace=False)) or 1
-        n += max(w, -(-wide // PANEL_COLS) + (1 if wide > len(line) else 0))
-    return n
-
-
-def _measure(b: Budget, text: str) -> int:
-    return _elen(text) if b.kind == "tg" else _rows(text)
-
-
-def panel_budget() -> Budget:
-    """Rows the classic CLI approval panel can show of the description: its height less its own chrome (title,
-    command, four choices, borders, the rows under it), at most 10. Read from this process's terminal."""
-    lines = shutil.get_terminal_size((80, 24)).lines
-    return Budget("panel", max(0, min(10, lines - 17)))
 
 
 def _role_lines(roles: list) -> list[str]:
     return [f"- {r}: {k}/{m}" + (f" after {','.join(a)}" if a else "") for r, k, m, a in roles]
 
 
-def _too_big(budget: Budget) -> Refused:
-    if budget.kind == "tg":
-        return Refused("this plan has too many or too long parts to show on one approval card; use fewer roles")
-    return Refused(f"too long to approve here (this approval panel shows {budget.limit} short rows): shorten it, "
-                   "or ask from Telegram or the TUI")
+def _too_big() -> Refused:
+    return Refused("this plan has too many or too long parts to show on one approval card; use fewer roles")
 
 
-def _card(head: list[str], label: str, text: str, ref: str, budget: Budget | None) -> tuple[str, str | None]:
+def _card(head: list[str], label: str, text: str, ref: str, budget: int | None) -> tuple[str, str | None]:
     """The approval card: `head` lines first (what the owner must see before the text), then the text. With a
-    budget the card never exceeds it. On Telegram a text that does not fit whole is shown as far as it fits and
-    the second return value is the full text, which the caller sends to the owner as its own message; on a
-    terminal panel there is no second channel, so a text that does not fit is refused."""
+    budget (Telegram's, in escaped UTF-16 units) the card never exceeds it: a text that does not fit whole is
+    shown as far as it fits and the second return value is the full text, which the caller sends to the owner as
+    its own message. Approvals are only asked on Telegram; no budget means the whole text on the card."""
     one = " ".join(text.split())
     if budget is None:
         return "\n".join(head + [f"{label} ({len(text)} chars): {text}"]), None
     fixed = "\n".join(head)
     full_line = f"{label} ({len(text)} chars): {one}"
-    if (budget.kind == "panel" or "\n" not in text.strip()) and _measure(budget, fixed + "\n" + full_line) <= budget.limit:
+    if "\n" not in text.strip() and _elen(fixed + "\n" + full_line) <= budget:
         return fixed + "\n" + full_line, None
-    if budget.kind != "tg":
-        raise _too_big(budget)
 
     def line(k: int) -> str:
         return f"{label} ({len(text)} chars, start shown; FULL TEXT sent to you as its own message, ref {ref}): {one[:k]}..."
 
-    if _measure(budget, fixed + "\n" + line(0)) > budget.limit:
-        raise _too_big(budget)
+    if _elen(fixed + "\n" + line(0)) > budget:
+        raise _too_big()
     lo, hi = 0, len(one)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if _measure(budget, fixed + "\n" + line(mid)) <= budget.limit:
+        if _elen(fixed + "\n" + line(mid)) <= budget:
             lo = mid
         else:
             hi = mid - 1
@@ -1446,7 +1479,7 @@ def _full_message(extra: str | None, prefix: str) -> str | None:
     return msg
 
 
-def describe_call(action: str, params: dict, budget: Budget | None = None) -> tuple[str, str, str | None]:
+def describe_call(action: str, params: dict, budget: int | None = None) -> tuple[str, str, str | None]:
     """(the card the owner is shown, digest of exactly the fields that matter, full text to send them separately
     or None). The flags, Opus roles and reason and the repo come first. Raises Refused when the call is invalid;
     the handler then refuses it too, so nothing runs unapproved."""
@@ -1456,7 +1489,7 @@ def describe_call(action: str, params: dict, budget: Budget | None = None) -> tu
         roles = [[m["role"], m["kind"], m["model"], list(m["after"])] for m in pl["members"]]
         fields = {"action": action, "repo": pl["repo"]["id"], "roles": roles, "task": pl["task"],
                   "accept_trust": params.get("accept_trust") is True, "allow_overlap": params.get("allow_overlap") is True,
-                  "opus_reason": (params.get("opus_reason") or "").strip() if pl["opus_roles"] else "",
+                  "opus_reason": normalize_reason(params.get("opus_reason")) if pl["opus_roles"] else "",
                   "name": params.get("name") or ""}
         digest = _digest(fields)
         head = [f"LAUNCH in {fields['repo']}",

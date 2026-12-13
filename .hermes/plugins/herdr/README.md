@@ -37,33 +37,34 @@ Three layers; each is enough on its own for the case it covers.
    - Telegram unless the user id is one of `owner.telegram_user_ids` in
      `routing.json` **and** the chat is a DM (no owner configured means nobody);
    - anything else unless the session has a non-empty attended source (`cli`,
-     `tui`, `desktop`, `acp`).
+     `tui`, `desktop`, `acp`): such a session may use the **read-only** actions
+     (`repos`, `board`, `route`, `status`) and nothing that needs an approval.
 2. **The owner's approval** (`__init__._on_pre_tool_call`) for `launch`,
    `send`, `stop`, `read` and `kill`, following `host_access`: Approve/Deny
-   buttons, blocked under `/yolo` or approvals off. The card puts what matters
+   buttons, blocked under `/yolo` or approvals off. **Approvals happen only in
+   the owner's Telegram DM with Hermes**: the plugin runs in the gateway, which
+   has no terminal, so it cannot know how much of a card a terminal panel would
+   clip (the classic CLI panel shows 10 rows at most, and a short terminal shows
+   none), and no estimate made here can fix that. Off Telegram the five approval
+   actions are refused, by the hook and again by the handler, with "approve this
+   from your Telegram DM with Hermes". The card puts what matters
    first: the repo, then `accept_trust` and `allow_overlap`, then the Opus roles
    with their reason (at most 120 characters, at least 3 words and 20 letters,
    so it is always shown whole), then each role as `kind/provider/model-id` (the
-   id is never cut), then the task. Every surface has a budget and the card
-   never exceeds it:
-   - Telegram counts UTF-16 units of the HTML-escaped text (an emoji is two), so
-     the card is measured that way, within the adapter's 500. If the task (or
-     `send` text) does not fit whole, the owner is first sent the full text as
-     its own Telegram message (to their own chat, 20 s timeout, referenced on the
-     card by a 6-character ref); if it cannot be sent, or is over one message
-     (4096 units), the call is blocked.
-   - The classic terminal panel keeps at most 10 rows of the description and
-     clips the rest, with no second channel. Anywhere that is not Telegram the
-     card is measured in rows (40 cells wide; the height is read from the
-     terminal, 10 at most) and a call that does not fit is blocked with "too long
-     to approve here: shorten it, or ask from Telegram or the TUI". A probe
-     against Hermes's real panel code (4 terminal widths x 4 heights, 200+ task
-     lengths) found no card that was clipped.
+   id is never cut), then the task. Telegram counts UTF-16 units of the
+   HTML-escaped text (an emoji is two), so the card is measured that way and
+   never exceeds the adapter's 500. If the task (or `send` text) does not fit
+   whole, the owner is first sent the full text as its own Telegram message (to
+   their own chat, 20 s timeout, referenced on the card by a 6-character ref); if
+   it cannot be sent, or is over one message (4096 units), the call is blocked.
+   The Opus reason is shown with every kind of Unicode whitespace collapsed to one
+   space.
    The `rule_key` is a digest of exactly the fields shown plus the
    `tool_call_id` plus a fresh random value (tool-call ids can repeat after a
    history reset), so "Session" or "Always" can never match a later call: every
    call asks again. The tool is registered with `default_platforms=("cli",
-   "telegram")`: on only where the owner can answer the prompt.
+   "telegram")` (decided from `register_tool`'s signature) so that the read-only
+   actions work from the CLI.
    This tap is the defence against a goal-continuation turn, which carries no
    `turn_origin` and looks like a human turn to the gate; that is also why
    leaving `repos`, `board`, `route` and `status` unapproved is safe (read-only,
@@ -77,13 +78,20 @@ Three layers; each is enough on its own for the case it covers.
    zero-width characters, every Unicode format/private-use/unassigned/surrogate
    character, variation selectors, tag characters (U+E0000-E007F), U+034F and the
    Hangul and braille fillers. The joiners U+200C/U+200D pass only between two
-   visible characters, so emoji sequences work and padding does not; emoji
-   written with the U+FE0F selector are refused. Output text loses them all, host paths shown as repo ids in every output, and
+   visible characters, so emoji sequences work and padding does not; U+FE0F
+   passes only directly after a visible symbol, a digit, `#` or `*` (at most one
+   per base, never after a letter, space, joiner or another selector), so the
+   heart, warning sign, keycap and rainbow-flag emoji work; the Mongolian
+   selectors U+180B-180F are refused. Output text loses them all, host paths shown as repo ids in every output, and
    secrets redacted from `read` (private keys, `Authorization` and bearer
    values, cookies, JWTs, `sk-`/`ghp_`/`xox`/AWS/Google/Telegram/Stripe tokens,
    Google refresh tokens, passwords in URLs, `sshpass -p`, long bare hex (a
-   40-character git sha is kept) and base64 keys, a key body whose BEGIN line
-   was cut off, and `KEY=value` pairs whose key names a secret; the notifier
+   40-character git sha is kept, and so is a `sha256:<hex>` digest) and base64
+   keys (a path is kept: absolute, or every segment short and word-like; AWS-style
+   secrets with slashes in them are not), hex keys in URL paths, private-key
+   material with no BEGIN or END on screen (three or more consecutive lines of
+   40+ base64 characters, also behind `> ` or `| `; a short last line goes with
+   it), and `KEY=value` pairs whose key names a secret; the notifier
    redacts agent summaries the same way). Board fields an agent can write
    (kind, status, team, role, branch, agent name) are shown only if they have
    the shape they must have; truncation keeps the newest tasks. Everything
@@ -139,7 +147,7 @@ on purpose.
 ```
 
 `owner.telegram_user_ids` must be set for Telegram to work at all (a local
-CLI/TUI session needs nothing). `claude.models` may hold only the aliases
+CLI session needs nothing, and can only use the read-only actions). `claude.models` may hold only the aliases
 `sonnet`, `opus`, `haiku` or `claude-*` ids; Opus is detected by `opus`
 anywhere in a Claude id. A non-Claude kind needs its provider in
 `allowed_providers.<kind>` (pi: `llamastash` and `magnitude` by default, so
@@ -302,7 +310,7 @@ its venv, so the hook tests replace it with a stand-in and a test checks that
 a failing import blocks.
 
 Mutation check: each guard was removed or inverted one at a time and the suite
-had to go red (184 mutants, all killed in the last run (one change at a time; two found real gaps this round: a private key with header lines kept its body, and a board cap test that could not fail)). Covered: every branch of the caller gate and
+had to go red (203 mutants, all killed in the last run (one change at a time; four survived the first run of this round and each got a test: the tail of a huge screen, VS16 in member fields, a 75-character key name, and a cut first line of a key body)). Covered: every branch of the caller gate and
 each field of the approval digest; `accept_trust` in the single path, the team
 path and the digest; Opus reason and detection; kind, provider, Claude-id and
 `allowed_models.pi` checks; routing-file ownership and mode; env vars not

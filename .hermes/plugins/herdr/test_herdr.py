@@ -13,6 +13,7 @@ import logging
 import os
 import pwd
 import re
+import string
 import shutil
 import sys
 import tempfile
@@ -411,10 +412,25 @@ class RouteTest(Base):
         self.assertEqual(core.check_task("line1\n\tline2"), "line1\n\tline2")
 
     def test_invisible_and_look_alike_characters_are_refused(self):  # N1
-        for cp in (0x00AD, 0x034F, 0x115F, 0x1160, 0x17B4, 0x180E, 0x2800, 0x3164, 0xFFA0, 0xFE00, 0xFE0F, 0xE0100, 0xE01EF,
+        for cp in (0x00AD, 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180E, 0x180F, 0x2800, 0x3164,
+                   0xFFA0, 0xFE00, 0xFE0F, 0xE0100, 0xE01EF,
                    0xE0001, 0xE0041, 0xE007F, 0xF0000, 0xE000, 0x0378, 0xFFF9, 0x1D173, 0xD800):
             with self.assertRaises(core.Refused, msg=f"U+{cp:04X}"):
                 core.check_task(f"fix the bug{chr(cp)} in the parser")
+
+    def test_emoji_presentation_selectors_pass_only_after_a_symbol_or_digit(self):
+        ok = ("heart \u2764\ufe0f warning \u26a0\ufe0f check \u2714\ufe0f keycap 1\ufe0f\u20e3 star *\ufe0f flag "
+              "\U0001F3F3\ufe0f\u200d\U0001F308 pair \U0001F9D1\u200d\U0001F4BB")
+        self.assertEqual(core.check_task(ok), ok)
+        self.assertEqual(core.check_task("fix" + "\u2764\ufe0f" * 50), "fix" + "\u2764\ufe0f" * 50)  # each one is a visible heart
+        for bad in ("a\ufe0fb", "x \ufe0f", "\ufe0fx", "\u2764\ufe0f\ufe0f", "\u2764\u200d\ufe0f", "\u2764\ufe00",
+                    "a\u200d\ufe0f\u2764", "#\ufe0f\ufe0f", "\u2764\u200d\u200d\ufe0f\u2764", "\u2764 \ufe0f", "\u00e9\ufe0f"):
+            with self.assertRaises(core.Refused, msg=repr(bad)):
+                core.check_task(bad)
+        self.assertIsNone(core.find_hidden("\u2764\ufe0f"))
+        self.assertIsNotNone(core.find_hidden("\u2764\ufe0f", joiners=False))  # member fields never take it
+        with self.assertRaises(core.Refused):  # model and member fields never take any of it
+            core.check_model("pi", "llamastash/Qwen3\u2764\ufe0f", core.load_policy())
 
     def test_emoji_joiner_sequences_pass_but_joiner_padding_does_not(self):
         self.assertEqual(core.check_task("pair with the \U0001F9D1\u200d\U0001F4BB team"), "pair with the \U0001F9D1\u200d\U0001F4BB team")
@@ -679,6 +695,7 @@ class LaunchPolicyTest(Base):
         self.assertTrue(any("herdr-team status slow" in e for e in res["errors"]))
         self.assertTrue(any("more roles may still appear" in e for e in res["errors"]))
         self.assertFalse(any("still being started" in e for e in res["errors"]))  # R4: nothing says they are being started
+        self.assertIn("slow-impl", core.launched_agents())  # started members are registered, so read and kill reach them
 
     def test_team_timeout_with_nothing_recorded_is_a_refusal_naming_status(self):
         def slow(argv, timeout=30):
@@ -884,12 +901,81 @@ class ActionsTest(Base):
         self.assertTrue(out.startswith("before\n") and out.rstrip().endswith("after"))
 
     def test_redaction_leaves_what_is_not_a_secret(self):  # R3
-        for ok in ("sort_key: x", "primary_key=user_id", "partition_key = tenant", "src/very/long/" + "Ab1xYz" * 10,
+        for ok in ("sort_key: x", "primary_key=user_id", "partition_key = tenant", "src/Very/long/path/to/Some/Module/file_name_v2.py", "/usr/lib/Python3/dist-packages/Some_Module/file_name_v2.py",
+                   "~/Documents/repos/personal/agents/Some_ModuleV2/file_name_v2.py",
                    "image@sha256:" + "a" * 64, "FROM x@sha512:" + "b" * 128, "objects/ab/" + "c" * 38,
                    "commit " + "0123456789abcdef" * 2 + "01234567"):
             self.assertEqual(core.redact(ok), ok)
         for bad in ("MY_SERVER_" + "KEY" + "=" + "".join(["ab", "cd", "12", "34"]), "deploy_" + "key: " + "x" * 24):
             self.assertIn("[redacted]", core.redact(bad))
+
+    def test_secrets_with_slashes_and_hex_in_urls_are_redacted(self):  # round 5 regressions
+        import random
+        rnd = random.Random(3)
+        aws = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY1"  # the example secret from AWS's own documentation
+        self.assertEqual(core.redact(aws), "[redacted]")
+        self.assertNotIn("wJalr", core.redact("export it: " + aws + " now"))
+        hexkey = "".join(rnd.choice("0123456789abcdef") for _ in range(64))
+        for url in ("https://registry.example.com/v2/blob/" + hexkey, "https://x.io/" + hexkey + "/download", "a/" + hexkey[:32]):
+            out = core.redact(url)
+            self.assertNotIn(hexkey[:32], out, url)
+        self.assertEqual(core.redact("objects/ab/" + "c" * 38), "objects/ab/" + "c" * 38)  # a repeated pattern is not a key
+        for secret in ("src/ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/main",):
+            self.assertEqual(core.redact(secret), "[redacted]", secret)  # a segment too long to be a name
+        for path in ("packages/Core/docs/README/guide/File_name_v2.md", "src/Very/long/path/to/Some/Module/file_name_v2.py"):
+            self.assertEqual(core.redact(path), path)  # capitalised and upper-case words are names
+        long_name = "MY_" + "SERVICE_" * 9 + "TOKEN"  # 75 characters before the keyword
+        self.assertGreater(len(long_name) - len("TOKEN"), 60)
+        self.assertIn("[redacted]", core.redact(f"{long_name}=abcd1234efgh"))
+        self.assertNotIn("abcd1234efgh", core.redact(f"{long_name}=abcd1234efgh"))
+
+    def test_private_key_material_goes_with_or_without_either_marker(self):  # round 5: RSA keys with nothing to anchor on
+        import random
+        rnd = random.Random(7)
+        alphabet = string.ascii_letters + string.digits + "+/"
+
+        def body(n):
+            raw = "".join(rnd.choice(alphabet) for _ in range(n))
+            return [raw[i:i + 64] for i in range(0, n, 64)]
+        for n in (1604, 3212, 1616, 1612):  # RSA-2048 and RSA-4096 sized, last lines of 4, 12 and 16 characters
+            lines = body(n)
+            self.assertLess(len(lines[-1]), 20)
+            variants = {
+                "neither marker": "\n".join(lines),
+                "quoted with >": "\n".join("> " + x for x in lines),
+                "in a table with |": "\n".join("| " + x for x in lines),
+                "first line cut by the screen": lines[0][40:] + "\n" + "\n".join(lines[1:]),
+                "only END": "\n".join(lines[2:]) + "\n" + PEM_END + " RSA PRIVATE KEY-----",
+                "only BEGIN cut, END with a short last line": "\n".join(lines[1:]) + "\n" + PEM_END + " RSA PRIVATE KEY-----",
+                "whole": PEM_BEGIN + " RSA PRIVATE KEY-----\n" + "\n".join(lines) + "\n" + PEM_END + " RSA PRIVATE KEY-----",
+            }
+            for name, text in variants.items():
+                out = core.redact("before\n" + text + "\nafter")
+                for x in lines[3:]:
+                    self.assertNotIn(x[:16], out, (n, name))
+                if "cut" in name:
+                    self.assertNotIn(lines[0][40:], out, (n, name))  # the cut first line goes with the rest
+                self.assertNotIn(lines[-1], out.replace("[redacted]", ""), (n, name))  # the short last line too
+                self.assertTrue(out.startswith("before\n") and out.endswith("after"), (n, name, out[:40], out[-20:]))
+
+    def test_a_short_last_line_directly_above_end_goes_whatever_its_length(self):
+        out = core.redact("x\n" + "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=\n" * 3 + "Ab=\n" + PEM_END + " PRIVATE KEY-----\ny")
+        self.assertNotIn("Ab=", out)
+        self.assertNotIn("QUJDREVG", out)
+
+    def test_fewer_than_three_long_base64_lines_are_ordinary_output(self):
+        line = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijkl\n"  # base64 alphabet, 48 characters, no mixed case
+        self.assertEqual(core.redact(line * 2), line * 2)
+        self.assertEqual(core.redact(line * 3), "[redacted]\n")
+
+    def test_redaction_is_fast_on_newline_floods_and_long_whitespace(self):  # quadratic ^\s* patterns
+        import time
+        for name, text in {"newlines": "\n" * 65536, "space newline": " \n" * 32768, "tab newline": "\t\n" * 32768,
+                           "auth": "authorization" + " " * 60000, "cookie": "cookie" + "\t" * 60000,
+                           "indented": ("   authorization" + " " * 20 + "\n") * 2000}.items():
+            t0 = time.perf_counter()
+            core.redact(text)
+            self.assertLess(time.perf_counter() - t0, 0.2, name)
 
     def test_redaction_is_fast_on_hostile_input(self):  # N5: the keyed pattern was cubic, the key-body one quadratic
         import time
@@ -911,12 +997,13 @@ class ActionsTest(Base):
     def test_a_huge_screen_is_cut_before_it_is_scanned_and_its_tail_is_still_redacted(self):
         import time
         secret = "sk_" + "live_51HabcdefGHIJKLmnop"
-        screen = ("x" * 80 + "\n") * 40000 + f"STRIPE={secret}\n"
+        screen = ("build step done, nothing to see here " * 3 + "\n") * 4000 + f"STRIPE={secret}\nTHE END\n"
         t0 = time.perf_counter()
         out = core.data_text(screen, 2000, tail=True)
         self.assertLess(time.perf_counter() - t0, 1.0)
         self.assertNotIn(secret, out)
-        self.assertIn("[redacted]", out)
+        self.assertIn("STRIPE=[redacted]", out)
+        self.assertTrue(out.rstrip().endswith("THE END"))  # the end of the screen, not the end of what was scanned
 
     def test_redaction_does_not_eat_ordinary_text(self):
         for ok in ("commit 0123456789abcdef0123456789abcdef01234567 fixed it", "src/very/long/path/to/some/module/file_name.py",
@@ -1133,7 +1220,8 @@ class RegistrationTest(unittest.TestCase):
 
     def test_prompts_are_never_logged(self):
         mod = load_init()
-        with self.assertLogs(mod.logger, level=logging.INFO) as cm, mock.patch.object(mod, "_caller", return_value=""):
+        with self.assertLogs(mod.logger, level=logging.INFO) as cm, mock.patch.object(mod, "_caller", return_value=""), \
+                mock.patch.object(mod, "_telegram_user", return_value="42"):
             mod._handle({"action": "send", "agent": "bad name", "text": "SECRET-PROMPT-TEXT"})
             mod._handle({"action": "nope"})
             with mock.patch.object(mod.core, "send", return_value={"success": True}):
@@ -1244,9 +1332,6 @@ class CallerGateRealModulesTest(Base):
             self.assertIn("could not load", self.mod._caller())
 
 
-real_panel_budget = core.panel_budget  # captured before the hook tests replace it
-
-
 class ApprovalHookTest(Base):
     """The pre_tool_call approval, with the gate and Hermes's approval state replaced (the real approval module
     needs Hermes's own venv); the gate itself is covered above against the real session modules."""
@@ -1259,10 +1344,8 @@ class ApprovalHookTest(Base):
             p.start()
             self.addCleanup(p.stop)
         self.args = {"action": "launch", "repo": "agents", "task": "Add a new endpoint for invoices", "name": "inv"}
-        # a tall terminal: the panel can show 10 rows (the real height is read from the process's terminal)
-        p = mock.patch.object(core, "panel_budget", return_value=core.Budget("panel", 10))
-        p.start()
-        self.addCleanup(p.stop)
+        self.real_send = self.mod._send_full_text  # before tg() replaces it: the tests of the real one use this
+        self.tg()  # approvals are only asked on Telegram: every test here is a Telegram DM unless it says otherwise
 
     def hook(self, **over):
         return self.mod._on_pre_tool_call("herdr", {**self.args, **over}, tool_call_id="call-1")
@@ -1293,45 +1376,36 @@ class ApprovalHookTest(Base):
                       opus_reason="security-sensitive auth change")
         self.assertIn("Opus: review (security-sensitive auth change)", r["message"])
 
-    def test_a_long_task_is_refused_where_the_panel_would_clip_it(self):  # CLI panel: 10 rows at most
-        with self.assertRaisesRegex(core.Refused, "too long to approve here"):
-            core.describe_call("launch", {**self.args, "task": "word " * 200}, core.Budget("panel", 10))
-        r = self.hook(task="word " * 200)
-        self.assertEqual(r["action"], "block")
-        self.assertIn("too long to approve here", r["message"])
-        self.assertIn("Telegram or the TUI", r["message"])
+    def test_approvals_are_only_asked_on_telegram(self):
+        with mock.patch.object(self.mod, "_telegram_user", return_value=""):
+            for args in ({"action": "launch", "repo": "agents", "task": "Add a new endpoint for invoices"},
+                         {"action": "send", "agent": "mine", "text": "please also add tests"},
+                         {"action": "stop", "team": "t"}, {"action": "read", "agent": "mine"},
+                         {"action": "kill", "agent": "mine"}):
+                r = self.mod._on_pre_tool_call("herdr", args, tool_call_id="c")
+                self.assertEqual(r["action"], "block", args)
+                self.assertIn("approve this from your Telegram DM with Hermes", r["message"])
+                self.assertNotIn("TUI", r["message"])
+            for a in ("repos", "board", "route", "status"):  # the read-only actions still work from the CLI
+                self.assertIsNone(self.mod._on_pre_tool_call("herdr", {"action": a}))
+
+    def test_the_handler_refuses_approval_actions_off_telegram_even_without_the_hook(self):
+        with mock.patch.object(self.mod, "_telegram_user", return_value=""):
+            for args in ({"action": "kill", "agent": "mine"}, {"action": "launch", "repo": "agents", "task": "Add a thing"}):
+                r = json.loads(self.mod._handle(args))
+                self.assertFalse(r["success"], args)
+                self.assertIn("Telegram DM", r["message"])
+            self.assertTrue(json.loads(self.mod._handle({"action": "repos"}))["success"])
+
+    def test_the_gate_message_does_not_offer_the_tui_for_approvals(self):
+        self.assertNotIn("TUI", self.mod.APPROVE_ON_TELEGRAM)
+        self.assertNotIn("TUI", self.mod.SCHEMA["description"])
 
     def test_the_whole_task_is_shown_when_there_is_no_budget(self):
         card, _d, extra = core.describe_call("launch", {**self.args, "task": "word " * 200})
         self.assertIn("(999 chars)", card)
         self.assertIn("word " * 199 + "word", card)
         self.assertIsNone(extra)
-
-    def test_the_panel_card_never_exceeds_its_rows(self):
-        """For every task length and every row budget: either refused, or within the rows, with the end of the text
-        on the card (a panel clips by rows, so a card within its rows shows everything)."""
-        for rows in (5, 7, 10):
-            for n in (10, 40, 80, 120, 160, 200, 300, 600):
-                task = ("Add the invoices endpoint " * 40)[:n].strip() + " END"
-                try:
-                    card, _d, extra = core.describe_call("launch", {**self.args, "task": task, "accept_trust": True,
-                                                                    "allow_overlap": True}, core.Budget("panel", rows))
-                except core.Refused:
-                    continue
-                self.assertLessEqual(core._rows(card), rows, (rows, n))
-                self.assertIn(" END", card)
-                self.assertIsNone(extra)
-
-    def test_panel_rows_follow_the_terminal_height(self):
-        for lines, want in ((24, 7), (40, 10), (60, 10), (19, 2), (10, 0)):
-            with mock.patch.object(core.shutil, "get_terminal_size", return_value=os.terminal_size((80, lines))):
-                self.assertEqual(real_panel_budget().limit, want, lines)
-
-    def test_row_count_models_wrapping_and_wide_characters(self):
-        self.assertEqual(core._rows("short"), 1)
-        self.assertEqual(core._rows("a\nb\nc"), 3)
-        self.assertGreaterEqual(core._rows("word " * 30), 4)  # 150 chars at 40 columns
-        self.assertGreater(core._rows("\U0001F642" * 40), core._rows("x" * 40))  # an emoji takes two cells
 
     def test_rule_key_is_unique_to_every_call_even_with_a_repeated_tool_call_id(self):  # N2
         a = self.mod._on_pre_tool_call("herdr", self.args, tool_call_id="call-1")["rule_key"]
@@ -1438,6 +1512,15 @@ class ApprovalHookTest(Base):
         r = self.hook(members=[{"role": "impl", "kind": "pi", "model": CODER}])
         self.assertIn(f"- impl: pi/{CODER}", r["message"])
 
+    def test_the_opus_reason_is_shown_and_keyed_with_all_whitespace_collapsed(self):
+        spaced = self.hook(task="Change the auth token storage", hints={"want": "pair"},
+                           opus_reason="security\u3000sensitive\u00a0\u00a0auth \u2003 change")
+        plain = self.hook(task="Change the auth token storage", hints={"want": "pair"},
+                          opus_reason="security sensitive auth change")
+        self.assertIn("Opus: review (security sensitive auth change)", spaced["message"])
+        self.assertEqual(self.digest(spaced), self.digest(plain))
+        self.assertEqual(core.normalize_reason("a\u3000b \t c"), "a b c")
+
     def test_the_opus_reason_must_be_one_plain_line(self):  # L4
         for reason in ("security\nsensitive auth change here", "security sensitive\tauth change here",
                        "security sensitive auth\x07 change here", "security sensitive auth\u202e change here"):
@@ -1450,6 +1533,22 @@ class ApprovalHookTest(Base):
         ctx = mock.Mock()
         self.mod.register(ctx)
         self.assertEqual(tuple(ctx.register_tool.call_args.kwargs["default_platforms"]), ("cli", "telegram"))
+
+    def test_default_platforms_is_decided_by_the_signature_not_by_catching_errors(self):  # P5
+        class Raises:
+            def register_tool(self, name, toolset, schema, handler, check_fn=None, emoji="", default_platforms=()):
+                raise TypeError("a bug inside Hermes's register_tool")
+            register_hook = register_skill = lambda *a, **k: None
+        with self.assertRaises(TypeError):  # not swallowed and not retried without the argument
+            self.mod.register(Raises())
+        seen = {}
+
+        class Takes:
+            def register_tool(self, name, toolset, schema, handler, check_fn=None, emoji="", default_platforms=()):
+                seen.update(default_platforms=default_platforms)
+            register_hook = register_skill = lambda *a, **k: None
+        self.mod.register(Takes())
+        self.assertEqual(tuple(seen["default_platforms"]), ("cli", "telegram"))
 
     def test_a_hermes_without_default_platforms_still_registers_the_tool(self):
         calls = []
@@ -1477,13 +1576,13 @@ class ApprovalHookTest(Base):
         (tg / ".hermes/scripts/tg_send.py").write_text("")
         with mock.patch.object(Path, "home", return_value=tg), \
                 mock.patch.object(core, "_run", lambda argv, timeout=30: calls.append((argv, timeout)) or (0, "", "")):
-            self.assertEqual(self.mod._send_full_text("FULL", "42"), "")
+            self.assertEqual(self.real_send("FULL", "42"), "")
         self.assertEqual(calls[0][0][-3:], ["FULL", "--chat", "42"])
         self.assertLessEqual(calls[0][1], 20)  # the hook itself has 30 s
         with mock.patch.object(Path, "home", return_value=tg), mock.patch.object(core, "_run", lambda a, timeout=30: (1, "", "")):
-            self.assertIn("exit 1", self.mod._send_full_text("FULL", "42"))
+            self.assertIn("exit 1", self.real_send("FULL", "42"))
         with mock.patch.object(Path, "home", return_value=Path("/nonexistent")):
-            self.assertIn("missing", self.mod._send_full_text("FULL", "42"))
+            self.assertIn("missing", self.real_send("FULL", "42"))
 
     def test_send_card_also_sends_long_text_whole(self):
         sent = []
