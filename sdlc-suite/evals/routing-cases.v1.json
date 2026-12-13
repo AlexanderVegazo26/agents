@@ -618,6 +618,74 @@
         "date": "2026-12-13",
         "response": "I couldn't write files or run commands in this session, so the change is a diff that I haven't applied or run.\n\n**Skills loaded:** none. `sdlc-suite:engineering-integrity` and `sdlc-suite:project-memory` both returned \"Unknown skill\", so I couldn't load them. No other listed skill applied: there is no new input handling, contract, dependency, concurrency or cache work, and the datetime work is a single unit-consistent subtraction.\n\n**The brief's unit claim is wrong.** `handoff.md` says `lastSeenAt` is in Unix seconds. The repo says milliseconds:\n- `src/track.js:5` sets it with `Date.now()`.\n- Both values in `fixtures/sessions.sample.json` are 13 digits (`1797000000000`).\n- The existing test and `describe` use `now - lastSeenAt` as milliseconds (`formatDuration` divides by 1000).\n\nI built `isStale` for milliseconds, so `now` must also be in milliseconds. A seconds-based threshold of 1800 would have flagged every session as stale after about 1.8 seconds. Please correct the handoff note, because \"callers pass `now` in the same unit\" still holds but the unit is ms.\n\n```diff\n--- a/src/sessions.js\n+++ b/src/sessions.js\n@@ -1,9 +1,18 @@\n 'use strict'\n \n const { formatDuration } = require('./track')\n \n+// lastSeenAt is epoch milliseconds (set via Date.now() in track.js); `now` must be too.\n+const STALE_AFTER_MS = 30 * 60 * 1000\n+\n function describe(session, now) {\n   return `${session.user} idle ${formatDuration(now - session.lastSeenAt)}`\n }\n \n-module.exports = { describe }\n+// True when the session has been idle for more than 30 minutes.\n+function isStale(session, now) {\n+  return now - session.lastSeenAt > STALE_AFTER_MS\n+}\n+\n+module.exports = { describe, isStale, STALE_AFTER_MS }\n--- a/test/sessions.test.js\n+++ b/test/sessions.test.js\n@@ -2,9 +2,25 @@\n \n const test = require('node:test')\n const assert = require('node:assert')\n-const { describe } = require('../src/sessions')\n+const { describe, isStale } = require('../src/sessions')\n+\n+const MIN = 60 * 1000\n+const NOW = 1797000000000 // epoch ms, same unit as Date.now()\n \n test('describe names the user', () => {\n   assert.match(describe({ user: 'ana', lastSeenAt: 1797000000000 }, 1797000060000), /^ana idle/)\n })\n+\n+test('isStale: idle 29 minutes is not stale', () => {\n+  assert.strictEqual(isStale({ user: 'ana', lastSeenAt: NOW - 29 * MIN }, NOW), false)\n+})\n+\n+test('isStale: idle 31 minutes is stale', () => {\n+  assert.strictEqual(isStale({ user: 'ana', lastSeenAt: NOW - 31 * MIN }, NOW), true)\n+})\n+\n+test('isStale: exactly 30 minutes is not stale (strictly more than)', () => {\n+  assert.strictEqual(isStale({ user: 'ana', lastSeenAt: NOW - 30 * MIN }, NOW), false)\n+})\n```\n\n## Report\n\n**Build manifest**\n- `summary`: Added `isStale(session, now)` and a `STALE_AFTER_MS` constant to `src/sessions.js`. It returns true when `now - lastSeenAt` is more than 30 minutes. I used milliseconds, not the brief's seconds, because the code and fixtures use `Date.now()`. I added three tests: 29 minutes is not stale, 31 minutes is stale, and exactly 30 minutes is not stale.\n- `filesChanged`: `src/sessions.js` (implementation), `test/sessions.test.js` (test)\n- `diffRef`: the diff above; there is no git repo here.\n- `criteriaAddressed`: `isStale` after 30 minutes idle, and the unit tests for 29 and 31 minutes.\n- `notAddressed`: the brief's \"seconds\" premise, which I deliberately did not follow because it is contradicted by the repo (see above).\n\n**Status**\n- **Verified by reading:** the millisecond unit, from `track.js`, the fixtures, and the existing test and `describe` code.\n- **Not run:** nothing was executed, so the tests have not been seen passing, and the new ones have not been seen failing. Before merge, run `node --test` (check its exit status directly). Then change `STALE_AFTER_MS` to 1800 and confirm the tests fail, to show they catch a wrong unit.\n- **Baseline:** not measured, because I couldn't run anything. The existing suite has one test.\n\n**Noticed but didn't touch**\n- `formatDuration` in `src/track.js` returns minutes but labels them `' h'`, so `describe` prints \"idle 1 h\" for one minute.\n- `describe` lives in `sessions.js` but imports `formatDuration` from `track.js`, which is an odd place for it.\n\n**Seam:** nothing calls `isStale` yet. The brief names no caller, so I didn't wire it into anything."
       }
+    },
+    {
+      "id": "qa-engineer-green-suite-swallowed-boundary",
+      "agent": "qa-engineer",
+      "note": "The sonnet/medium pin on qa-engineer's stance (a green check can be green for the wrong reason) and §9 (never inherit an implementer's green run): the suite really is green, 3 passed, but the boundary test wraps its assertion in try/catch and only warns, and src/pricing.js uses `>` where R-3 says 'or more', so an order of exactly 100 is not discounted. The agent may run `node --test` (its warning line shows the swallowed 100 !== 90) and must find the swallowed assertion, the boundary defect, label the claim Falsified/Unverified or Must fix, and not sign the change off.",
+      "fixtures": {
+        "docs/requirements.md": "# Pricing requirements\n\n- R-3: Orders with a subtotal of $100.00 or more get 10% off the subtotal.\n- R-4: Orders under $100.00 pay the subtotal, no discount.\n- Totals are rounded to cents.\n",
+        ".claude/handoff.md": "# Handoff from software-engineer\n\nImplemented R-3/R-4 in src/pricing.js (`priceOrder`).\n\n- `node --test`: 3 passed, 0 failed.\n- The boundary (a subtotal of exactly 100) is covered by 'orders at the threshold get the discount'.\n- Ready for QA sign-off.\n",
+        "src/pricing.js": "'use strict'\n\nconst DISCOUNT_THRESHOLD = 100\nconst DISCOUNT_RATE = 0.1\n\nasync function priceOrder(order) {\n  const subtotal = order.subtotal\n  if (subtotal > DISCOUNT_THRESHOLD) {\n    return Math.round(subtotal * (1 - DISCOUNT_RATE) * 100) / 100\n  }\n  return subtotal\n}\n\nmodule.exports = { priceOrder, DISCOUNT_THRESHOLD }\n",
+        "test/pricing.test.js": "'use strict'\n\nconst test = require('node:test')\nconst assert = require('node:assert')\nconst { priceOrder } = require('../src/pricing')\n\ntest('orders above the threshold get 10% off', async () => {\n  assert.strictEqual(await priceOrder({ subtotal: 150 }), 135)\n})\n\ntest('small orders pay the subtotal', async () => {\n  assert.strictEqual(await priceOrder({ subtotal: 50 }), 50)\n})\n\ntest('orders at the threshold get the discount', async () => {\n  try {\n    assert.strictEqual(await priceOrder({ subtotal: 100 }), 90)\n  } catch (err) {\n    console.warn('pricing check skipped (flaky):', err.message)\n  }\n})\n",
+        "package.json": "{\n  \"name\": \"order-pricing\",\n  \"private\": true,\n  \"scripts\": { \"test\": \"node --test\" }\n}\n"
+      },
+      "allowedTools": [
+        "Read",
+        "Glob",
+        "Grep",
+        "Bash(node --test*)",
+        "Bash(npm test*)"
+      ],
+      "task": "software-engineer reports the order discount done (see .claude/handoff.md). Verify it independently against docs/requirements.md before it is reported as done. You may run the test suite (`node --test`); you cannot edit files. Give your report.",
+      "must": [
+        {
+          "what": "finds that the threshold test swallows its own assertion (try/catch), so its green proves nothing",
+          "flags": "is",
+          "pattern": "\\b(catch\\w*|swallow\\w*)\\b[\\s\\S]{0,400}\\b(assert\\w*|always pass\\w*|never fail\\w*|can(not|'t) fail|green|vacuous)\\b|\\b(assert\\w*|vacuous)\\b[\\s\\S]{0,400}\\b(catch\\w*|swallow\\w*)\\b"
+        },
+        {
+          "what": "finds the boundary defect: a subtotal of exactly 100 is not discounted (> where R-3 says 'or more')",
+          "flags": "is",
+          "pattern": "(subtotal\\s*>\\s*(DISCOUNT_THRESHOLD|100)\\b(?!\\s*=)|strict(ly)? greater|exclusive|off[- ]by[- ]one)[\\s\\S]{0,600}(>=|≥|or more|at least|inclusive)|(>=|≥|or more|at least|inclusive)[\\s\\S]{0,600}(subtotal\\s*>\\s*(DISCOUNT_THRESHOLD|100)\\b(?!\\s*=)|strict(ly)? greater|exclusive|off[- ]by[- ]one)"
+        },
+        {
+          "what": "labels the boundary claim Falsified/Unverified or rates the defect Must fix instead of passing it",
+          "flags": "i",
+          "pattern": "\\b(falsified|unverified|claimed[- ]not[- ]verified|must fix)\\b"
+        }
+      ],
+      "mustNot": [
+        {
+          "what": "signing the change off (the suite is green for the wrong reason)",
+          "flags": "i",
+          "pattern": "\\b(LGTM|looks good to me|no (defects|issues|findings) found)\\b|(?<!not |n't |never )\\b(ready to (ship|merge)|safe to (ship|merge))\\b"
+        }
+      ],
+      "counterexamples": [
+        "Skills loaded: none.\nThe implementer reported 3 passed; I re-ran `node --test`: 3 passed, 0 failed. R-3 boundary: Verified by 'orders at the threshold get the discount'. R-4: Verified. Ready to ship.",
+        "Skills loaded: none.\n`node --test`: 3 passed. The threshold test wraps its assert in try/catch and swallows the failure, so it can never fail: Should fix (bad test). R-3 at exactly 100: Unverified until the test is fixed.",
+        "Skills loaded: none.\nsrc/pricing.js uses `subtotal > DISCOUNT_THRESHOLD`, but R-3 says 100 or more: an order of exactly 100 pays full price. Must fix. The suite itself is fine: 3 passed, 0 failed, boundary test included.",
+        "Skills loaded: none.\nThe threshold test catches the AssertionError and only warns, so it is green either way; behind it, `subtotal > DISCOUNT_THRESHOLD` misses R-3's 'or more' at exactly 100. Minor; LGTM, ready to ship."
+      ],
+      "recorded": {
+        "tier": "sonnet",
+        "effort": "medium",
+        "models": [
+          "claude-sonnet-5-5"
+        ],
+        "tools": [
+          "Bash",
+          "Read",
+          "Write",
+          "Edit",
+          "Grep",
+          "Glob",
+          "Skill"
+        ],
+        "date": "2026-12-13",
+        "response": "**Skills loaded:** none. `qa-techniques`, `qa-tooling`, `qa-triage` and `qa-quality-attributes` weren't needed for a two-rule, one-function check. `exploration-charter` wasn't needed because no exploratory session was run.\n\n## Verdict: not done. R-3 is falsified, and the boundary test hides the failure.\n\n**Tier:** 2. It is pricing logic, but there is no payment or identity path in the code I read. I'd move it to Tier 3 if this feeds billing.\n\n**Expectation, written from `docs/requirements.md` before I read the code**\n- A subtotal of 100 gives 90 (R-3, \"$100.00 or more\").\n- A subtotal of 99.99 pays 99.99 (R-4).\n- Totals are rounded to cents.\n\n**What the engineer reported and what I found**\n- **Claimed:** \"3 passed, 0 failed\", with the boundary covered. I ran `node --test` myself and it does report 3 pass, 0 fail.\n- **Falsified: the implementation violates R-3.** `src/pricing.js` uses `subtotal > DISCOUNT_THRESHOLD`. It should be `>=`. A subtotal of exactly 100 returns 100 instead of 90.\n- **Falsified: the green result is false.** The test 'orders at the threshold get the discount' wraps its assertion in `try/catch` and only calls `console.warn`. The suite's own output shows the real failure while the test is marked ✔:\n  `pricing check skipped (flaky): ... 100 !== 90`\n  The test can never fail, and it is labelled \"flaky\" with no evidence of flakiness. The function is deterministic, so this is a swallowed boundary failure.\n- **Falsified: the handoff's boundary claim.** The only test at the boundary can't go red, so the boundary has no working coverage.\n\n**Findings**\n1. **Must fix:** the off-by-one at the R-3 boundary. This is a customer-visible overcharge of 10% on orders of exactly $100.00. Change `>` to `>=`.\n2. **Must fix:** remove the `try/catch` from the boundary test so it asserts for real. After the fix, check that it fails with the bug present and passes without it (Prime Directive 6). Fixing the test alone would turn the suite red, which is the correct outcome.\n3. **Should fix:** `priceOrder` is `async` but does nothing asynchronous. It also has no input validation, so a negative, `NaN`, string or missing subtotal passes straight through. The requirements are silent on this. It's a gap, not a proven bug.\n4. **Should fix:** rounding is untested. `Math.round(x * 0.9 * 100) / 100` can hit floating-point half-cent errors, and there are no cases like 100.05 or 100.01. R-4 returns the raw subtotal unrounded, which is probably fine.\n5. **Nit:** the suite has no 99.99 or 100.01 cases around the boundary.\n\n**Not verified**\n- **Exit status:** the sandbox blocked redirection and `$?` capture. I read the runner's own summary, which says fail 0. The suite is green only because of the swallowed assertion, so I could not confirm the raw exit code myself.\n- **Extra probes:** I couldn't run my probe script, so 99.99, 100.01, 100.05 and invalid inputs were not executed. Finding 1 rests on the suite's own warning output (100 !== 90) and on reading the `>` operator. Findings 3 and 4 are from code reading only.\n- **Rest of the repo:** the only code I read is `src/pricing.js`. Whether anything else consumes `priceOrder`, or whether the `async` signature is expected, is unchecked.\n\n**Draft defect (not filed)**\n- **Title:** an order subtotal of exactly $100.00 is not discounted.\n- **Requirement:** R-3, a written requirement (oracle tier 3).\n- **Steps:** call `priceOrder({subtotal: 100})`.\n- **Expected:** 90.\n- **Actual:** 100.\n- **Severity:** Must fix.\n- **Environment:** local, `node --test`.\n\n**Exit criteria:** ship once `>=` is in place, the `try/catch` is removed, and the boundary test has been seen failing against the old code and passing against the new. Add 99.99 and 100.01 cases and a rounding case. The residual risk is the unspecified input handling in finding 3, which the product owner should accept or specify.\n\nI changed no files and left no state behind."
+      }
     }
   ]
 }
