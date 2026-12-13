@@ -41,6 +41,11 @@
    "group": "hermes-plugins"
   },
   {
+   "src": ".hermes/plugins/herdr",
+   "dst": "~/.hermes/plugins/herdr",
+   "group": "hermes-plugins"
+  },
+  {
    "src": ".hermes/plugins/intel",
    "dst": "~/.hermes/plugins/intel",
    "group": "hermes-plugins"

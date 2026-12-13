@@ -256,6 +256,12 @@ CHECKS: list[Check] = [
     _suite(".hermes/plugins/intel/test_intel.py",
            "Hermes intel radar offline: connectors patched, model faked, store in a temp "
            "INTEL_HOME. Listed because every-test-file-is-run failed without it."),
+    _suite(".hermes/plugins/herdr/test_herdr.py",
+           "The herdr router with every host CLI faked. Seen red by 39 mutants, one per gate: Opus "
+           "without a reason or detected wrongly, the duplicate-work bypass, a failed board check read "
+           "as 'nothing similar', name and repo-id validation, the kind/model allowlists, Claude through "
+           "another runtime, the owner gate, send without `--`, an uncapped read, leaked remote "
+           "credentials, step 2 starting early, a logged prompt and a loose allow_overlap."),
     _suite(".hermes/plugins/ptc/test_ptc.py",
            "Programmatic tool calling: real node under --permission, tools faked. Seen red by 21 "
            "mutants, one per guard, among them: post=true, the action allowlist, `device`, the "
