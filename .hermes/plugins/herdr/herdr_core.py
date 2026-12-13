@@ -43,23 +43,6 @@ TEMPLATE_AFTER = {
     "build": {"review": ["impl", "tests"]},
     "explore": {"judge": ["try-a", "try-b", "try-c"]},
 }
-# Short role briefs for agents launched one by one (herdr-team brings its own for a team).
-ROLE_BRIEFS = {
-    "impl": "Implement the task. Claim the files you change before editing them, note any interface you change, "
-            "and run herdr-board done --summary when complete.",
-    "tests": "Write and run the tests for the task: you own the test files, the implementer owns the code. "
-             "Claim your test files, ask the implementer about intended behaviour, run herdr-board done --summary "
-             "when the tests pass or the remaining failures are reported.",
-    "review": "Review the change in this worktree (git diff against the base branch) for correctness, security and "
-              "missing tests. Do not edit code: send findings to the implementer with herdr agent prompt and record "
-              "them as notes. Run herdr-board done --summary with your verdict.",
-    "try-a": "Solve the task your own way. Post your approach with herdr-board note first, read your teammates' notes "
-             "and pick a clearly different approach. Commit on your branch, then run herdr-board done --summary.",
-    "judge": "Compare your teammates' branches (git log/diff of each herdr/<team>-try-* branch against the base). "
-             "Do not merge anything. Report which approach is best and why, via herdr-board done --summary.",
-}
-ROLE_BRIEFS["try-b"] = ROLE_BRIEFS["try-c"] = ROLE_BRIEFS["try-a"]
-
 DEFAULTS: dict = {
     "repos_root": "~/Documents/repos",
     "kinds": ["claude", "pi"],
@@ -180,9 +163,9 @@ def _validate_policy(cfg: dict, p: Path) -> None:
         if alt["kind"] not in cfg["kinds"]:
             cfg["kinds"] = cfg["kinds"] + [alt["kind"]]  # configuring the alternative is what enables its kind
         m = alt.get("model")
-        if m is not None and (not isinstance(m, str) or not MODEL_RE.match(m)):
-            bad("paid_alt.model must be provider/model or null")
-        if m and CLAUDE_VIA_OTHER_RE.search(m):
+        if not isinstance(m, str) or not MODEL_RE.match(m):
+            bad("paid_alt.model must be provider/model (every role needs an explicit model)")
+        if CLAUDE_VIA_OTHER_RE.search(m):
             bad("paid_alt.model names a Claude model: Claude never runs through another runtime")
     for kind, models in (cfg.get("allowed_models") or {}).items():
         if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
@@ -220,6 +203,9 @@ def check_model(kind: str, model: str | None, policy: dict) -> None:
     if kind not in policy["kinds"]:
         raise Refused(f"kind {kind!r} is not allowed (allowed: {', '.join(policy['kinds'])}); "
                       f"enable it in {config_path()}")
+    if model is None or model == "":
+        raise Refused(f"every role needs an explicit model ({kind} has none): an unpinned agent runs its tool's "
+                      "configured default, which the ladder did not choose")
     if model is not None and (not isinstance(model, str) or any(c.isspace() for c in model) or model.startswith("-")):
         raise Refused(f"bad model {model!r}")
     if kind != "claude" and model and CLAUDE_VIA_OTHER_RE.search(model):
@@ -237,8 +223,6 @@ def check_model(kind: str, model: str | None, policy: dict) -> None:
     else:
         allowed = (policy.get("allowed_models") or {}).get(kind) or ([policy["paid_alt"]["model"]] if
                    policy.get("paid_alt") and policy["paid_alt"]["kind"] == kind and policy["paid_alt"].get("model") else [])
-        if model is None:
-            return  # the runtime's own default, e.g. kimi's configured model
         if model not in allowed:
             raise Refused(f"{kind} model {model!r} is not configured (allowed: {allowed or 'none'}); "
                           f"list it under allowed_models.{kind} in {config_path()}")
@@ -562,13 +546,9 @@ def layers(members: list[dict]) -> list[list[dict]]:
 
 
 def execution_mode(members: list[dict]) -> str:
-    """`single`, `team` (herdr-team: one start, a watcher for dependent roles) or `steps` (one herdr-run per
-    layer). herdr-team cannot pin a Claude model (its --member syntax needs provider/model, and an unpinned
-    Claude member runs Claude Code's configured default, which can be Opus), so any plan with a claude
-    member runs as steps."""
-    if len(members) == 1:
-        return "single"
-    return "steps" if any(m["kind"] == "claude" for m in members) else "team"
+    """`single` (one herdr-run) or `team` (herdr-team: independent roles start at once, a watcher starts the
+    dependent ones). Every member of a team is pinned with ROLE=KIND@MODEL."""
+    return "single" if len(members) == 1 else "team"
 
 
 def route(task, repo_id, hints: dict | None = None) -> dict:
@@ -587,12 +567,8 @@ def route(task, repo_id, hints: dict | None = None) -> dict:
         warnings.append("the local models of this plan do not fit together right now; launch will be refused "
                         "(try local_only=false, a smaller want, or wait for loaded models to unload)")
     mode = execution_mode(members)
-    steps = [{"step": i + 1, "roles": [m["role"] for m in layer],
-              "when": "now" if i == 0 else f"after {', '.join(sorted({d for m in layer for d in m['after']}))} are done"}
-             for i, layer in enumerate(layers(members))] if mode == "steps" else \
-        [{"step": 1, "roles": [m["role"] for m in members], "when": "now (dependent roles start by themselves)"}]
     want = cls["want"]
-    plan = {"template": want, "mode": mode, "shared_worktree": want != "explore", "members": members, "steps": steps,
+    plan = {"template": want, "mode": mode, "shared_worktree": want != "explore", "members": members,
             "opus": {"roles": opus_roles, "needs_opus_reason": bool(opus_roles)}}
     out = {"success": True, "repo": repo["id"], "classification": cls, "plan": plan, "local_models": local,
            "warnings": warnings,
@@ -619,38 +595,22 @@ def default_name(task: str, repo_id: str) -> str:
     return f"{slug}-{hashlib.sha1((repo_id + task).encode()).hexdigest()[:4]}"
 
 
-def _member_prompt(base: str, template: str, member: dict, members: list[dict], task: str, upstream: list[str]) -> str:
-    roles = ", ".join(f"{m['role']} ({m['kind']})" for m in members)
-    head = ""
-    if len(members) > 1:
-        head = (f"Team {base} ({template}): {roles}. "
-                + ("Each member has its own branch herdr/<agent name>.\n" if template == "explore"
-                   else "You share one worktree.\n")
-                + "The team task below is shared by every role. Do only the part your role owns.\n")
-    if upstream:
-        head += "The roles you waited for are done: " + ", ".join(upstream) + ". See the board notes for their summaries.\n"
-    brief = ROLE_BRIEFS.get(member["role"], "")
-    return f"{head}{('Your role: ' + brief + chr(10)) if len(members) > 1 and brief else ''}Task:\n{task}"
-
-
 def _tail(text: str, n: int = 1500) -> str:
     return _clean(text.strip(), n, tail=True)
 
 
 def launch(*, task, repo_id, name=None, hints: dict | None = None, members: list[dict] | None = None,
-           opus_reason=None, allow_overlap: bool = False, accept_trust: bool = False, step: int = 1) -> dict:
+           opus_reason=None, allow_overlap: bool = False, accept_trust: bool = False) -> dict:
     """Start one agent or a team. Everything the policy decides is re-checked here, whatever `route` said."""
     task = check_task(task)
     hints = validate_hints(hints)
     policy = load_policy()
     repo = resolve_repo(repo_id, policy)
-    if not isinstance(step, int) or isinstance(step, bool) or step < 1:
-        raise Refused("step must be a positive integer")
     cls = classify(task, hints, policy)
     warnings: list[str] = []
     if members:
         members = _normalize_members(members)
-        template = cls["want"] if hints.get("want") else _guess_template(members)
+        template = _guess_template(members)
     else:
         members, warnings = build_members(cls, policy)
         template = cls["want"]
@@ -663,58 +623,37 @@ def launch(*, task, repo_id, name=None, hints: dict | None = None, members: list
     for n in agent_names.values():
         check_name(n, f"agent name {n}")
     mode = execution_mode(members)
-    lay = layers(members)
-    if mode != "steps" and step != 1:
-        raise Refused("step is only for plans launched step by step (see plan.mode in `route`)")
-    if step > len(lay):
-        raise Refused(f"this plan has {len(lay)} step(s)")
-    this = lay[step - 1] if mode == "steps" else members
-
-    local_models = [m["model"] for m in this if m["kind"] == "pi" and m["model"]]
-    feas = local_feasibility([m["model"] for m in members if m["kind"] == "pi" and m["model"]]) if local_models else None
+    layers(members)  # refuses a cycle or an unknown role before anything starts
+    local_models = [m["model"] for m in members if m["kind"] == "pi" and m["model"]]
+    feas = local_feasibility(local_models) if local_models else None
     if feas and feas["feasible"] is False:
         raise Refused(f"the local models do not fit together: {feas['detail']}")
 
     overlap = "skipped: allow_overlap=true (the owner accepted duplicate work)"
-    if step == 1:
-        similar = [] if allow_overlap else dedupe_check(repo, task)
-        if similar:
-            best = similar[0]
-            raise Refused("similar work is already live "
-                          f"({best['agent']}, {best['overlap_pct']}% overlap): use `send` to hand it to that agent, "
-                          "or relaunch with allow_overlap=true if the owner wants both")
-        if not allow_overlap:
-            overlap = "passed: no similar live work on the board"
-    else:
-        overlap = "not re-checked (a later step of an accepted plan)"
-        _require_done([agent_names[d] for m in this for d in m["after"]], repo)
+    similar = [] if allow_overlap else dedupe_check(repo, task)
+    if similar:
+        best = similar[0]
+        raise Refused("similar work is already live "
+                      f"({best['agent']}, {best['overlap_pct']}% overlap): use `send` to hand it to that agent, "
+                      "or relaunch with allow_overlap=true if the owner wants both")
+    if not allow_overlap:
+        overlap = "passed: no similar live work on the board"
 
-    busy = {n for n in agent_names.values()} & {a["name"] for a in live_agents()}
-    if step == 1 and busy:
+    busy = set(agent_names.values()) & {a["name"] for a in live_agents()}
+    if busy:
         raise Refused(f"agent name(s) already live: {', '.join(sorted(busy))}; pick another name or `read` them")
 
-    started: list[str] = []
     if mode == "team":
-        started += _launch_team(base, template, repo, task, this, allow_overlap, accept_trust)
+        started = _launch_team(base, template, repo, task, members, allow_overlap, accept_trust)
     else:
-        first = agent_names[lay[0][0]["role"]]
-        for m in this:
-            n = agent_names[m["role"]]
-            join = None if (template == "explore" or (step == 1 and n == first)) else first
-            _launch_one(n, m, repo, task, base, template, members, join, allow_overlap, accept_trust,
-                        [agent_names[d] for d in m["after"]])
-            started.append(n)
-    rc_status = _status_rows(started)
-    res = {"success": True, "name": base, "repo": repo["id"], "mode": mode, "step": step if mode == "steps" else 1,
-           "of_steps": len(lay) if mode == "steps" else 1, "started": started, "agents": rc_status,
+        started = [base]
+        _launch_one(base, members[0], repo, task, allow_overlap, accept_trust)
+    res = {"success": True, "name": base, "repo": repo["id"], "mode": mode, "started": started,
+           "agents": _status_rows(started),
            "members": [{k: m[k] for k in ("role", "kind", "model", "after")} | {"agent": agent_names[m["role"]]}
                        for m in members],
            "overlap_check": overlap, "opus_roles": opus_roles,
            "opus_reason": opus_reason.strip()[:300] if opus_roles else None, "warnings": warnings}
-    if mode == "steps" and step < len(lay):
-        res["next"] = (f"step {step + 1} ({', '.join(m['role'] for m in lay[step])}) starts only when "
-                       f"{', '.join(sorted({agent_names[d] for m in lay[step] for d in m['after']}))} are done: "
-                       f"check `status`, then call `launch` again with the same arguments and step={step + 1}")
     res["notify"] = arm_notifier(base, started, team=base if mode == "team" else None)
     return res
 
@@ -745,45 +684,35 @@ def _normalize_members(members) -> list[dict]:
 
 
 def _guess_template(members: list[dict]) -> str:
+    """The herdr-team template whose roles are exactly these, else `custom` (a template would add the roles
+    that are missing, with no model)."""
+    if len(members) == 1:
+        return "single"
     roles = {m["role"] for m in members}
     for t in ("explore", "build", "pair"):
         if roles == set(TEMPLATE_ROLES[t]):
             return t
-    return "single" if len(members) == 1 else "pair"
+    return "custom"
 
 
-def _require_done(agents: list[str], repo: dict) -> None:
-    text = board_text(repo, True)
-    state = {}
-    for line in text.splitlines():
-        m = re.match(r"^- (\S+)(?: \[[^\]]*\])? \(([^,)]*), (active|done|gone)", line)
-        if m:
-            state[m.group(1)] = m.group(3)
-    waiting = {a: state.get(a, "unknown") for a in agents if state.get(a) not in ("done", "gone")}
-    if waiting:
-        raise Refused("this step waits for earlier agents that are not done: "
-                      + ", ".join(f"{a} ({s})" for a, s in sorted(waiting.items())))
-
-
-def _launch_one(agent: str, m: dict, repo: dict, task: str, base: str, template: str, members: list[dict],
-                join: str | None, allow_overlap: bool, accept_trust: bool, upstream: list[str]) -> None:
-    prompt = _member_prompt(base, template, m, members, task, upstream)
-    short = (task if len(members) == 1 else f"[{base}/{m['role']}] {task}")[:600]
+def _launch_one(agent: str, m: dict, repo: dict, task: str, allow_overlap: bool, accept_trust: bool) -> None:
     argv = ["herdr-run", "start", "--repo", repo["path"], "--name", agent, "--kind", m["kind"],
-            "--task", short, "--prompt", prompt]
-    if m.get("model"):
-        argv += ["--model", m["model"]]
-    if join:
-        argv += ["--join", join]
-    if allow_overlap or len(members) > 1:
-        argv.append("--allow-overlap")  # overlap was decided once, for the whole launch
+            "--model", m["model"], "--task", task[:600], "--prompt", task]
+    if allow_overlap:
+        argv.append("--allow-overlap")
     if accept_trust:  # otherwise herdr-run's own rule applies: auto-yes only for the owner's GitHub orgs
         argv.append("--accept-trust")
-    if len(members) > 1:
-        argv += ["--team", base, "--role", f"{m['role']}: {ROLE_BRIEFS.get(m['role'], '')}"[:400]]
     rc, out, err = _run(argv, timeout=300)
     if rc != 0:
         raise Refused(f"herdr-run could not start {agent} (exit {rc}): {_tail(err + out)}")
+
+
+def member_spec(m: dict) -> str:
+    """ROLE=KIND@MODEL[:after=ROLE,ROLE], the herdr-team --member syntax. The model is never optional: an
+    unpinned member would run its tool's configured default (Claude Code's is opus on this host)."""
+    if not m.get("model"):
+        raise Refused(f"role {m['role']} has no model; every role must be pinned")
+    return f"{m['role']}={m['kind']}@{m['model']}" + (":after=" + ",".join(m["after"]) if m["after"] else "")
 
 
 def _launch_team(base: str, template: str, repo: dict, task: str, members: list[dict], allow_overlap: bool,
@@ -791,10 +720,7 @@ def _launch_team(base: str, template: str, repo: dict, task: str, members: list[
     argv = ["herdr-team", "start", "--repo", repo["path"], "--name", base, f"--task={task}",
             "--template", template if template in ("build", "pair", "explore") else "custom"]
     for m in members:
-        spec = f"{m['role']}={m['kind']}" + (f"@{m['model']}" if m.get("model") else "")
-        if m["after"]:
-            spec += ":after=" + ",".join(m["after"])
-        argv += ["--member", spec]
+        argv += ["--member", member_spec(m)]
     if allow_overlap:
         argv.append("--allow-overlap")
     if accept_trust:

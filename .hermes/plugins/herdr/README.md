@@ -55,8 +55,9 @@ defaults: that would ignore a restriction somebody wrote on purpose.
 }
 ```
 
-`paid_alt` (for example `{"kind": "kimi", "model": null, "prefer": false}` or
-`{"kind": "opencode", "model": "zai/glm-5"}`) switches on a strong paid
+`paid_alt` (for example `{"kind": "kimi", "model": "moonshot/kimi-k2"}` or
+`{"kind": "opencode", "model": "zai/glm-5", "prefer": true}`; the model is
+required) switches on a strong paid
 non-Claude alternative. Configuring it is what enables its kind. `prefer: true`
 makes it the normal implementer instead of Sonnet; otherwise it is the second
 model that reviews a Sonnet implementation. `allowed_models.<kind>` lists the
@@ -94,27 +95,28 @@ Not decided by the router: the local models' fit is *reported* (`local_models`
 in the route) and *enforced* at launch (a plan whose models do not fit
 together is refused); `herdr-run` and `llm-combo` then gate the actual load.
 
-## Launching: `single`, `team`, `steps`
+## Launching: `single` or `team`
 
 `plan.mode` says how a plan runs.
 
-- **single**: one `herdr-run start`.
-- **team**: `herdr-team start`, which starts independent roles at once and runs
-  a watcher for the dependent ones. Used when no member is a Claude agent.
-- **steps**: one `herdr-run start` per dependency layer; the later layers start
-  when the earlier ones are done. Used when any member is Claude.
+- **single**: one member, one `herdr-run start --kind K --model M`.
+- **team**: several members, one `herdr-team start`. Independent roles start
+  at once; a watcher (a systemd unit that `herdr-team` starts) starts the
+  dependent ones when the roles they wait for are done.
 
-Why not always `herdr-team`: its `--member ROLE=KIND[@provider/model]` syntax
-only accepts a model that contains a slash, so a Claude model (`sonnet`,
-`opus`) cannot be pinned in a team, and an unpinned Claude member runs Claude
-Code's configured default. On this host `~/.claude/settings.json` has
-`"model": "opus"`, so a team with a Claude role would have run Opus without
-anyone choosing it. Rather than weaken the ladder, plans with a Claude role
-run as steps through `herdr-run`, which does pass `--model`. In steps mode
-members share the first agent's worktree through `--join` (except `explore`),
-and `launch` with `step: 2` refuses while the earlier agents are not `done` or
-`gone` on the board. If `herdr-team` later accepts `ROLE=claude@sonnet`, a
-Claude plan can become a team by changing `execution_mode` in `herdr_core.py`.
+Every member is pinned: the plugin builds `--member ROLE=KIND@MODEL[:after=...]`
+(`impl=claude@sonnet`, `review=claude@opus:after=impl`,
+`tests=pi@llamastash/Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL`) and refuses a
+member with no model before anything starts. `herdr-team` itself refuses a
+Claude role with no model, and `herdr-run start --kind claude` defaults to
+Sonnet; the plugin does not rely on either default, because Claude Code's own
+configured default here is `opus`. An earlier revision ran plans with a Claude
+role step by step through `herdr-run`, because `herdr-team` could not pin a
+Claude model then; with `claude@sonnet` supported there is no reason left, so
+that mode and its step gating are gone. When the roles of an explicit
+`members` list are exactly a template's (`pair`, `build`, `explore`), that
+template's role briefs are used; otherwise the team is `custom`, so no
+template role is added without a model.
 
 `launch` order: owner gate, name and repo checks, policy (kind and model
 allowlists, Claude-through-another-runtime, Opus reason), local-model

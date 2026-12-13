@@ -44,8 +44,8 @@ SCHEMA = {
         "model with a one-line reason, plus whether the local models fit. Ladder: local models first (small or "
         "mechanical work, tests, docs, drafts), then Sonnet for normal coding, Opus only for high-risk, security, "
         "architecture or migration work and only with `opus_reason`; never Claude through another runtime. "
-        "launch: start what `route` recommended (same task, repo and hints; `step` for plans that run step by step); "
-        "refuses Opus without opus_reason, unknown kinds and models, and similar live work unless allow_overlap=true. "
+        "launch: start what `route` recommended (same task, repo and hints; several roles run as one "
+        "herdr-team, each pinned to a model); refuses Opus without opus_reason, unknown kinds and models, and similar live work unless allow_overlap=true. "
         "send: forward a request to a live agent. status: live agents, or one `agent` or `team`. read: the last lines "
         "of an agent's screen. stop: cancel a team's roles that have not started. launch, send, stop and read need "
         "the owner. Confirm the plan with the owner in one message before launch unless they already said go. "
@@ -75,7 +75,7 @@ SCHEMA = {
                 "items": {"type": "object", "properties": {
                     "role": {"type": "string"}, "kind": {"type": "string", "enum": list(core.KIND_RANK)},
                     "model": {"type": "string"}, "after": {"type": "array", "items": {"type": "string"}}},
-                    "required": ["role", "kind"], "additionalProperties": False},
+                    "required": ["role", "kind", "model"], "additionalProperties": False},
             },
             "opus_reason": {"type": "string", "description": "launch: required when any role runs Opus; say why "
                                                               "(high risk, security, architecture, migration)"},
@@ -83,8 +83,6 @@ SCHEMA = {
                                                                 "(only when the owner says both should run)"},
             "accept_trust": {"type": "boolean", "description": "launch: answer Claude Code's folder-trust prompt; "
                                                                "only for a repo the owner named"},
-            "step": {"type": "integer", "minimum": 1, "maximum": 6, "description": "launch: which step of a plan "
-                                                                                    "with mode=steps (default 1)"},
             "agent": {"type": "string", "description": "send / status / read: agent name"},
             "team": {"type": "string", "description": "status / stop: team name"},
             "text": {"type": "string", "description": "send: the request for the agent (<= 4000 chars)"},
@@ -163,7 +161,7 @@ def _dispatch(params: dict) -> dict:
         return core.launch(task=params.get("task"), repo_id=params.get("repo"), name=params.get("name"),
                            hints=_hints(params), members=params.get("members"), opus_reason=params.get("opus_reason"),
                            allow_overlap=params.get("allow_overlap") is True,
-                           accept_trust=params.get("accept_trust") is True, step=params.get("step", 1))
+                           accept_trust=params.get("accept_trust") is True)
     if act == "send":
         return core.send(params.get("agent"), params.get("text"))
     if act == "status":

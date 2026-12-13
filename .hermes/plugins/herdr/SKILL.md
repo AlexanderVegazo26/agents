@@ -27,9 +27,9 @@ in its own git worktree, and keep running when nobody is connected.
 5. **Launch.** `herdr(action="launch", ...)` with the **same** `repo`, `task` and `hints` as `route`, plus
    `opus_reason` when the plan has Opus, plus `name` if the owner gave one. The result lists the agents started,
    the overlap check, and whether the finish notice is armed.
-6. **Plans with `mode: "steps"`** (any plan with a Claude role): `launch` starts step 1 only. Step 2 (usually the
-   reviewer) starts when step 1 is done. When `status` or the finish notice says so, call `launch` again with
-   the **same arguments** and `step=2`. It refuses while step 1 is still running.
+6. **Teams.** A plan with several roles runs as one team: independent roles start at once, and dependent ones
+   (the reviewer, the judge) start by themselves when the roles they wait for are done. Every role is pinned to
+   a model, so nothing runs on a tool's own default.
 7. **Report.** When the owner asks, `status` (live agents, or `team=`), then `read` for what an agent is saying,
    or `board` for who holds which files. For a long run, say the owner will get a Telegram note when it
    finishes, if `notify.armed` is true; if it is false, say so and offer to check `status` later.

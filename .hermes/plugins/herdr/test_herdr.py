@@ -173,7 +173,8 @@ class RouteTest(Base):
         self.assertEqual(res["plan"]["template"], "pair")
         self.assertTrue(res["plan"]["opus"]["needs_opus_reason"])
         self.assertEqual(res["plan"]["opus"]["roles"], ["review"])
-        self.assertEqual(res["plan"]["mode"], "steps")
+        self.assertEqual(res["plan"]["mode"], "team")
+        self.assertNotIn("steps", res["plan"])
 
     def test_build_mixes_models_and_reviewer_differs_from_implementer(self):
         res = self.route("Add an invoices endpoint with pagination to the API", want="build")
@@ -279,16 +280,17 @@ class LaunchPolicyTest(Base):
                 self.launch(task="Rotate the signing secret and change the auth middleware", opus_reason=reason)
             self.assertNothingStarted()
 
-    def test_opus_with_a_reason_starts_step_one_only(self):
+    def test_opus_with_a_reason_starts_one_team_with_every_member_pinned(self):
         res = self.launch(task="Rotate the signing secret and change the auth middleware", name="rot",
                           opus_reason="security: the signing secret and auth middleware")
-        self.assertEqual(res["mode"], "steps")
-        self.assertEqual(res["started"], ["rot-impl"])
+        self.assertEqual(res["mode"], "team")
+        self.assertEqual(res["started"], ["rot-impl", "rot-review"])
         self.assertEqual(res["opus_roles"], ["review"])
-        self.assertIn("step 2", res["next"])
-        argv = self.fake.of("herdr-run", "start")[0]
-        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
-        self.assertEqual(len(self.fake.of("herdr-run", "start")), 1)
+        self.assertEqual(self.fake.of("herdr-run", "start"), [])
+        argv = self.fake.of("herdr-team", "start")[0]
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--member"],
+                         ["impl=claude@sonnet", "review=claude@opus:after=impl"])
+        self.assertEqual(argv[argv.index("--template") + 1], "pair")
 
     def test_explicit_opus_member_needs_the_reason_too(self):
         m = [{"role": "impl", "kind": "claude", "model": "opus"}]
@@ -305,10 +307,11 @@ class LaunchPolicyTest(Base):
             ([{"role": "impl", "kind": "kimi"}], "not allowed"),            # not configured
             ([{"role": "impl", "kind": "cmd"}], "not allowed"),
             ([{"role": "impl", "kind": "claude", "model": "gpt-9"}], "not allowed"),
-            ([{"role": "impl", "kind": "claude"}], "not allowed"),          # an unpinned Claude is not a choice
+            ([{"role": "impl", "kind": "claude"}], "explicit model"),       # an unpinned Claude is not a choice
+            ([{"role": "impl", "kind": "claude", "model": ""}], "explicit model"),
             ([{"role": "impl", "kind": "pi", "model": "llamastash/NotARealModel"}], "not in pi's model list"),
-            ([{"role": "impl", "kind": "pi"}], "explicit local model"),
-            ([{"role": "impl", "kind": "pi", "model": "--help"}], "bad model|explicit local"),
+            ([{"role": "impl", "kind": "pi"}], "explicit model"),
+            ([{"role": "impl", "kind": "pi", "model": "--help"}], "bad model"),
         ]
         for members, why in cases:
             with self.assertRaisesRegex(core.Refused, why, msg=str(members)):
@@ -409,33 +412,54 @@ class LaunchPolicyTest(Base):
                                  "review=pi@llamastash/Qwen3.8-27B-Q8_0:after=impl"])
         self.assertEqual(self.fake.of("herdr-run", "start"), [])
 
-    def test_a_claude_role_makes_the_plan_run_step_by_step_with_pinned_models(self):
+    def test_claude_roles_run_in_a_team_with_pinned_models(self):
         res = self.launch(hints={"want": "build"}, name="bld")
-        self.assertEqual(res["mode"], "steps")
-        self.assertEqual(self.fake.of("herdr-team", "start"), [])
-        starts = self.fake.of("herdr-run", "start")
-        self.assertEqual([s[s.index("--name") + 1] for s in starts], ["bld-impl", "bld-tests"])
-        self.assertNotIn("--join", starts[0])
-        self.assertEqual(starts[1][starts[1].index("--join") + 1], "bld-impl")  # shared worktree
-        with self.assertRaisesRegex(core.Refused, "not done"):  # step 2 waits for step 1
-            self.fake.board = f"{self.root}/agents\n- bld-impl [impl in team bld] (claude, active, 1m): x\n"
-            self.launch(hints={"want": "build"}, name="bld", step=2)
+        self.assertEqual(res["mode"], "team")
+        self.assertEqual(self.fake.of("herdr-run", "start"), [])
+        argv = self.fake.of("herdr-team", "start")[0]
+        specs = [argv[i + 1] for i, a in enumerate(argv) if a == "--member"]
+        self.assertEqual(specs, [
+            "impl=claude@sonnet",
+            "tests=pi@llamastash/Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL",
+            "review=claude@sonnet:after=impl,tests"])
+        self.assertEqual(argv[argv.index("--template") + 1], "build")
 
-    def test_step_two_starts_when_step_one_is_done(self):
-        self.fake.board = (f"{self.root}/agents\n- bld-impl [impl in team bld] (claude, done: ok, 4m): x\n"
-                           "- bld-tests [tests in team bld] (pi, done: ok, 4m): x\n")
-        res = self.launch(hints={"want": "build"}, name="bld", step=2)
-        self.assertEqual(res["started"], ["bld-review"])
-        start = self.fake.of("herdr-run", "start")[0]
-        self.assertEqual(start[start.index("--join") + 1], "bld-impl")
-        self.assertEqual(start[start.index("--model") + 1], "sonnet")
-        self.assertIn("--allow-overlap", start)
+    def test_every_member_spec_carries_a_model(self):
+        for m in ({"role": "a", "kind": "claude", "model": None, "after": []},
+                  {"role": "a", "kind": "pi", "model": "", "after": []}):
+            with self.assertRaisesRegex(core.Refused, "pinned"):
+                core.member_spec(m)
+        self.assertEqual(core.member_spec({"role": "r", "kind": "claude", "model": "opus", "after": ["i", "t"]}),
+                         "r=claude@opus:after=i,t")
+        with self.assertRaisesRegex(core.Refused, "explicit model"):  # through launch: nothing starts
+            self.launch(members=[{"role": "impl", "kind": "claude", "model": "sonnet"},
+                                 {"role": "review", "kind": "claude", "after": ["impl"]}])
+        self.assertNothingStarted()
 
-    def test_a_step_that_does_not_exist_is_refused(self):
-        with self.assertRaisesRegex(core.Refused, "step"):
-            self.launch(step=2)
-        with self.assertRaisesRegex(core.Refused, "step"):
-            self.launch(step=0)
+    def test_explicit_roles_that_are_not_a_template_run_as_a_custom_team(self):
+        res = self.launch(name="cus", members=[{"role": "impl", "kind": "claude", "model": "sonnet"},
+                                               {"role": "docs", "kind": "pi",
+                                                "model": "llamastash/Qwen3.8-27B-Q8_0"}])
+        argv = self.fake.of("herdr-team", "start")[0]
+        self.assertEqual(argv[argv.index("--template") + 1], "custom")  # a template would add unpinned roles
+        self.assertEqual(res["started"], ["cus-impl", "cus-docs"])
+        self.launch(name="pr", allow_overlap=True,
+                    members=[{"role": "impl", "kind": "claude", "model": "sonnet"},
+                             {"role": "review", "kind": "claude", "model": "sonnet", "after": ["impl"]}])
+        argv = self.fake.of("herdr-team", "start")[1]
+        self.assertEqual(argv[argv.index("--template") + 1], "pair")
+
+    def test_cycles_and_unknown_roles_are_refused(self):
+        with self.assertRaisesRegex(core.Refused, "unknown role"):
+            self.launch(members=[{"role": "impl", "kind": "claude", "model": "sonnet", "after": ["ghost"]}])
+        with self.assertRaisesRegex(core.Refused, "cycle"):
+            self.launch(members=[{"role": "a", "kind": "claude", "model": "sonnet", "after": ["b"]},
+                                 {"role": "b", "kind": "claude", "model": "sonnet", "after": ["a"]}])
+        self.assertNothingStarted()
+
+    def test_there_is_no_step_parameter(self):
+        with self.assertRaises(TypeError):
+            core.launch(task="x", repo_id="agents", step=2)
 
 
 class NotifierArmingTest(Base):
@@ -594,7 +618,7 @@ class RegistrationTest(unittest.TestCase):
         self.assertTrue(skills["herdr"].is_file())
         text = skills["herdr"].read_text()
         self.assertTrue(text.startswith("---\nname: herdr\n"))
-        for must in ("route", "send", "opus_reason", "step=2"):
+        for must in ("route", "send", "opus_reason", "Teams"):
             self.assertIn(must, text)
 
 
