@@ -256,6 +256,14 @@ CHECKS: list[Check] = [
     _suite(".hermes/plugins/intel/test_intel.py",
            "Hermes intel radar offline: connectors patched, model faked, store in a temp "
            "INTEL_HOME. Listed because every-test-file-is-run failed without it."),
+    _suite(".hermes/plugins/ptc/test_ptc.py",
+           "Programmatic tool calling: real node under --permission, tools faked. Seen red by 21 "
+           "mutants, one per guard, among them: post=true, the action allowlist, `device`, the "
+           "session grant failing open, --permission, --disallow-code-generation-from-strings "
+           "(a runner-realm Error then reached `process`), the realm rebuild, an early exit that "
+           "truncated big results, unawaited rejections crashing the runner, calls outliving "
+           "the program, dispatch leaving the caller's thread, interrupts, and weekly-status "
+           "reading Hermes's {error} shape as success."),
     _suite("scripts/test_gitleaks_rules.py",
            "Every .gitleaks.toml rule fires and every allowlist excuses only its own rule on its "
            "own paths; skips without a gitleaks binary (CI's secrets job requires one). Seen red "

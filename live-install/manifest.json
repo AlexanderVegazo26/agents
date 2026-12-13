@@ -51,6 +51,11 @@
    "group": "hermes-plugins"
   },
   {
+   "src": ".hermes/plugins/ptc",
+   "dst": "~/.hermes/plugins/ptc",
+   "group": "hermes-plugins"
+  },
+  {
    "src": ".hermes/plugins/sdlc",
    "dst": "~/.hermes/plugins/sdlc",
    "group": "hermes-plugins"

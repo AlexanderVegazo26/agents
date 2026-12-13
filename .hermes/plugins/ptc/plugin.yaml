@@ -1,0 +1,6 @@
+name: ptc
+version: "0.1.0"
+description: "Programmatic tool calling: `run_program` runs a model-written JavaScript program in a locked-down node process (node --permission: no fs, network, processes or eval) that calls this repo's read-only plugin tools (project_manager, intel) and web/file reads, so N tool calls cost one model turn and only the consolidated result enters the context. Saved programs make recurring workflows a script. `ptc` skill. Requires node >= 25."
+author: "sdlc-suite"
+provides_tools:
+  - run_program
