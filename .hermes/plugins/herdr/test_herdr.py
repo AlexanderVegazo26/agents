@@ -853,7 +853,7 @@ class ActionsTest(Base):
         for raw in ("-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----", "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuv",
                     "password: hunter2hunter2", "Authorization: Basic dXNlcjpwYXNz", "key sk-ant-api03-abcdefghijklmnop12",
                     "aws " + "AKIA" + "ABCDEFGHIJKLMNOP", "tok eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4",
-                    "bot 1234567890:AAAbbbCCCdddEEEfffGGGhhhIIIjjjKKK12", '"api_' + 'key": "' + FAKE_VALUE + '"'):
+                    "bot 1234567890:" + "AA" + "AbbbCCCdddEEEfffGGGhhhIIIjjjKKK12", '"api_' + 'key": "' + FAKE_VALUE + '"'):
             out = core.redact(raw)
             self.assertIn("[redacted]", out, raw)
         self.assertEqual(core.redact("nothing secret here: 12 files changed"), "nothing secret here: 12 files changed")
