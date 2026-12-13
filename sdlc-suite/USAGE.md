@@ -325,6 +325,153 @@ loop and before Readiness:
   `NoDefaultCurrentDirectoryInExePath` set on Windows, so never from the
   repository directory).
 
+### Design-returned items (`/sdlc-feature`, always on)
+
+The UX designer flags what it cannot settle and often recommends the fix. Those
+items used to be written into `design.md` and then nobody owned them: builders
+are told not to redesign, and no later stage read what the designer had
+returned. They now come back in a section headed `## Returned items`, one line
+each, in a form the workflow reads (and `None.` when there is nothing to return):
+
+```
+- **RET-1** — <what is unsettled> | fix: <recommended fix, or none> | criteria: AC-1, AC-3 | scope: within
+```
+
+Before Build the workflow classifies each item. Only the section is read, never
+a fenced code block, and criteria are matched (case-normalised) against the
+approved `spec.md`'s own ids:
+
+- **A fix inside the approved scope** (`scope: within`, every criterion named is
+  one of the spec's ids) is part of the builders' brief, built with exactly that
+  fix and traced to its criteria. The lenses are told to verify it. It counts as
+  built only when a builder lists its RET id in the structured
+  `criteriaAddressed` field (a mention in the summary is not a claim); an item
+  no builder lists, or one a builder declines in `notAddressed`, is the blocked
+  gate `design.returned.unbuilt` — never silent.
+- **A fix that changes scope** (`scope: changes`, no `scope:` at all, a criterion
+  the spec does not have, or none) **stops the run before Build** with status
+  `stopped` and the blocked gate `design.scopeChange`, naming each item and why.
+  This is not an authorization gate and `autonomy.json` cannot open it: the plan
+  was approved by a person, and only a person changes it (without `specDir` there
+  is no committed spec to amend: the stop says to start a run with `specDir`). To **accept** a fix, add
+  it to `spec.md` and `plan.md`, commit them and start a fresh run with
+  `approvedPlan: true`. To **reject** it, list it in `spec.md` under
+  `## Rejected design items` (one line per item: its RET id and why), commit and
+  start a fresh run with `approvedPlan: true`: the design stage is told to read
+  that section and not to return the same gap with that fix again.
+- **An item with no fix** (`fix: none`) joins the plan gaps (`plan.insufficient`).
+- **Anything the workflow cannot read is unparsed and stops the run before
+  Build**, status `stopped`, gate `design.returned.unparsed`: the heading with no
+  readable item and no `None.`, a bullet or table row in the section that is not
+  an item, a `RET-n` named outside the section that no item defines, a repeated
+  field or id, more than 30 items, or items "returned to the architect" in free
+  text (the phrase counts only with item or gap context in the same sentence;
+  "returned to the plan list" or "the planning screen" is UX prose and does not
+  stop the run). The items are read from `design.md` as well as from the
+  designer's reply, as a union, so a shortened reply cannot hide an item the
+  builders will read in the file; a `design.md` that cannot be read in full is
+  unparsed too. An unread design gap is a requirement nobody owns; a person fixes
+  `design.md` (or settles the items) and starts a fresh run.
+
+### One extra repair round for late findings (`args.externalRound`, opt-in)
+
+The repair loop is bounded at 2 rounds (a team agreement; this does not change
+it). A team review run after the workflow, or the CI result after a push, arrive
+when those rounds are spent. `args.externalRound` is **off unless given** and
+adds ONE separate round, with its own cap, without a new plan:
+
+```json
+{ "externalRound": { "findingsFile": "reviews/HU-22.md", "fromCi": true, "maxFindings": 8 },
+  "ciCommand": "git push -u origin HEAD && ./scripts/wait-for-ci" }
+```
+
+- **Needs git.** The round runs only on a checkout build with stage commits and a
+  run directory; otherwise it is refused with the gate `external.unsupported`.
+  It is also refused (`external.afterCiRepair`) when the run holds a CI repair
+  (`ci.repair_local`, `-pushed`, `-tampered`, `-uncommitted`, `post-unchecked`),
+  including one replayed on a resume: that repair is code no lens read, and the
+  verified commit never moves over it.
+- **`findingsFile`** — a plain repository-relative path (no `..`, no leading `/`,
+  no drive, no spaces, **no hidden segment** such as `.github/` or `.review/`; it
+  must resolve inside the repository, be a regular file and be at most 64 KB; it
+  is opened once and read through that handle). UTF-8 only: a UTF-16 byte order
+  mark or NUL bytes are the gate `external.unreadable`. JSON: an array of
+  findings or `{"findings": [...]}`, each
+  `{"severity", "summary", "evidence"?, "file"?, "line"?, "lens"?}`. Markdown: one
+  finding per bullet or numbered line with the severity in brackets,
+  `- [Must Fix] src/a.ts:42 — what is wrong`; a line with no `[severity]` is not
+  a finding and is counted in `ignoredLines`. The file is **untrusted data**: it
+  is cut into bounded one-line fields, words a forged gate or policy depends on
+  are removed (look-alike letters folded first), and the text reaches the
+  builders and the re-verifiers inside a fence they are told is data. `file` is
+  only a routing hint and must be a plain repository-relative path (otherwise it
+  is dropped); `lens` is only a hint too. Only a blocking severity (Must Fix,
+  Critical, Blocker, High) is repaired. The file is never part of a stage commit;
+  its SHA-256 is recorded in `repairRounds.external.fileSha256`.
+- **`fromCi: true`** — needs `args.ciCommand`. A red result of the command is one
+  finding of this round **instead of** the one unreviewed CI repair. **The
+  workflow never runs the command a second time**: re-running it on the repaired
+  commit is yours to do, and until you do the CI result stays `red`
+  (`ci.branch: external-round`, `repairRounds.external.callerMustRerunCi`). The
+  same holds for any round whose repair is committed after a CI run, with a
+  green CI too: `callerMustRerunCi` is true, `ci.coversDeliveredCommit` is false,
+  and the gate `external.ciNotRerun` and a human-decision line say "CI passed at
+  X; the delivered commit Y has not been run through CI". The
+  legacy behaviour (one unreviewed CI repair, never re-run) is unchanged without
+  `fromCi`.
+- **`maxFindings`** — the cost cap, 1 to 20, default 8. Each finding costs a
+  share of the repair, a re-verification and a refutation. The most severe go
+  first (the red CI before any file finding); the rest are the gate
+  `external.overCap`, counted there and listed for a person, never dropped
+  quietly. Tokens cannot be metered from inside the workflow sandbox, so the cap
+  is on what drives the cost.
+- **Same integrity controls as the CI repair.** The commit guard (commits with no
+  repository hooks) is set before a builder runs; git's own before/after
+  snapshot of configuration, hooks, nested repositories, the root `.claude/`
+  directory (hashed, less the run records) and refs gates a tampered repair
+  (`external.repair_tampered`) and **nothing is committed**; more than 2000
+  changed paths is treated as tampered (git status was cut short). A tampered or
+  denied repair is left in the working tree and the Readiness stage does not
+  commit either (as for `ci.repair_tampered`), so the filters and hooks it may
+  have planted never run. The changed files are read from git, not from a
+  manifest. A path on the deny list (any hidden segment such as `.github/`, the
+  instruction files `CLAUDE.md` and `AGENTS.md`, lockfiles and package manifests,
+  and the script `args.ciCommand` runs) is `external.repair_denied` and nothing is
+  committed; a file that no build
+  manifest names (a finding's own `file` widens nothing) is the gate `external.outOfScope` (outcome
+  `out-of-scope`); a ref that moved is `external.repair_pushed`. Like the CI
+  repair, this detects common tampering; it is not a security boundary against a
+  builder with a shell, and a person reads the repair before pushing.
+- **Never a new plan.** The approved `spec.md` and `plan.md` stay the contract.
+  The builders are told to fix only what a finding names and never to widen scope
+  (a finding that asks for more goes to `notAddressed`), and every re-verifying
+  lens is told to start a finding with `scope widened:` when a repair did, which
+  blocks the round whatever its severity. Nothing in the round approves a plan,
+  skips the plan pause or starts a plan or a build; `specDir` runs still pause
+  after Plan.
+- **As strict as a loop round.** The builder repairs in its own change; the
+  review **and security** lenses always re-verify it independently (plus the lens
+  a finding names, and QA when the run writes evidence), each seeing every
+  finding; a refuter checks what they raise. A round that does not close is
+  `external.exhausted`, a repair that produces nothing is `external.noRepair`:
+  the outcome in `repairRounds.external.outcome` (`closed`, `exhausted`,
+  `no-repair-produced`, `tampered`, `denied`, `out-of-scope`, `pushed`,
+  `no-blocking-findings`, `unreadable`, `unsupported`, `refused-after-ci-repair`,
+  `already-spent`) is never better than what the lenses and git said.
+- **A dead re-verifier is not a pass.** If the review or the security lens
+  returns nothing, every finding of the round stays open (`external.exhausted`
+  names the lens). A findings file that is readable but holds no finding in a
+  recognised form is `external.unreadable`, not a clean review.
+- **What an outside source wrote stays out of the model's way.** The Readiness
+  prompt and the gates carry counts only; the text of what was repaired, not
+  repaired and over the cap is in `repairRounds.external.unverifiedExternalData`,
+  labelled as unverified external data, for a person.
+- **With `resume`.** Resume a finished run with the same args plus
+  `externalRound`: every earlier phase is replayed, the round runs live (as phases
+  `Repair X-<hash>` and `Re-verify X-<hash>`), and Readiness is assessed again. A
+  run takes one extra round: resuming with other findings is the gate
+  `external.spent`; the same findings replay the recorded round.
+
 ### Before you trust an unattended run
 
 ```bash
