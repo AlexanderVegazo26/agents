@@ -257,12 +257,14 @@ CHECKS: list[Check] = [
            "Hermes intel radar offline: connectors patched, model faked, store in a temp "
            "INTEL_HOME. Listed because every-test-file-is-run failed without it."),
     _suite(".hermes/plugins/herdr/test_herdr.py",
-           "The herdr router with every host CLI faked. Seen red by mutants, one per gate: Opus without a "
-           "reason or detected wrongly, the duplicate-work bypass, a failed board check read as 'nothing "
-           "similar', name and repo-id validation, the kind/model allowlists, Claude through another "
-           "runtime, the owner gate, send without `--`, an uncapped read, leaked remote credentials, a "
-           "member spec without its model or its `after`, an unpinned role, a template that adds roles, a "
-           "logged prompt and a loose allow_overlap."),
+           "The herdr router with every host CLI faked; the caller gate runs against the real Hermes "
+           "session modules (skipped with a reason when the install is absent). A one-at-a-time mutation "
+           "run over 100 guards was seen red in full (see the plugin README for the list): the caller gate "
+           "(delegated child, automation turn, one-shot, cron, owner id, DM, fail-closed imports), the "
+           "approval hook and each field of its digest, accept_trust in all three places, Opus reason and "
+           "detection, the kind/provider/model allowlists, Claude through another runtime, the plugin "
+           "registry, caps and rate limit, secret redaction and path scrubbing, the GPU rule, the "
+           "duplicate-work bypass, and the notifier (gone debounce, idle, blocked, stopped teams, retries)."),
     _suite(".hermes/plugins/ptc/test_ptc.py",
            "Programmatic tool calling: real node under --permission, tools faked. Seen red by 21 "
            "mutants, one per guard, among them: post=true, the action allowlist, `device`, the "

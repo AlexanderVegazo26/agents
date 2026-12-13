@@ -1,6 +1,6 @@
 name: herdr
 version: "0.1.0"
-description: "Hermes routes the coding agents that run in Herdr: `herdr` tool with repos / board / route / launch / send / status / read / stop. `route` is a deterministic recommendation (duplicate check first, then template, models and a reason per role) that follows the escalation ladder: local pi models, then Sonnet, then Opus only with a stated reason, never Claude through Command Code. `launch` re-validates the policy and starts one agent or a team through herdr-run / herdr-team; the owner gets a Telegram note when they finish. `herdr` skill. Needs the herdr-run, herdr-team and herdr-board CLIs on the host."
+description: "Hermes routes the coding agents that run in Herdr: `herdr` tool with repos / board / route / launch / send / status / read / stop / kill, with an owner-approval hook on the ones that change things. `route` is a deterministic recommendation (duplicate check first, then template, models and a reason per role) that follows the escalation ladder: local pi models, then Sonnet, then Opus only with a stated reason, never Claude through Command Code; cloud roles never wait for the local GPU. `launch` re-validates the policy and starts one agent or a team through herdr-run / herdr-team; the owner gets a Telegram note when they finish. `herdr` skill. Needs the herdr-run, herdr-team and herdr-board CLIs on the host."
 author: "sdlc-suite"
 provides_tools:
   - herdr

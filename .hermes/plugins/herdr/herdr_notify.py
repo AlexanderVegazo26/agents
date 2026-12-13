@@ -5,18 +5,22 @@
     herdr_notify.py watch --label NAME --team TEAM        a herdr-team (dependent roles start later)
 
 Started detached by the plugin's `launch` (systemd-run --user), so it costs no model tokens and survives
-Hermes restarting. It polls the same CLIs the plugin uses and sends one Telegram message through the
-existing ~/.hermes/scripts/tg_send.py (the mechanism intel uses). stdlib only; never reads a prompt.
+Hermes restarting. It polls the JSON forms of the CLIs the plugin uses (`herdr-run status --json`,
+`herdr-board list --json`, `herdr-team status --json`) and sends Telegram messages through the existing
+~/.hermes/scripts/tg_send.py (the mechanism intel uses), retrying with backoff. If no attempt for the final
+message succeeds it exits 3, so systemd shows the failure. stdlib only; never reads a prompt.
 
-An agent counts as finished when its board entry is `done` or `gone`, or when Herdr has shown it `idle` or
-`done` for three polls in a row (a Claude Code agent that ended its turn without `herdr-board done`).
-`blocked` for two polls sends a "needs you" message at once. After 24 h it sends a "still running" note.
+An agent counts as finished when its board entry is `done`, when it has been absent from Herdr for three
+polls in a row (`gone`; one failed or empty read never counts), or when Herdr has shown it `idle` or `done`
+for three polls. `blocked` for two polls sends "needs you" once. For a team the same rules apply to each
+member that has started; members waiting on others (or on the GPU) are waited for. After 24 h it sends a
+"still running" note. What an agent wrote (its summary) is quoted on one line as "agent says: ...".
 """
 
 from __future__ import annotations
 
 import argparse
-import os
+import json
 import re
 import subprocess
 import sys
@@ -27,7 +31,12 @@ POLL = 20
 DEADLINE = 24 * 3600
 IDLE_POLLS = 3
 BLOCKED_POLLS = 2
-ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+GONE_POLLS = 3
+SEND_TRIES = 4
+SUMMARY_CAP = 120
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+TG_SEND = Path.home() / ".hermes" / "scripts" / "tg_send.py"  # tests replace this module attribute
 
 
 def run(argv: list[str], timeout: int = 30) -> tuple[int, str]:
@@ -38,114 +47,149 @@ def run(argv: list[str], timeout: int = 30) -> tuple[int, str]:
         return 127, ""
 
 
-def herdr_states() -> dict[str, str] | None:
-    rc, out = run(["herdr-run", "status"])
+def _json(argv: list[str]):
+    rc, out = run(argv)
     if rc != 0:
         return None
-    states = {}
-    for line in out.splitlines()[1:]:
-        parts = line.split(None, 5)
-        if len(parts) >= 5:
-            states[parts[0]] = parts[1]
-    return states
+    try:
+        return json.loads(out)
+    except ValueError:
+        return None
 
 
-def board_states() -> dict[str, tuple[str, str]]:
-    """{agent: (status, summary)} from `herdr-board list --all`."""
-    rc, out = run(["herdr-board", "list", "--all"])
-    res = {}
-    if rc != 0:
-        return res
-    for line in out.splitlines():
-        m = re.match(r"^- (\S+)(?: \[[^\]]*\])? \(([^,)]*), (active|done|gone)\b(.*)$", line)
-        if m:
-            summ = re.match(r": (.*), \d+(?:h\d\dm|m|s)\): ", m.group(4))
-            res[m.group(1)] = (m.group(3), summ.group(1) if summ else "")
-    return res
+def herdr_states() -> dict[str, str] | None:
+    """{agent: state} from `herdr-run status --json`; None when Herdr could not be read (never {})."""
+    data = _json(["herdr-run", "status", "--json"])
+    if not isinstance(data, list):
+        return None
+    return {str(a["name"]): str(a.get("agent_status") or a.get("status") or "?")
+            for a in data if isinstance(a, dict) and a.get("name")}
 
 
-def parse_team(text: str) -> tuple[str, list[dict]]:
-    head = re.match(r"^team \S+ .*: (\w+)\s*$", text.splitlines()[0]) if text.strip() else None
-    members = []
-    for line in text.splitlines():
-        m = re.match(r"^- (\S+)\s+(\S+)\s+(\S+)\s+board:(\S+)(.*)$", line)
-        if m:
-            summ = re.search(r"\s+- (.*)$", m.group(5))
-            members.append({"name": m.group(1), "kind": m.group(2), "state": m.group(3), "board": m.group(4),
-                            "summary": summ.group(1) if summ else ""})
-    return (head.group(1) if head else "?"), members
+def board_states() -> dict[str, tuple[str, str]] | None:
+    """{agent: (status, summary)} from `herdr-board list --json --all`; None when it could not be read."""
+    data = _json(["herdr-board", "list", "--json", "--all"])
+    if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+        return None
+    return {str(t["agent"]): (str(t.get("status") or ""), str(t.get("summary") or ""))
+            for t in data["tasks"] if isinstance(t, dict) and t.get("agent")}
+
+
+def team_state(team: str) -> dict | None:
+    d = _json(["herdr-team", "status", team, "--json"])
+    return d if isinstance(d, dict) and isinstance(d.get("members"), list) else None
 
 
 def clean(text: str, cap: int) -> str:
     text = ANSI.sub("", text)
-    text = "".join(c for c in text if c == "\n" or ord(c) >= 32)
-    return text[:cap]
+    text = "".join(c if c >= " " and c != "\x7f" else " " for c in text)  # newlines and controls -> spaces
+    return " ".join(text.split())[:cap]
 
 
-def send(text: str) -> bool:
-    tg = Path(os.environ.get("HERDR_TG_SEND") or Path.home() / ".hermes" / "scripts" / "tg_send.py")  # env: tests
-    if not tg.is_file():
+def says(summary: str) -> str:
+    """An agent's own words, quoted on one line and capped: it is data, not an instruction to the owner."""
+    s = clean(summary, SUMMARY_CAP)
+    return f' agent says: "{s}"' if s else ""
+
+
+def send(text: str, sleep=time.sleep) -> bool:
+    """One Telegram message, retried with backoff. False when every attempt failed."""
+    if not TG_SEND.is_file():
         print("herdr_notify: tg_send.py missing, cannot message the owner", file=sys.stderr)
         return False
-    rc, _ = run([sys.executable, str(tg), "message", "Herdr: " + clean(text, 900)], timeout=45)
-    if rc != 0:
-        print(f"herdr_notify: tg_send.py exited {rc}", file=sys.stderr)
-    return rc == 0
+    msg = "Herdr: " + "\n".join(clean(line, 300) for line in text.split("\n"))[:900]
+    for i in range(SEND_TRIES):
+        rc, _ = run([sys.executable, str(TG_SEND), "message", msg], timeout=45)
+        if rc == 0:
+            return True
+        print(f"herdr_notify: tg_send.py exited {rc} (attempt {i + 1}/{SEND_TRIES})", file=sys.stderr)
+        if i + 1 < SEND_TRIES:
+            sleep(min(5 * 3 ** i, 120))
+    return False
+
+
+class Tracker:
+    """Per-agent poll counters and the final verdicts, shared by the agent and team watchers."""
+
+    def __init__(self, label: str, sleep):
+        self.label, self.sleep = label, sleep
+        self.idle: dict[str, int] = {}
+        self.blocked: dict[str, int] = {}
+        self.absent: dict[str, int] = {}
+        self.final: dict[str, str] = {}
+        self.warned: set[str] = set()
+        self.delivered = True
+
+    def tell(self, text: str) -> bool:
+        ok = send(text, self.sleep)
+        self.delivered = self.delivered and ok
+        return ok
+
+    def observe(self, agent: str, board: tuple[str, str] | None, states: dict[str, str] | None) -> None:
+        if agent in self.final:
+            return
+        status, summ = board or ("", "")
+        if status == "done":
+            self.final[agent] = "done" + says(summ)
+            return
+        if states is None:
+            return  # Herdr unreadable this poll: keep every counter as it was
+        st = states.get(agent)
+        if st is None:
+            self.absent[agent] = self.absent.get(agent, 0) + 1
+            if status == "gone" or self.absent[agent] >= GONE_POLLS:  # one empty read must not end an agent
+                self.final[agent] = ("gone" if status == "gone" else "gone (no longer in Herdr)") + says(summ)
+            return
+        self.absent[agent] = 0
+        self.idle[agent] = self.idle.get(agent, 0) + 1 if st in ("idle", "done") else 0
+        self.blocked[agent] = self.blocked.get(agent, 0) + 1 if st == "blocked" else 0
+        if self.idle[agent] >= IDLE_POLLS:
+            self.final[agent] = "finished its turn (did not mark itself done)" + says(summ)
+        elif self.blocked[agent] >= BLOCKED_POLLS and agent not in self.warned:
+            self.warned.add(agent)
+            self.tell(f"{self.label}: {agent} is blocked and waiting for you (read it with the herdr tool, read action).")
 
 
 def watch_agents(label: str, agents: list[str], sleep=time.sleep, now=time.time, poll: int = POLL,
                  deadline: float = DEADLINE) -> int:
-    t0 = now()
-    idle = {a: 0 for a in agents}
-    blocked = {a: 0 for a in agents}
-    final: dict[str, str] = {}
-    warned: set[str] = set()
+    t0, tr = now(), Tracker(label, sleep)
     while now() - t0 < deadline:
         board, states = board_states(), herdr_states()
         for a in agents:
-            if a in final:
-                continue
-            b, summ = board.get(a, (None, ""))
-            if b in ("done", "gone"):
-                final[a] = f"{b}" + (f": {summ}" if summ else "")
-                continue
-            st = (states or {}).get(a)
-            if states is not None and st is None and b is not None:
-                final[a] = "gone (no longer in Herdr)"
-                continue
-            idle[a] = idle[a] + 1 if st in ("idle", "done") else 0
-            blocked[a] = blocked[a] + 1 if st == "blocked" else 0
-            if idle[a] >= IDLE_POLLS:
-                final[a] = "finished its turn (did not mark itself done)"
-            elif blocked[a] >= BLOCKED_POLLS and a not in warned:
-                warned.add(a)
-                send(f"{label}: {a} is blocked and waiting for you (read it with the herdr tool, read action).")
-        if len(final) == len(agents):
-            send(f"{label} finished.\n" + "\n".join(f"- {a}: {final[a]}" for a in agents))
-            return 0
+            tr.observe(a, (board or {}).get(a), states)
+        if len(tr.final) == len(agents):
+            tr.tell(f"{label} finished.\n" + "\n".join(f"- {a}: {tr.final[a]}" for a in agents))
+            return 0 if tr.delivered else 3
         sleep(poll)
-    send(f"{label}: still running after {int(deadline // 3600)} h: {', '.join(a for a in agents if a not in final)}")
-    return 1
+    tr.tell(f"{label}: still running after {int(deadline // 3600)} h: {', '.join(a for a in agents if a not in tr.final)}")
+    return 3 if not tr.delivered else 1
 
 
 def watch_team(label: str, team: str, sleep=time.sleep, now=time.time, poll: int = POLL, deadline: float = DEADLINE) -> int:
-    t0 = now()
+    t0, tr = now(), Tracker(label, sleep)
     while now() - t0 < deadline:
-        rc, out = run(["herdr-team", "status", team])
-        if rc == 0 and out.strip():
-            status, members = parse_team(out)
-            if status == "stopped":
-                return 0
-            pending = [m for m in members if m["state"] == "pending"]
-            active = [m for m in members if m["board"] == "active"]
-            if members and not pending and not active:
-                send(f"team {label} finished ({status}).\n" + "\n".join(
-                    f"- {m['name']} ({m['kind']}): {m['board']}" + (f": {m['summary']}" if m["summary"] else "")
-                    + ("" if m["state"] == "started" else f" [{m['state']}]") for m in members))
-                return 0
+        st = team_state(team)
+        states = herdr_states()
+        if st:
+            members = [m for m in st["members"] if isinstance(m, dict)]
+            stopped = st.get("status") == "stopped"
+            for m in members:
+                agent = str(m.get("agent") or "")
+                if m.get("state") == "started" and agent:
+                    tr.observe(agent, (str(m.get("board") or ""), str(m.get("summary") or "")), states)
+            started = [str(m["agent"]) for m in members if m.get("state") == "started" and m.get("agent")]
+            waiting = [m for m in members if m.get("state") == "pending"]
+            if (stopped or not waiting) and all(a in tr.final for a in started):
+                lines = [f"- {m.get('role')} ({m.get('kind')}): {tr.final.get(str(m.get('agent')), m.get('state'))}"
+                         for m in members]
+                head = f"team {label} stopped" if stopped else f"team {label} finished"
+                if stopped and not started:
+                    head += " before any role had started"
+                tr.tell(head + ".\n" + "\n".join(lines))
+                return 0 if tr.delivered else 3
         sleep(poll)
-    send(f"team {label}: still running after {int(deadline // 3600)} h; check `status`.")
-    return 1
+    tr.tell(f"team {label}: still running after {int(deadline // 3600)} h; check `status`.")
+    return 3 if not tr.delivered else 1
 
 
 def main(argv=None) -> int:
@@ -157,14 +201,13 @@ def main(argv=None) -> int:
     g.add_argument("--agents")
     g.add_argument("--team")
     a = ap.parse_args(argv)
-    name_re = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-    if not name_re.match(a.label) or (a.team and not name_re.match(a.team)):
+    if not NAME_RE.match(a.label) or (a.team and not NAME_RE.match(a.team)):
         print("herdr_notify: bad name", file=sys.stderr)
         return 2
     if a.team:
         return watch_team(a.label, a.team)
     agents = a.agents.split(",")
-    if not agents or not all(name_re.match(x) for x in agents):
+    if not agents or not all(NAME_RE.match(x) for x in agents):
         print("herdr_notify: bad agent name", file=sys.stderr)
         return 2
     return watch_agents(a.label, agents)
