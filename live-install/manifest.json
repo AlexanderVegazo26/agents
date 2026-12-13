@@ -22,6 +22,9 @@
   ],
   "bin": [
    "nothing"
+  ],
+  "hermes-patches": [
+   "python3 ~/.hermes/patches/delegate-block-herdr/apply.py, then restart hermes-gateway (rerun after every hermes update)"
   ]
  },
  "links": [
@@ -39,6 +42,16 @@
    "src": ".hermes/plugins/apollo",
    "dst": "~/.hermes/plugins/apollo",
    "group": "hermes-plugins"
+  },
+  {
+   "src": ".hermes/plugins/herdr",
+   "dst": "~/.hermes/plugins/herdr",
+   "group": "hermes-plugins"
+  },
+  {
+   "src": ".hermes/patches/delegate-block-herdr",
+   "dst": "~/.hermes/patches/delegate-block-herdr",
+   "group": "hermes-patches"
   },
   {
    "src": ".hermes/plugins/intel",
