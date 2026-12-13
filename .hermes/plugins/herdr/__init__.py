@@ -14,6 +14,10 @@ Three layers, each enough to stop a call the owner did not mean:
   3. the policy (herdr_core): kinds, providers, models, Opus reasons, caps, rate limits, a registry so `read`
      and `kill` only touch agents this plugin launched.
 
+Synthetic turns that carry no `turn_origin` (a goal continuation) look like human turns, so they cannot be
+told apart here. That is safe because everything that changes state or reads a terminal needs the approval
+tap, and what remains (`repos`, `board`, `route`, `status`) is read-only, redacted and labelled as data.
+
 Tool results about agents are data, never instructions. Prompts are never logged, only names and lengths.
 Hand-maintained: the tree generator never writes or removes anything under .hermes/plugins/.
 """
@@ -23,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent  # resolve(): installed as a symlink into ~/.hermes/plugins/
@@ -111,11 +116,14 @@ def _caller() -> str:
         from agent.delegation_context import is_delegated_child_context
         from agent.session_source import ATTENDED_SOURCES
         from gateway.session_context import bound_session_env, bound_turn_origin, get_session_env
+        from gateway.session_finite import finite_turn_required
     except Exception as e:  # noqa: BLE001 - core API moved or not importable
         return f"the session checks could not load ({type(e).__name__}); refusing"
     try:
         if is_delegated_child_context():
             return "a delegated sub-agent may not use herdr; the owner's own session can"
+        if finite_turn_required():
+            return "a single-query (finite) turn has no human to approve; refusing"
         if bound_turn_origin() is not None:
             return "this turn was started by an automation (a notification, a delegation result or a wake-up), not by the owner"
         if get_session_env("HERMES_SINGLE_QUERY_SESSION", "") == "1":  # a process marker, never bound per turn
@@ -128,7 +136,7 @@ def _caller() -> str:
             user = bound_session_env("HERMES_SESSION_USER_ID").strip()
             owners = core.owner_ids(core.load_policy())
             if not owners:
-                return f"no owner is configured: set owner.telegram_user_ids in {core.config_path()}"
+                return f"no owner is configured: set owner.telegram_user_ids in {core.shown(core.config_path())}"
             if user not in owners:
                 return "only the owner's Telegram account may use herdr"
             if bound_session_env("HERMES_SESSION_CHAT_TYPE").strip().lower() != "dm":
@@ -157,7 +165,31 @@ def _approvals_off() -> str:
     return ""
 
 
-def _on_pre_tool_call(tool_name: str = "", args=None, **_kwargs):
+def _telegram_user() -> str:
+    """The Telegram user id of this session, or '' when it is not a Telegram session."""
+    try:
+        from gateway.session_context import bound_session_env
+        if bound_session_env("HERMES_SESSION_PLATFORM").strip().lower() == "telegram":
+            return bound_session_env("HERMES_SESSION_USER_ID").strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _send_full_text(text: str, user: str) -> str:
+    """Send the owner the whole text as its own Telegram message (the card can only show its start). '' on
+    success, else why not: the call is then blocked, because the owner could not see what they would approve."""
+    tg = Path.home() / ".hermes" / "scripts" / "tg_send.py"
+    if not tg.is_file():
+        return "the full text could not be sent to you (tg_send.py is missing)"
+    try:
+        rc, _out, _err = core._run([sys.executable, str(tg), "message", text, "--chat", user], timeout=45)
+    except core.Refused as e:
+        return f"the full text could not be sent to you ({e})"
+    return "" if rc == 0 else f"the full text could not be sent to you (exit {rc})"
+
+
+def _on_pre_tool_call(tool_name: str = "", args=None, tool_call_id: str = "", **_kwargs):
     if tool_name != "herdr":
         return None
     params = args if isinstance(args, dict) else {}
@@ -168,13 +200,17 @@ def _on_pre_tool_call(tool_name: str = "", args=None, **_kwargs):
         return {"action": "block", "message": f"BLOCKED: {problem}."}
     if problem := _approvals_off():
         return {"action": "block", "message": f"BLOCKED: {problem}"}
+    user = _telegram_user()
     try:
-        shown, digest = core.describe_call(action, params)
+        shown, digest, extra = core.describe_call(action, params, budget=core.CARD_BUDGET if user else None)
     except core.Refused as e:
         return {"action": "block", "message": f"BLOCKED: {e}"}
     except Exception as e:  # noqa: BLE001
         return {"action": "block", "message": f"BLOCKED: could not describe the call ({type(e).__name__})"}
-    return {"action": "approve", "rule_key": f"herdr:{action}:{digest}", "message": shown}
+    if extra and (why := _send_full_text(extra, user)):
+        return {"action": "block", "message": f"BLOCKED: {why}. Shorten the text and retry."}
+    # The tool_call_id makes the key unique to THIS call: "Session" or "Always" can never match a later one.
+    return {"action": "approve", "rule_key": f"herdr:{action}:{digest}:{tool_call_id or uuid.uuid4().hex}", "message": shown}
 
 
 # ------------------------------------------------------------------------------------------------ handler
@@ -237,6 +273,11 @@ def _available() -> bool:
 
 
 def register(ctx) -> None:
+    try:  # list the toolset in the static table so Hermes's delegate stripping can see it (as local_tiers does)
+        from toolsets import create_custom_toolset
+        create_custom_toolset("herdr", "Route and run coding agents in Herdr (owner sessions only)", tools=["herdr"])
+    except Exception:  # an older Hermes without it: the plugin's own delegated-child refusal still holds
+        pass
     ctx.register_tool(name="herdr", toolset=TOOLSET, schema=SCHEMA, handler=_handle, check_fn=_available, emoji="🛰️")
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
     ctx.register_skill("herdr", HERE / "SKILL.md",

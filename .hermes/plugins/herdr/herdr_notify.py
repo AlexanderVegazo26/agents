@@ -36,6 +36,11 @@ SEND_TRIES = 4
 SUMMARY_CAP = 120
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # run as `python -I`, which leaves the script dir off the path
+try:
+    from herdr_core import redact
+except Exception:  # noqa: BLE001 - without the redactor no agent text is quoted at all
+    redact = None
 TG_SEND = Path.home() / ".hermes" / "scripts" / "tg_send.py"  # tests replace this module attribute
 
 
@@ -88,7 +93,9 @@ def clean(text: str, cap: int) -> str:
 
 def says(summary: str) -> str:
     """An agent's own words, quoted on one line and capped: it is data, not an instruction to the owner."""
-    s = clean(summary, SUMMARY_CAP)
+    if redact is None:
+        return ""
+    s = clean(redact(summary), SUMMARY_CAP)
     return f' agent says: "{s}"' if s else ""
 
 
@@ -172,7 +179,7 @@ def watch_team(label: str, team: str, sleep=time.sleep, now=time.time, poll: int
         states = herdr_states()
         if st:
             members = [m for m in st["members"] if isinstance(m, dict)]
-            stopped = st.get("status") == "stopped"
+            stopped = st.get("status") in ("stopped", "failed")  # nothing will start the waiting roles
             for m in members:
                 agent = str(m.get("agent") or "")
                 if m.get("state") == "started" and agent:

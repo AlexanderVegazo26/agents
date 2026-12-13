@@ -259,7 +259,7 @@ CHECKS: list[Check] = [
     _suite(".hermes/plugins/herdr/test_herdr.py",
            "The herdr router with every host CLI faked; the caller gate runs against the real Hermes "
            "session modules (skipped with a reason when the install is absent). A one-at-a-time mutation "
-           "run over 100 guards was seen red in full (see the plugin README for the list): the caller gate "
+           "run over 141 guards was seen red in full (see the plugin README for the list): the caller gate "
            "(delegated child, automation turn, one-shot, cron, owner id, DM, fail-closed imports), the "
            "approval hook and each field of its digest, accept_trust in all three places, Opus reason and "
            "detection, the kind/provider/model allowlists, Claude through another runtime, the plugin "

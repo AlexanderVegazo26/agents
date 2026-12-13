@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import html
 import json
 import os
 import re
@@ -28,9 +29,11 @@ ROLE_RE = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
 MODEL_RE = re.compile(r"^[\w.\-]+/[\w.\-@:]+$")  # provider/id, as herdr-run and pi spell them
 PANE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}$")  # never starts with - (an option)
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # C0 controls (and DEL) except \t and \n
+# C0 controls except \t and \n, DEL and C1, line/paragraph separators, bidi controls, zero-width characters
+CTRL_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff]")
 CLAUDE_VIA_OTHER_RE = re.compile(r"claude|anthropic|opus|sonnet|haiku|fable", re.I)
-MIN_OPUS_REASON = 12
+MIN_OPUS_REASON = 20
+MAX_REASON = 120  # short enough to be shown whole on the approval card
 MAX_TASK = 4000
 READ_CAP = 8192
 TEXT_CAP = 8192
@@ -102,6 +105,11 @@ def _set_test_paths(**kw) -> None:
     _TEST.update({k: v for k, v in kw.items() if v is not None})
 
 
+def shown(p) -> str:
+    """A path for a message: the home directory as ~ (a refusal must not hand out absolute paths)."""
+    return str(p).replace(str(Path.home()), "~")
+
+
 def config_path() -> Path:
     return Path(_TEST["routing"]) if "routing" in _TEST else Path.home() / ".config" / "herdr-run" / "routing.json"
 
@@ -127,7 +135,7 @@ def repos_root(policy: dict | None = None) -> Path:
 def _env() -> dict:
     home = str(Path.home())
     env = {"HOME": home, "LANG": "C.UTF-8", "PATH": f"{home}/.local/bin:/usr/local/bin:/usr/bin:/bin"}
-    for k in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "USER", "LOGNAME", "HERDR_BOARD_DB", "HERDR_RUN_OWNERS"):
+    for k in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "USER", "LOGNAME"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     return env  # no GIT_*, no secrets: herdr-run strips GIT_* too, this keeps the rest out as well
@@ -159,9 +167,18 @@ SECRET_PATTERNS = [
     re.compile(r"\bA(?:KIA|SIA)[0-9A-Z]{16}\b"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"),
     re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b"),  # telegram bot token
+    re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{8,}"),  # stripe
+    re.compile(r"(?im)^\s*(?:set-)?cookie\s*:.*$"),
+    re.compile(r"(?i)\bsshpass\s+-p\s*(?:'[^']*'|\"[^\"]*\"|\S+)"),
+    re.compile(r"\b1//[A-Za-z0-9_-]{20,}"),  # google refresh token
+    re.compile(r"(?:[A-Za-z0-9+/=]{20,}\n)+\s*-----END [A-Z ]*PRIVATE KEY-----"),  # key body whose BEGIN line was cut off
+    re.compile(r"(?<![0-9a-fA-F])(?![0-9a-fA-F]{40}(?![0-9a-fA-F]))[0-9a-fA-F]{32,}(?![0-9a-fA-F])"),  # bare hex key (a git sha1 is exempt)
+    re.compile(r"(?<![A-Za-z0-9+/_-])(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*\d)"
+               r"[A-Za-z0-9+/_-]{40,}={0,2}"),  # long bare base64 key
 ]
+URL_PASSWORD = re.compile(r"(://[^\s:/@]+:)[^\s@/]+@")
 # KEY=VALUE / KEY: VALUE where the key names a secret (.env files, export lines, JSON-ish pairs)
-KEYED_SECRET = re.compile(r"""(?ix)\b([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|credential|private[_-]?key)
+KEYED_SECRET = re.compile(r"""(?ix)\b([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|credential|private[_-]?key|[A-Za-z0-9]_key)
                               [A-Za-z0-9_.-]*)(["']?\s*[=:]\s*["']?)([^\s"',;]{4,})""")
 
 
@@ -169,6 +186,7 @@ def redact(text: str) -> str:
     """Remove what looks like a secret from text that came out of an agent's terminal or notes."""
     for pat in SECRET_PATTERNS:
         text = pat.sub("[redacted]", text)
+    text = URL_PASSWORD.sub(lambda m: m.group(1) + "[redacted]@", text)
     return KEYED_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[redacted]", text)
 
 
@@ -186,7 +204,7 @@ def scrub(text: str, policy: dict | None = None, repos: list[dict] | None = None
 
 def _clean(text: str, cap: int = TEXT_CAP, tail: bool = False) -> str:
     text = ANSI_RE.sub("", text).replace("\r", "")
-    text = "".join(c for c in text if c == "\n" or c == "\t" or ord(c) >= 32)
+    text = "".join(c for c in text if not CTRL_RE.match(c))
     if len(text.encode()) <= cap:
         return text
     b = text.encode()
@@ -209,7 +227,7 @@ def check_text(text, what: str, limit: int = MAX_TASK) -> str:
     if not isinstance(text, str) or not text.strip():
         raise Refused(f"{what} is required")
     if CTRL_RE.search(text):
-        raise Refused(f"{what} contains control characters (only newline and tab are allowed)")
+        raise Refused(f"{what} contains control, bidi or zero-width characters (only newline and tab are allowed)")
     if len(text) > limit:
         raise Refused(f"{what} must be at most {limit} characters")
     return text.strip()
@@ -233,9 +251,9 @@ def _merge(base, over):
 def _check_file_safe(p: Path) -> None:
     st = p.stat()
     if st.st_uid != os.getuid():
-        raise Refused(f"{p} is not owned by the user running Hermes; refusing to read policy from it")
+        raise Refused(f"{shown(p)} is not owned by the user running Hermes; refusing to read policy from it")
     if st.st_mode & 0o022:
-        raise Refused(f"{p} is group- or world-writable; run `chmod go-w {p}`")
+        raise Refused(f"{shown(p)} is group- or world-writable; run `chmod go-w {shown(p)}`")
 
 
 def load_policy() -> dict:
@@ -248,9 +266,9 @@ def load_policy() -> dict:
         try:
             over = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
-            raise Refused(f"{p} is not valid JSON ({e}); fix it or remove it")
+            raise Refused(f"{shown(p)} is not valid JSON; fix it or remove it")
         if not isinstance(over, dict):
-            raise Refused(f"{p} must hold a JSON object")
+            raise Refused(f"{shown(p)} must hold a JSON object")
         cfg = _merge(cfg, over)
     _validate_policy(cfg, p)
     return cfg
@@ -258,7 +276,7 @@ def load_policy() -> dict:
 
 def _validate_policy(cfg: dict, p: Path) -> None:
     def bad(msg):
-        raise Refused(f"{p}: {msg}")
+        raise Refused(f"{shown(p)}: {msg}")
     if not isinstance(cfg["kinds"], list) or not cfg["kinds"] or not all(isinstance(k, str) for k in cfg["kinds"]):
         bad("kinds must be a non-empty list of strings")
     unknown = [k for k in cfg["kinds"] if k not in KIND_RANK]
@@ -337,7 +355,7 @@ def check_model(kind: str, model: str | None, policy: dict) -> None:
     """Refuse any (kind, model) the policy does not allow. This is the one place that decides it."""
     if kind not in policy["kinds"]:
         raise Refused(f"kind {kind!r} is not allowed (allowed: {', '.join(policy['kinds'])}); "
-                      f"enable it in {config_path()}")
+                      f"enable it in {shown(config_path())}")
     if model is None or model == "":
         raise Refused(f"every role needs an explicit model ({kind} has none): an unpinned agent runs its tool's "
                       "configured default, which the ladder did not choose")
@@ -355,11 +373,11 @@ def check_model(kind: str, model: str | None, policy: dict) -> None:
     if provider not in _providers_for(kind, policy):
         raise Refused(f"provider {provider!r} is not allowed for {kind} (allowed: "
                       f"{', '.join(sorted(_providers_for(kind, policy))) or 'none'}); "
-                      f"add it under allowed_providers.{kind} in {config_path()}")
+                      f"add it under allowed_providers.{kind} in {shown(config_path())}")
     listed = (policy.get("allowed_models") or {}).get(kind)
     if kind == "pi":
         if mid not in pi_models().get(provider, set()):
-            raise Refused(f"{model} is not in pi's model list ({pi_models_path()}); run pi-models-sync")
+            raise Refused(f"{model} is not in pi's model list ({shown(pi_models_path())}); run pi-models-sync")
         if listed and model not in listed:
             raise Refused(f"pi model {model!r} is not in allowed_models.pi")
     else:
@@ -367,7 +385,7 @@ def check_model(kind: str, model: str | None, policy: dict) -> None:
                              policy["paid_alt"]["kind"] == kind else [])
         if model not in allowed:
             raise Refused(f"{kind} model {model!r} is not configured (allowed: {allowed or 'none'}); "
-                          f"list it under allowed_models.{kind} in {config_path()}")
+                          f"list it under allowed_models.{kind} in {shown(config_path())}")
 
 
 def is_opus(m: dict) -> bool:
@@ -378,30 +396,31 @@ def check_opus(members: list[dict], opus_reason) -> list[str]:
     """Opus only with an explicit reason. Returns the roles that use it."""
     roles = [m["role"] for m in members if is_opus(m)]
     if roles:
-        if not isinstance(opus_reason, str) or len(opus_reason.strip()) < MIN_OPUS_REASON:
-            raise Refused(f"Opus requested for {', '.join(roles)} without an opus_reason (>= {MIN_OPUS_REASON} chars): "
-                          "Opus is only for high-risk, security, architecture or migration work; say which it is")
-        check_text(opus_reason, "opus_reason", 300)
+        words = re.findall(r"[^\W\d_]{2,}", opus_reason) if isinstance(opus_reason, str) else []
+        if len(words) < 3 or sum(c.isalpha() for c in opus_reason) < MIN_OPUS_REASON:
+            raise Refused(f"Opus requested for {', '.join(roles)} without a real opus_reason (at least 3 words and "
+                          f"{MIN_OPUS_REASON} letters): Opus is only for high-risk, security, architecture or migration "
+                          "work; say which it is")
+        check_text(opus_reason, "opus_reason", MAX_REASON)
     return roles
 
 
 def gpu_check(members: list[dict]) -> list[dict]:
-    """Per local role, whether its model fits the GPU right now (`llm-combo plan` for that one model).
-    A role that does not fit is not refused: it waits for the GPU while cloud roles run."""
-    out = []
-    for m in members:
-        if m["kind"] != "pi" or not m.get("model"):
-            continue
-        if m["model"].split("/", 1)[0] == "llamastash":
-            try:
-                rc, o, e = _run(["llm-combo", "plan", local_base(m["model"])], timeout=60)
-            except Refused as ex:
-                out.append({"role": m["role"], "model": m["model"], "feasible": None, "detail": f"not checked: {ex}"})
-                continue
-            out.append({"role": m["role"], "model": m["model"], "feasible": rc == 0, "detail": _tail(o + e, 400)})
-        else:
-            out.append({"role": m["role"], "model": m["model"], "feasible": None,
-                        "detail": "streams through mag-load, which gates it; not checked here"})
+    """Whether the plan's LOCAL models fit the GPU together right now (one `llm-combo plan m1 m2` for the set).
+    Cloud roles are never part of it. If the set does not fit, those local roles wait for the GPU: nothing is
+    refused here, and cloud roles are not held up."""
+    stash = [m for m in members if m["kind"] == "pi" and m.get("model") and m["model"].split("/", 1)[0] == "llamastash"]
+    out = [{"role": m["role"], "model": m["model"], "feasible": None,
+            "detail": "streams through mag-load, which gates it; not checked here"}
+           for m in members if m["kind"] == "pi" and m.get("model") and m not in stash]
+    if stash:
+        bases = list(dict.fromkeys(local_base(m["model"]) for m in stash))
+        try:
+            rc, o, e = _run(["llm-combo", "plan", *bases], timeout=60)
+            ok, detail = rc == 0, _tail(o + e, 400)
+        except Refused as ex:
+            ok, detail = None, f"not checked: {ex}"
+        out += [{"role": m["role"], "model": m["model"], "feasible": ok, "detail": detail} for m in stash]
     return out
 
 
@@ -475,7 +494,7 @@ def resolve_repo(repo_id, policy: dict | None = None) -> dict:
         return same[0]
     if len(same) > 1:
         raise Refused(f"repo {rid!r} is ambiguous: {', '.join(r['id'] for r in same)}; ask the owner which one")
-    raise Refused(f"no repo {rid!r} under {repos_root(policy)}; call `repos` for the list")
+    raise Refused(f"no repo {rid!r} under {shown(repos_root(policy))}; call `repos` for the list")
 
 
 def branch_exists(repo: dict, branch: str) -> bool:
@@ -495,6 +514,27 @@ def _json_cli(argv: list[str], what: str):
         raise Refused(f"{what} did not return JSON")
 
 
+BRANCH_RE = re.compile(r"^[\w][\w./@+-]{0,99}$")
+STATUSES = ("active", "done", "gone")
+
+
+def _match(rx, v):
+    """A board field an agent can write, kept only if it has the shape it must have; else None."""
+    return v if isinstance(v, str) and rx.match(v) else None
+
+
+def _agent_name(v) -> str:
+    return v if isinstance(v, str) and NAME_RE.match(v) else "(invalid name)"
+
+
+def _kind(v):
+    return v if v in KIND_RANK else None
+
+
+def _status(v):
+    return v if v in STATUSES else None
+
+
 def board_data(repo: dict | None, include_done: bool, policy: dict | None = None) -> dict:
     """The work board as data: tasks (with holds) and notes, every text field scrubbed and capped."""
     argv = ["herdr-board", "list", "--json"] + (["--repo", repo["path"]] if repo else []) + \
@@ -509,40 +549,43 @@ def board_data(repo: dict | None, include_done: bool, policy: dict | None = None
     def t(v, n):
         return data_text(str(v or ""), n, policy=policy, repos=repos)
 
-    tasks = [{"agent": str(x.get("agent", "")), "kind": x.get("kind"), "status": x.get("status"),
-              "team": x.get("team"), "role": x.get("role"), "branch": x.get("branch"),
+    tasks = [{"agent": _agent_name(x.get("agent")), "kind": _kind(x.get("kind")), "status": _status(x.get("status")),
+              "team": _match(NAME_RE, x.get("team")), "role": _match(ROLE_RE, x.get("role")),
+              "branch": _match(BRANCH_RE, x.get("branch")),
               "repo": ids.get(x.get("repo"), t(x.get("repo"), 120)),
               "task": t(x.get("task"), 300), "summary": t(x.get("summary"), 300),
               "holds": [t(h, 160) for h in (x.get("holds") or [])][:20],
               "age_s": int(now() - x["started"]) if isinstance(x.get("started"), (int, float)) else None}
              for x in raw.get("tasks", []) if isinstance(x, dict)]
-    notes = [{"agent": str(n.get("agent", "")), "text": t(n.get("text"), 300),
+    notes = [{"agent": _agent_name(n.get("agent")), "text": t(n.get("text"), 300),
               "age_s": int(now() - n["at"]) if isinstance(n.get("at"), (int, float)) else None}
              for n in raw.get("notes", []) if isinstance(n, dict)][:15]
     while len(json.dumps(tasks + notes)) > TEXT_CAP and (notes or len(tasks) > 1):
-        (notes or tasks).pop()
+        (notes or tasks).pop(0)  # the board lists oldest first: keep the newest
     return {"tasks": tasks, "notes": notes, "note": DATA_NOTE}
 
 
-SIMILAR_RE = re.compile(r"^- (\S+) \(([^,)]*), ([^,)]*), (\d+)% overlap\): (.*)$")
-
-
 def dedupe_check(repo: dict, task: str) -> list[dict]:
-    """Similar live work, per `herdr-board check` (exit 3 = found; it has no JSON form). Any other failure is a
-    refusal: not being able to check must never read as 'nothing similar'."""
-    rc, out, err = _run(["herdr-board", "check", "--repo", repo["path"], "--task", task], timeout=30)
-    if rc == 0:
-        return []
-    if rc != 3:
+    """Similar live work, per `herdr-board check --json` (exit 3 = found). Any other failure, or an answer that
+    is not the expected JSON, is a refusal: not being able to check must never read as 'nothing similar'."""
+    rc, out, err = _run(["herdr-board", "check", "--json", "--repo", repo["path"], "--task", task], timeout=30)
+    if rc not in (0, 3):
         raise Refused(f"the duplicate-work check failed (exit {rc}): {_tail(err or out, 300)}")
+    try:
+        data = json.loads(out)
+    except ValueError:
+        raise Refused("the duplicate-work check did not return JSON")
+    if not isinstance(data, list) or (rc == 3 and not data):
+        raise Refused("the duplicate-work check returned an unexpected answer")
     hits = []
-    for line in out.splitlines():
-        m = SIMILAR_RE.match(line.strip())
-        if m:
-            hits.append({"agent": m.group(1), "kind": m.group(2), "age": m.group(3), "overlap_pct": int(m.group(4)),
-                         "task": data_text(m.group(5), 300)})
-    if not hits:  # exit 3 but nothing parseable: still similar work, just not itemised
-        hits.append({"agent": None, "kind": None, "age": None, "overlap_pct": None, "task": _tail(out, 300)})
+    for h in data if isinstance(data, list) else []:
+        if isinstance(h, dict):
+            ov = h.get("overlap")
+            hits.append({"agent": _agent_name(h.get("agent")), "kind": _kind(h.get("kind")),
+                         "overlap_pct": int(ov * 100) if isinstance(ov, (int, float)) else None,
+                         "task": data_text(str(h.get("task") or ""), 300)})
+    if rc == 3 and not hits:
+        raise Refused("the duplicate-work check returned an unexpected answer")
     return hits
 
 
@@ -626,6 +669,10 @@ def check_limits(policy: dict, new_agents: int) -> None:
     lim = policy["limits"]
     live = {a["name"] for a in live_agents()}
     mine = launched_agents() & live
+    for team in {a.get("team") for a in registry().get("agents", []) if isinstance(a, dict)} - {None}:
+        st = team_status(team)  # members still waiting will start, so they count against the cap too
+        if st and st.get("status") == "running":
+            mine |= {str(m.get("agent")) for m in st["members"] if isinstance(m, dict) and m.get("state") == "pending"}
     if len(mine) + new_agents > lim["max_live_agents"]:
         raise Refused(f"{len(mine)} plugin-launched agents are live and this launch adds {new_agents}; the limit is "
                       f"{lim['max_live_agents']} (limits.max_live_agents). Wait for some to finish, or `kill` one.")
@@ -653,17 +700,39 @@ def validate_hints(hints) -> dict:
     return h
 
 
+OBJECT_NEXT = {"for", "to", "in", "of", "on", "about", "from", "at", "across", "so", "that", "which", "a", "an", "the",
+               "this", "these", "those", "my", "our", "all", "some", "every", "each", "any"}
+OBJECT_PREV_BAD = {"with", "and", "also", "plus", "including", "then", "too", "without", "but", "or", "after", "before"}
+
+
+def object_hits(patterns: list[str], task: str) -> list[str]:
+    """Small/mechanical words that are what the task is ABOUT: within its first words, not introduced by
+    "with/and/also", and not the first half of a compound ("comment system", "test harness" is a feature, "docs
+    for X" and "tests for X" are the job). "add rate limiting, with tests" is a feature; "write unit tests for X" is not."""
+    words = [w.strip(".,;:!?()\"'`") for w in task.split()]
+    out = set()
+    for i, w in enumerate(words[:MAIN_OBJECT_WORDS]):
+        if not w or not any(re.fullmatch(rf"(?:{p})", w, re.I) for p in patterns):
+            continue
+        prev = words[i - 1].lower() if i else ""
+        nxt = words[i + 1].lower() if i + 1 < len(words) else ""
+        ended = i + 1 >= len(words) or task.split()[i][-1:] in ".,;:!?"
+        if prev in OBJECT_PREV_BAD or not (ended or nxt in OBJECT_NEXT):
+            continue
+        out.add(w.lower())
+    return sorted(out)
+
+
 def classify(task: str, hints: dict, policy: dict) -> dict:
     """Deterministic size / risk / want from the hints, else from keywords and length. A hint always wins."""
     kw = policy["keywords"]
     why: list[str] = []
-    lead = " ".join(task.split()[:MAIN_OBJECT_WORDS])
 
     def hits(group: str, text: str = task) -> list[str]:
         return sorted({h.lower() for h in _any(kw[group], text)})
 
-    risk_hits, small_hits, large_hits = hits("high_risk"), hits("small"), hits("large")
-    mech_hits = hits("mechanical", lead)  # only a mechanical word that is the job counts
+    risk_hits, large_hits = hits("high_risk"), hits("large")
+    small_hits, mech_hits = object_hits(kw["small"], task), object_hits(kw["mechanical"], task)
     if hints.get("risk"):
         risk = hints["risk"]
         why.append(f"risk={risk} (hint)")
@@ -979,7 +1048,7 @@ def launch(*, task, repo_id, name=None, hints: dict | None = None, members: list
         res = _launch_team(base, template, repo, task, members, allow_overlap, accept_trust)
     else:
         _launch_one(base, members[0], repo, task, allow_overlap, accept_trust)
-        res = {"started": [base], "waiting": [], "failed": [], "partial": False, "errors": [],
+        res = {"started": [base], "waiting": [], "failed": [], "not_started": [], "partial": False, "errors": [],
                "members": [{"role": members[0]["role"], "kind": members[0]["kind"], "model": members[0]["model"],
                             "after": [], "agent": base, "state": "started"}]}
     live = res["started"] + [w["agent"] for w in res["waiting"]]
@@ -992,7 +1061,7 @@ def launch(*, task, repo_id, name=None, hints: dict | None = None, members: list
             "agents": _status_rows(res["started"]), "gpu": gpu, "overlap_check": overlap,
             "opus_roles": opus_roles, "opus_reason": opus_reason.strip()[:300] if opus_roles else None,
             "accept_trust": bool(accept_trust), "warnings": warnings + drift,
-            "notify": arm_notifier(base, live, team=base if mode == "team" else None)}
+            "notify": arm_notifier(base, live, team=base if res["waiting"] else None)}
 
 
 def member_spec(m: dict) -> str:
@@ -1034,7 +1103,8 @@ def _launch_team(base: str, template: str, repo: dict, task: str, members: list[
     if not st:
         why = "timed out" if timed_out else f"could not start {base} (exit {rc})"
         raise Refused(f"herdr-team {why}: {_tail(err + out)} Check `herdr-team status {base}`.")
-    started, waiting, failed, ms = [], [], [], []
+    unit_gone = st.get("status") in ("failed", "stopped") or ((timed_out or rc != 0) and not _unit_active(base))
+    started, waiting, failed, not_started, ms = [], [], [], [], []
     for m in st["members"]:
         state = m.get("state")
         agent = str(m.get("agent") or f"{base}-{m.get('role')}")
@@ -1042,13 +1112,16 @@ def _launch_team(base: str, template: str, repo: dict, task: str, members: list[
                    "agent": agent, "state": state})
         if state == "started":
             started.append(agent)
+        elif state == "pending" and unit_gone:
+            not_started.append(agent)  # nothing is left running that would start it
         elif state == "pending":
             waiting.append({"agent": agent, "role": m.get("role"),
                             "why": f"after {', '.join(m.get('after') or [])}" if m.get("after") else "waiting for the GPU"})
         elif state in ("failed", "cancelled"):
             failed.append(agent)
     if not started and not waiting:
-        raise Refused(f"herdr-team started nothing for {base} (exit {rc}): {_tail(err + out)}")
+        raise Refused(f"herdr-team started nothing for {base} (team status {st.get('status')}, exit {rc}): "
+                      f"{_tail(err + out)}")
     errors = []
     if timed_out:
         errors.append(f"herdr-team start timed out; members are still being started: `herdr-team status {base}`")
@@ -1056,8 +1129,18 @@ def _launch_team(base: str, template: str, repo: dict, task: str, members: list[
         errors.append(f"herdr-team exited {rc} after starting some members: {_tail(err + out, 400)}")
     if failed:
         errors.append(f"did not start: {', '.join(failed)}")
-    return {"started": started, "waiting": waiting, "failed": failed, "partial": bool(errors), "errors": errors,
-            "members": ms}
+    if not_started:
+        errors.append(f"will NOT start (no watcher is left to start them): {', '.join(not_started)}")
+    return {"started": started, "waiting": waiting, "failed": failed, "not_started": not_started,
+            "partial": bool(errors), "errors": errors, "members": ms}
+
+
+def _unit_active(base: str) -> bool:
+    """Is the herdr-team watcher unit for this team running? Unknown (no systemctl) counts as not running."""
+    try:
+        return _run(["systemctl", "--user", "is-active", f"herdr-team-{base}"], timeout=15)[0] == 0
+    except Refused:
+        return False
 
 
 def _status_rows(names: list[str]) -> list[dict]:
@@ -1077,8 +1160,8 @@ def arm_notifier(base: str, agents: list[str], team: str | None) -> dict:
     try:
         _run(["systemctl", "--user", "reset-failed", unit], timeout=15)
         argv = ["systemd-run", "--user", "--collect", f"--unit={unit}", f"--setenv=PATH={_env()['PATH']}"]
-        if _env().get("HERDR_BOARD_DB"):  # the watcher must read the same board the launch wrote to
-            argv.append(f"--setenv=HERDR_BOARD_DB={_env()['HERDR_BOARD_DB']}")
+        if os.environ.get("HERDR_BOARD_DB"):  # passed explicitly: the watcher reads the board the launch wrote to
+            argv.append(f"--setenv=HERDR_BOARD_DB={os.environ['HERDR_BOARD_DB']}")
         argv += [sys.executable, "-I", str(script), "watch", "--label", base]
         argv += ["--team", team] if team else ["--agents", ",".join(agents)]
         rc, out, err = _run(argv, timeout=30)
@@ -1168,9 +1251,48 @@ def _digest(fields: dict) -> str:
     return hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
-def describe_call(action: str, params: dict) -> tuple[str, str]:
-    """(what the owner is shown, digest of exactly the fields that matter). Raises Refused when the call is
-    invalid; the handler then refuses it too, so nothing runs unapproved."""
+CARD_BUDGET = 470  # Telegram's approval card keeps 500 escaped characters of reason (_EA_REASON_BUDGET)
+
+
+def _elen(text: str) -> int:
+    return len(html.escape(text))
+
+
+def _short_model(model: str) -> str:
+    return model.split("/", 1)[-1][:22]
+
+
+def _role_lines(roles: list, full: bool) -> list[str]:
+    return [f"- {r}: {k}/{(m.split('/', 1)[-1] if full else _short_model(m))}" + (f" after {','.join(a)}" if a else "")
+            for r, k, m, a in roles]
+
+
+def _card(head: list[str], label: str, text: str, ref: str, budget: int | None) -> tuple[str, str | None]:
+    """The approval card: `head` lines first (what the owner must see before the text), then the text. With a
+    budget (Telegram) the text is shown as far as it fits; if it does not fit whole, the second return value is
+    the full text, which the caller sends to the owner as its own message, and the card says so."""
+    one = " ".join(text.split())
+    if budget is None:
+        return "\n".join(head + [f"{label} ({len(text)} chars): {text}"]), None
+    fixed = "\n".join(head)
+    if _elen(fixed) > budget - 60:
+        raise Refused("this plan has too many or too long parts to show on one approval card; use fewer roles")
+    full_line = f"{label} ({len(text)} chars): {one}"
+    if "\n" not in text.strip() and _elen(fixed + "\n" + full_line) <= budget:
+        return fixed + "\n" + full_line, None
+    k = len(one)
+    while k > 0:
+        line = f"{label} ({len(text)} chars, start shown; FULL TEXT sent to you as its own message, ref {ref}): {one[:k]}..."
+        if _elen(fixed + "\n" + line) <= budget:
+            break
+        k -= 10
+    return fixed + "\n" + line, text
+
+
+def describe_call(action: str, params: dict, budget: int | None = None) -> tuple[str, str, str | None]:
+    """(the card the owner is shown, digest of exactly the fields that matter, full text to send them separately
+    or None). The flags, Opus roles and reason and the repo come first. Raises Refused when the call is invalid;
+    the handler then refuses it too, so nothing runs unapproved."""
     if action == "launch":
         pl = plan_launch(task=params.get("task"), repo_id=params.get("repo"), hints=params.get("hints"),
                          members=params.get("members"), opus_reason=params.get("opus_reason"))
@@ -1179,26 +1301,29 @@ def describe_call(action: str, params: dict) -> tuple[str, str]:
                   "accept_trust": params.get("accept_trust") is True, "allow_overlap": params.get("allow_overlap") is True,
                   "opus_reason": (params.get("opus_reason") or "").strip() if pl["opus_roles"] else "",
                   "name": params.get("name") or ""}
-        lines = [f"Start coding agents in {fields['repo']} (name: {fields['name'] or 'chosen automatically'}):"]
-        lines += [f"- {r}: {k} {m}" + (f" (after {', '.join(a)})" if a else "") for r, k, m, a in roles]
-        lines.append(f"Task: {pl['task'][:300]}{' ...' if len(pl['task']) > 300 else ''}")
-        lines.append(f"Opus roles: {', '.join(pl['opus_roles']) or 'none'}" +
-                     (f"; reason: {fields['opus_reason']}" if fields["opus_reason"] else ""))
-        lines.append(f"Allow work that overlaps a live agent: {'YES' if fields['allow_overlap'] else 'no'}")
-        lines.append(f"Auto-answer Claude Code's folder-trust prompt: {'YES' if fields['accept_trust'] else 'no'}")
-        return "\n".join(lines), _digest(fields)
+        digest = _digest(fields)
+        head = [f"LAUNCH in {fields['repo']}",
+                f"Trust prompt auto-answered: {'YES' if fields['accept_trust'] else 'no'}. "
+                f"Overlap allowed: {'YES' if fields['allow_overlap'] else 'no'}.",
+                f"Opus: {', '.join(pl['opus_roles']) or 'none'}" + (f" ({fields['opus_reason']})" if fields["opus_reason"] else "")]
+        full = _role_lines(roles, True)  # whole model ids when they fit, else shortened ones
+        if budget is not None and _elen("\n".join(head + full)) > budget - 130:
+            full = _role_lines(roles, False)
+        card, extra = _card(head + full, "Task", pl["task"], digest[:6], budget)
+        return card, digest, (f"Full task for the herdr approval {digest[:6]} ({fields['repo']}):\n{pl['task']}" if extra else None)
     if action == "send":
         agent, text = check_name(params.get("agent"), "agent"), check_text(params.get("text"), "text")
-        return (f"Send a request to the live agent {agent}:\n{text[:300]}{' ...' if len(text) > 300 else ''}",
-                _digest({"action": action, "agent": agent, "text": text}))
+        digest = _digest({"action": action, "agent": agent, "text": text})
+        card, extra = _card([f"SEND to the live agent {agent}"], "Text", text, digest[:6], budget)
+        return card, digest, (f"Full text for the herdr approval {digest[:6]} (to {agent}):\n{text}" if extra else None)
     if action == "read":
         agent = check_name(params.get("agent"), "agent")
-        return f"Read the last lines of {agent}'s terminal", _digest({"action": action, "agent": agent,
-                                                                    "lines": params.get("lines", 80)})
+        return (f"READ the last lines of {agent}'s terminal",
+                _digest({"action": action, "agent": agent, "lines": params.get("lines", 80)}), None)
     if action == "stop":
         team = check_name(params.get("team"), "team")
-        return f"Stop team {team} (cancels roles that have not started)", _digest({"action": action, "team": team})
+        return f"STOP team {team} (cancels roles that have not started)", _digest({"action": action, "team": team}), None
     if action == "kill":
         agent = check_name(params.get("agent"), "agent")
-        return f"Kill the running agent {agent} (closes its terminal pane)", _digest({"action": action, "agent": agent})
+        return f"KILL the running agent {agent} (closes its terminal pane)", _digest({"action": action, "agent": agent}), None
     raise Refused(f"{action} needs no approval")

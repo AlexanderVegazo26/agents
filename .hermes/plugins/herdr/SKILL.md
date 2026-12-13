@@ -24,18 +24,20 @@ in its own git worktree, and keep running when nobody is connected.
 4. **Say what you are about to do** in one short message: the members (role, agent kind, model), why in a few
    words, the Opus reason if any, and which local roles will wait for the GPU. Mention a warning from `route`
    only if it changes the decision (same-model review, high risk without a reviewer). The owner then gets an
-   Approve/Deny prompt from Hermes showing the repo, roles, the start of the task, Opus roles and the
-   `allow_overlap` and `accept_trust` flags; that tap is the authorisation, not your message. Do not set
+   Approve/Deny prompt from Hermes showing the repo, the `accept_trust` and `allow_overlap` flags, the Opus
+   roles and reason, the roles and the task (a long task arrives as its own Telegram message first); that tap
+   is the authorisation, not your message, and it is asked again for every call. Do not set
    `accept_trust` or `allow_overlap` unless the owner asked for it.
 5. **Launch.** `herdr(action="launch", ...)` with the **same** `repo`, `task` and `hints` as `route`, plus
-   `opus_reason` when the plan has Opus, plus `name` if the owner gave one. The result lists the agents started,
+   `opus_reason` when the plan has Opus (a short real sentence: at least three words, at most 120 characters), plus `name` if the owner gave one. The result lists the agents started,
    the overlap check, and whether the finish notice is armed. A team can come back `partial`: some roles
-   started and some did not, or the start timed out. Report exactly that and point the owner at
-   `herdr-team status <name>`; do not retry blindly.
+   started and some did not, or the start timed out. `not_started` lists roles that will never start (the
+   team failed or its watcher is gone): tell the owner, do not call them waiting. Report exactly that and
+   point the owner at `herdr-team status <name>`; do not retry blindly.
 6. **Teams.** A plan with several roles runs as one team: independent roles start at once, and dependent ones
    (the reviewer, the judge) start by themselves when the roles they wait for are done. Every role is pinned to
    a model, so nothing runs on a tool's own default.
-   **Cloud models never wait for the local GPU.** If a local role does not fit the GPU right now, `route`
+   **Cloud models never wait for the local GPU.** If the plan's local models do not fit the GPU together right now, `route`
    and `launch` say so (`waiting_for_gpu`) and the cloud roles start anyway; the local role starts when the
    GPU frees (up to 30 minutes). Report those roles as waiting, never as started. Only a single local-only
    launch is refused for it. Never hold a plan back for the GPU yourself.
