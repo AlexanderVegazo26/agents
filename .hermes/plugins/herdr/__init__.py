@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -183,7 +184,7 @@ def _send_full_text(text: str, user: str) -> str:
     if not tg.is_file():
         return "the full text could not be sent to you (tg_send.py is missing)"
     try:
-        rc, _out, _err = core._run([sys.executable, str(tg), "message", text, "--chat", user], timeout=45)
+        rc, _out, _err = core._run([sys.executable, str(tg), "message", text, "--chat", user], timeout=20)  # the hook has 30 s
     except core.Refused as e:
         return f"the full text could not be sent to you ({e})"
     return "" if rc == 0 else f"the full text could not be sent to you (exit {rc})"
@@ -202,7 +203,8 @@ def _on_pre_tool_call(tool_name: str = "", args=None, tool_call_id: str = "", **
         return {"action": "block", "message": f"BLOCKED: {problem}"}
     user = _telegram_user()
     try:
-        shown, digest, extra = core.describe_call(action, params, budget=core.CARD_BUDGET if user else None)
+        shown, digest, extra = core.describe_call(
+            action, params, budget=core.Budget("tg", core.CARD_BUDGET) if user else core.panel_budget())
     except core.Refused as e:
         return {"action": "block", "message": f"BLOCKED: {e}"}
     except Exception as e:  # noqa: BLE001
@@ -210,7 +212,9 @@ def _on_pre_tool_call(tool_name: str = "", args=None, tool_call_id: str = "", **
     if extra and (why := _send_full_text(extra, user)):
         return {"action": "block", "message": f"BLOCKED: {why}. Shorten the text and retry."}
     # The tool_call_id makes the key unique to THIS call: "Session" or "Always" can never match a later one.
-    return {"action": "approve", "rule_key": f"herdr:{action}:{digest}:{tool_call_id or uuid.uuid4().hex}", "message": shown}
+    # Always unique: tool-call ids are not (they can repeat after a history reset), so a uuid is added to them.
+    cid = re.sub(r"[^A-Za-z0-9_-]", "", str(tool_call_id))[:64]
+    return {"action": "approve", "rule_key": f"herdr:{action}:{digest}:{cid}:{uuid.uuid4().hex}", "message": shown}
 
 
 # ------------------------------------------------------------------------------------------------ handler
@@ -278,7 +282,11 @@ def register(ctx) -> None:
         create_custom_toolset("herdr", "Route and run coding agents in Herdr (owner sessions only)", tools=["herdr"])
     except Exception:  # an older Hermes without it: the plugin's own delegated-child refusal still holds
         pass
-    ctx.register_tool(name="herdr", toolset=TOOLSET, schema=SCHEMA, handler=_handle, check_fn=_available, emoji="🛰️")
+    kw = dict(name="herdr", toolset=TOOLSET, schema=SCHEMA, handler=_handle, check_fn=_available, emoji="🛰️")
+    try:  # on only where the owner can answer the approval prompt, until they choose otherwise in `hermes tools`
+        ctx.register_tool(**kw, default_platforms=("cli", "telegram"))
+    except TypeError:  # a Hermes without default_platforms
+        ctx.register_tool(**kw)
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
     ctx.register_skill("herdr", HERE / "SKILL.md",
                        description="Route coding agents in Herdr: route first, send to a live agent instead of "

@@ -25,7 +25,8 @@ in its own git worktree, and keep running when nobody is connected.
    words, the Opus reason if any, and which local roles will wait for the GPU. Mention a warning from `route`
    only if it changes the decision (same-model review, high risk without a reviewer). The owner then gets an
    Approve/Deny prompt from Hermes showing the repo, the `accept_trust` and `allow_overlap` flags, the Opus
-   roles and reason, the roles and the task (a long task arrives as its own Telegram message first); that tap
+   roles and reason, the roles and the task (on Telegram a long task arrives as its own message first; in a terminal a task that
+   does not fit the approval panel is refused, so keep tasks short there); that tap
    is the authorisation, not your message, and it is asked again for every call. Do not set
    `accept_trust` or `allow_overlap` unless the owner asked for it.
 5. **Launch.** `herdr(action="launch", ...)` with the **same** `repo`, `task` and `hints` as `route`, plus

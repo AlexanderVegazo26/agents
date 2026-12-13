@@ -18,10 +18,14 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import textwrap
 import time
+import unicodedata
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -29,8 +33,43 @@ ROLE_RE = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
 MODEL_RE = re.compile(r"^[\w.\-]+/[\w.\-@:]+$")  # provider/id, as herdr-run and pi spell them
 PANE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}$")  # never starts with - (an option)
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-# C0 controls except \t and \n, DEL and C1, line/paragraph separators, bidi controls, zero-width characters
-CTRL_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff]")
+# C0 controls except \t and \n, DEL and C1, line/paragraph separators, bidi controls, zero-width characters (the
+# joiners U+200C/U+200D are handled by find_hidden: they are allowed between two visible characters, for emoji)
+CTRL_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff]")
+JOINERS = "\u200c\u200d"
+# fillers and marks that draw nothing, beyond what the Unicode categories below catch
+HIDDEN_EXTRA = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
+
+
+def hidden_kind(ch: str) -> str | None:
+    """Why a character must not be in text the owner reads and approves, or None. Newline and tab are fine.
+    Telegram and terminals draw none of these, so an instruction can hide behind them."""
+    if ch in "\n\t":
+        return None
+    o = ord(ch)
+    if CTRL_RE.match(ch):
+        return "control"
+    if (ch in HIDDEN_EXTRA or 0xFE00 <= o <= 0xFE0F or 0xE0100 <= o <= 0xE01EF or 0xE0000 <= o <= 0xE007F
+            or unicodedata.category(ch) in ("Cf", "Co", "Cn", "Cs")):
+        return "invisible"
+    return None
+
+
+def _visible(ch: str) -> bool:
+    return not ch.isspace() and ch not in JOINERS and hidden_kind(ch) is None
+
+
+def find_hidden(text: str, joiners: bool = True) -> str | None:
+    """A description of the first character in text that the owner could not see, or None. With `joiners`,
+    U+200C/U+200D pass when they sit between two visible characters (emoji sequences such as the technologist),
+    so a run of them can never be used as padding."""
+    for i, ch in enumerate(text):
+        if joiners and ch in JOINERS:
+            if 0 < i < len(text) - 1 and _visible(text[i - 1]) and _visible(text[i + 1]):
+                continue
+        if kind := hidden_kind(ch):
+            return f"{kind} character U+{ord(ch):04X} at position {i}"
+    return None
 CLAUDE_VIA_OTHER_RE = re.compile(r"claude|anthropic|opus|sonnet|haiku|fable", re.I)
 MIN_OPUS_REASON = 20
 MAX_REASON = 120  # short enough to be shown whole on the approval card
@@ -157,7 +196,7 @@ def _run(argv: list[str], timeout: int = 30) -> tuple[int, str, str]:
 # ----------------------------------------------------------------------------------- text: clean & redact
 
 SECRET_PATTERNS = [
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[^-]|-(?!-{4})){0,8000}(?:-----END [A-Z ]*PRIVATE KEY-----)?"),
     re.compile(r"(?im)^\s*authorization\s*:.*$"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"),
@@ -171,23 +210,72 @@ SECRET_PATTERNS = [
     re.compile(r"(?im)^\s*(?:set-)?cookie\s*:.*$"),
     re.compile(r"(?i)\bsshpass\s+-p\s*(?:'[^']*'|\"[^\"]*\"|\S+)"),
     re.compile(r"\b1//[A-Za-z0-9_-]{20,}"),  # google refresh token
-    re.compile(r"(?:[A-Za-z0-9+/=]{20,}\n)+\s*-----END [A-Z ]*PRIVATE KEY-----"),  # key body whose BEGIN line was cut off
-    re.compile(r"(?<![0-9a-fA-F])(?![0-9a-fA-F]{40}(?![0-9a-fA-F]))[0-9a-fA-F]{32,}(?![0-9a-fA-F])"),  # bare hex key (a git sha1 is exempt)
-    re.compile(r"(?<![A-Za-z0-9+/_-])(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*\d)"
-               r"[A-Za-z0-9+/_-]{40,}={0,2}"),  # long bare base64 key
+    re.compile(r"-----END [A-Z ]*PRIVATE KEY-----"),  # (its body, if the BEGIN line was cut off, is removed in redact)
 ]
-URL_PASSWORD = re.compile(r"(://[^\s:/@]+:)[^\s@/]+@")
-# KEY=VALUE / KEY: VALUE where the key names a secret (.env files, export lines, JSON-ish pairs)
-KEYED_SECRET = re.compile(r"""(?ix)\b([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|credential|private[_-]?key|[A-Za-z0-9]_key)
-                              [A-Za-z0-9_.-]*)(["']?\s*[=:]\s*["']?)([^\s"',;]{4,})""")
+URL_PASSWORD = re.compile(r"(://[^\s:/@]{1,100}:)[^\s@/]{1,200}@")
+BARE_HEX = re.compile(r"(?<![0-9a-fA-F/])[0-9a-fA-F]{32,}(?![0-9a-fA-F/])")  # a piece of a path is not a key
+DIGEST_BEFORE = re.compile(r"(?:sha(?:1|224|256|384|512)|md5|blake2b?|blake3):$", re.I)  # `sha256:<hex>` is a digest, not a key
+BARE_B64 = re.compile(r"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{40,}={0,2}")
+B64_LINE = re.compile(r"[A-Za-z0-9+/=]{20,}")
+KEY_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+# KEY=VALUE / KEY: VALUE where the key names a secret (.env files, export lines, JSON-ish pairs). Every part is
+# bounded, and a match can only start at the start of a token, so no input makes this slower than linear.
+_PAIR_TAIL = r"""[A-Za-z0-9_.-]{0,40})(["']?\s*[=:]\s*["']?)([^\s"',;]{4,})"""
+KEYED_SECRET = re.compile(r"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,40}"
+                          r"(?:api[_-]?key|secret|token|passw(?:or)?d|credential|private[_-]?key)" + _PAIR_TAIL)
+KEYED_GENERIC = re.compile(r"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,40}[A-Za-z0-9]_key" + _PAIR_TAIL)
+MAX_REDACT = 100_000  # characters looked at; the rest is cut, never passed through unscanned
+
+
+def _has_entropy(v: str) -> bool:
+    """A value that could be a key: letters and digits together, or long. `user_id` and `x` are not."""
+    return len(v) >= 20 or (any(c.isdigit() for c in v) and any(c.isalpha() for c in v))
+
+
+def _strip_key_bodies(text: str) -> str:
+    """The base64 body above an `-----END ... PRIVATE KEY-----` line whose BEGIN line is not in the text."""
+    out, pos = [], 0
+    for m in KEY_END.finditer(text):
+        start = m.start()
+        lines = text[max(pos, start - 12000):start].split("\n")
+        n = 0
+        while n < 120 and n < len(lines) - 1 and B64_LINE.fullmatch(lines[-2 - n].strip()):
+            n += 1
+        if n:
+            begin = start - len(lines[-1]) - sum(len(x) + 1 for x in lines[len(lines) - 1 - n:len(lines) - 1])
+            if begin >= pos:
+                out.append(text[pos:begin])
+                pos = start  # the body goes; the END line stays and is redacted below
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def redact(text: str) -> str:
     """Remove what looks like a secret from text that came out of an agent's terminal or notes."""
+    if len(text) > MAX_REDACT:
+        text = text[:MAX_REDACT] + "\n[...cut...]"
+    text = _strip_key_bodies(text)
     for pat in SECRET_PATTERNS:
         text = pat.sub("[redacted]", text)
     text = URL_PASSWORD.sub(lambda m: m.group(1) + "[redacted]@", text)
-    return KEYED_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[redacted]", text)
+
+    def hexkey(m):  # a git sha1 (exactly 40) and `sha256:<hex>` digests are not secrets
+        h = m.group(0)
+        if len(h) == 40 or DIGEST_BEFORE.search(text[max(0, m.start() - 8):m.start()]):
+            return h
+        return "[redacted]"
+
+    def b64key(m):  # a token with a slash is a path or a URL piece; a key mixes upper, lower and digits
+        t = m.group(0)
+        if "/" in t or not (any(c.isupper() for c in t) and any(c.islower() for c in t) and any(c.isdigit() for c in t)):
+            return t
+        return "[redacted]"
+
+    text = BARE_HEX.sub(hexkey, text)
+    text = BARE_B64.sub(b64key, text)
+    text = KEYED_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[redacted]", text)
+    return KEYED_GENERIC.sub(
+        lambda m: m.group(0) if not _has_entropy(m.group(3)) else f"{m.group(1)}{m.group(2)}[redacted]", text)
 
 
 def scrub(text: str, policy: dict | None = None, repos: list[dict] | None = None) -> str:
@@ -204,7 +292,7 @@ def scrub(text: str, policy: dict | None = None, repos: list[dict] | None = None
 
 def _clean(text: str, cap: int = TEXT_CAP, tail: bool = False) -> str:
     text = ANSI_RE.sub("", text).replace("\r", "")
-    text = "".join(c for c in text if not CTRL_RE.match(c))
+    text = "".join(c for c in text if hidden_kind(c) is None)
     if len(text.encode()) <= cap:
         return text
     b = text.encode()
@@ -215,6 +303,8 @@ def data_text(text: str, cap: int = TEXT_CAP, tail: bool = False, policy: dict |
               repos: list[dict] | None = None) -> str:
     """Text that an agent or a CLI produced, made safe to hand back: control characters out, host paths
     mapped to repo ids, secrets redacted, capped."""
+    window = cap * 8  # redact only what can survive the cap: the end of a screen, the start of a note
+    text = text[-window:] if tail else text[:window]
     return _clean(redact(scrub(ANSI_RE.sub("", text), policy, repos)), cap, tail)
 
 
@@ -226,8 +316,9 @@ def check_text(text, what: str, limit: int = MAX_TASK) -> str:
     """Free text from the model: non-empty, bounded, no C0 control characters other than newline and tab."""
     if not isinstance(text, str) or not text.strip():
         raise Refused(f"{what} is required")
-    if CTRL_RE.search(text):
-        raise Refused(f"{what} contains control, bidi or zero-width characters (only newline and tab are allowed)")
+    if bad := find_hidden(text):
+        raise Refused(f"{what} contains a forbidden character ({bad}): control, bidi, zero-width and other "
+                      "invisible characters are refused (only newline and tab are allowed)")
     if len(text) > limit:
         raise Refused(f"{what} must be at most {limit} characters")
     return text.strip()
@@ -359,7 +450,7 @@ def check_model(kind: str, model: str | None, policy: dict) -> None:
     if model is None or model == "":
         raise Refused(f"every role needs an explicit model ({kind} has none): an unpinned agent runs its tool's "
                       "configured default, which the ladder did not choose")
-    if not isinstance(model, str) or any(c.isspace() for c in model) or model.startswith("-") or CTRL_RE.search(model):
+    if not isinstance(model, str) or any(c.isspace() for c in model) or model.startswith("-") or find_hidden(model, joiners=False):
         raise Refused(f"bad model {model!r}")
     if kind != "claude" and CLAUDE_VIA_OTHER_RE.search(model):
         raise Refused(f"{kind} may not run {model}: Claude models run only as kind claude, never through another runtime")
@@ -396,6 +487,8 @@ def check_opus(members: list[dict], opus_reason) -> list[str]:
     """Opus only with an explicit reason. Returns the roles that use it."""
     roles = [m["role"] for m in members if is_opus(m)]
     if roles:
+        if isinstance(opus_reason, str) and any(c in "\n\r\t" for c in opus_reason):
+            raise Refused("opus_reason must be one line of plain text")
         words = re.findall(r"[^\W\d_]{2,}", opus_reason) if isinstance(opus_reason, str) else []
         if len(words) < 3 or sum(c.isalpha() for c in opus_reason) < MIN_OPUS_REASON:
             raise Refused(f"Opus requested for {', '.join(roles)} without a real opus_reason (at least 3 words and "
@@ -561,7 +654,7 @@ def board_data(repo: dict | None, include_done: bool, policy: dict | None = None
               "age_s": int(now() - n["at"]) if isinstance(n.get("at"), (int, float)) else None}
              for n in raw.get("notes", []) if isinstance(n, dict)][:15]
     while len(json.dumps(tasks + notes)) > TEXT_CAP and (notes or len(tasks) > 1):
-        (notes or tasks).pop(0)  # the board lists oldest first: keep the newest
+        notes.pop() if notes else tasks.pop(0)  # notes drop from the end; tasks list oldest first: keep the newest
     return {"tasks": tasks, "notes": notes, "note": DATA_NOTE}
 
 
@@ -669,7 +762,16 @@ def check_limits(policy: dict, new_agents: int) -> None:
     lim = policy["limits"]
     live = {a["name"] for a in live_agents()}
     mine = launched_agents() & live
-    for team in {a.get("team") for a in registry().get("agents", []) if isinstance(a, dict)} - {None}:
+    recent_teams: dict[str, tuple[float, bool]] = {}  # team -> (newest registration, has a live member)
+    for a in registry().get("agents", []):
+        if isinstance(a, dict) and a.get("team"):
+            at, was_live = recent_teams.get(a["team"], (0.0, False))
+            recent_teams[a["team"]] = (max(at, a.get("at") or 0), was_live or a.get("agent") in live)
+    # Only teams that can still have members to start are asked: one with a live member, or registered in the last
+    # day (a waiting role starts within the watcher's window). A finished team costs no call.
+    for team, (at, was_live) in sorted(recent_teams.items(), key=lambda kv: -kv[1][0])[:10]:
+        if not (was_live or at > now() - 86400):
+            continue
         st = team_status(team)  # members still waiting will start, so they count against the cap too
         if st and st.get("status") == "running":
             mine |= {str(m.get("agent")) for m in st["members"] if isinstance(m, dict) and m.get("state") == "pending"}
@@ -956,7 +1058,7 @@ def _normalize_members(members) -> list[dict]:
         if not isinstance(after, list) or not all(isinstance(a, str) for a in after):
             raise Refused("after must be a list of role names")
         for field in ("kind", "model"):
-            if raw.get(field) is not None and (not isinstance(raw[field], str) or CTRL_RE.search(raw[field])):
+            if raw.get(field) is not None and (not isinstance(raw[field], str) or find_hidden(raw[field], joiners=False)):
                 raise Refused(f"member {field} must be a plain string")
         out.append({"role": role, "kind": raw.get("kind"), "model": raw.get("model"), "after": list(after),
                     "reason": "explicit member given by the caller"})
@@ -1124,7 +1226,7 @@ def _launch_team(base: str, template: str, repo: dict, task: str, members: list[
                       f"{_tail(err + out)}")
     errors = []
     if timed_out:
-        errors.append(f"herdr-team start timed out; members are still being started: `herdr-team status {base}`")
+        errors.append(f"herdr-team start timed out; more roles may still appear: check `herdr-team status {base}`")
     elif rc != 0:
         errors.append(f"herdr-team exited {rc} after starting some members: {_tail(err + out, 400)}")
     if failed:
@@ -1160,8 +1262,6 @@ def arm_notifier(base: str, agents: list[str], team: str | None) -> dict:
     try:
         _run(["systemctl", "--user", "reset-failed", unit], timeout=15)
         argv = ["systemd-run", "--user", "--collect", f"--unit={unit}", f"--setenv=PATH={_env()['PATH']}"]
-        if os.environ.get("HERDR_BOARD_DB"):  # passed explicitly: the watcher reads the board the launch wrote to
-            argv.append(f"--setenv=HERDR_BOARD_DB={os.environ['HERDR_BOARD_DB']}")
         argv += [sys.executable, "-I", str(script), "watch", "--label", base]
         argv += ["--team", team] if team else ["--agents", ",".join(agents)]
         rc, out, err = _run(argv, timeout=30)
@@ -1252,44 +1352,101 @@ def _digest(fields: dict) -> str:
 
 
 CARD_BUDGET = 470  # Telegram's approval card keeps 500 escaped characters of reason (_EA_REASON_BUDGET)
+PANEL_COLS = 40  # the terminal panel's text is at least 44 cells wide; wrapped here with a margin
+FULL_MESSAGE_CAP = 4096  # one Telegram message is 4096 UTF-16 units (tg_send sends plain text)
+
+
+class Budget(NamedTuple):
+    """What an approval surface can show: "tg" = escaped UTF-16 units (Telegram counts units, not characters),
+    "panel" = rows of PANEL_COLS cells (the terminal panel keeps at most 10 and clips the rest)."""
+    kind: str
+    limit: int
+
+
+def _u16(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def _elen(text: str) -> int:
-    return len(html.escape(text))
+    return _u16(html.escape(text))
 
 
-def _short_model(model: str) -> str:
-    return model.split("/", 1)[-1][:22]
+def _cells(ch: str) -> int:
+    return 2 if unicodedata.east_asian_width(ch) in "WF" or ord(ch) > 0xFFFF else 1
 
 
-def _role_lines(roles: list, full: bool) -> list[str]:
-    return [f"- {r}: {k}/{(m.split('/', 1)[-1] if full else _short_model(m))}" + (f" after {','.join(a)}" if a else "")
-            for r, k, m, a in roles]
+def _rows(text: str) -> int:
+    n = 0
+    for line in text.split("\n"):
+        wide = sum(_cells(c) for c in line)
+        w = len(textwrap.wrap(line, PANEL_COLS, replace_whitespace=False, drop_whitespace=False)) or 1
+        n += max(w, -(-wide // PANEL_COLS) + (1 if wide > len(line) else 0))
+    return n
 
 
-def _card(head: list[str], label: str, text: str, ref: str, budget: int | None) -> tuple[str, str | None]:
+def _measure(b: Budget, text: str) -> int:
+    return _elen(text) if b.kind == "tg" else _rows(text)
+
+
+def panel_budget() -> Budget:
+    """Rows the classic CLI approval panel can show of the description: its height less its own chrome (title,
+    command, four choices, borders, the rows under it), at most 10. Read from this process's terminal."""
+    lines = shutil.get_terminal_size((80, 24)).lines
+    return Budget("panel", max(0, min(10, lines - 17)))
+
+
+def _role_lines(roles: list) -> list[str]:
+    return [f"- {r}: {k}/{m}" + (f" after {','.join(a)}" if a else "") for r, k, m, a in roles]
+
+
+def _too_big(budget: Budget) -> Refused:
+    if budget.kind == "tg":
+        return Refused("this plan has too many or too long parts to show on one approval card; use fewer roles")
+    return Refused(f"too long to approve here (this approval panel shows {budget.limit} short rows): shorten it, "
+                   "or ask from Telegram or the TUI")
+
+
+def _card(head: list[str], label: str, text: str, ref: str, budget: Budget | None) -> tuple[str, str | None]:
     """The approval card: `head` lines first (what the owner must see before the text), then the text. With a
-    budget (Telegram) the text is shown as far as it fits; if it does not fit whole, the second return value is
-    the full text, which the caller sends to the owner as its own message, and the card says so."""
+    budget the card never exceeds it. On Telegram a text that does not fit whole is shown as far as it fits and
+    the second return value is the full text, which the caller sends to the owner as its own message; on a
+    terminal panel there is no second channel, so a text that does not fit is refused."""
     one = " ".join(text.split())
     if budget is None:
         return "\n".join(head + [f"{label} ({len(text)} chars): {text}"]), None
     fixed = "\n".join(head)
-    if _elen(fixed) > budget - 60:
-        raise Refused("this plan has too many or too long parts to show on one approval card; use fewer roles")
     full_line = f"{label} ({len(text)} chars): {one}"
-    if "\n" not in text.strip() and _elen(fixed + "\n" + full_line) <= budget:
+    if (budget.kind == "panel" or "\n" not in text.strip()) and _measure(budget, fixed + "\n" + full_line) <= budget.limit:
         return fixed + "\n" + full_line, None
-    k = len(one)
-    while k > 0:
-        line = f"{label} ({len(text)} chars, start shown; FULL TEXT sent to you as its own message, ref {ref}): {one[:k]}..."
-        if _elen(fixed + "\n" + line) <= budget:
-            break
-        k -= 10
-    return fixed + "\n" + line, text
+    if budget.kind != "tg":
+        raise _too_big(budget)
+
+    def line(k: int) -> str:
+        return f"{label} ({len(text)} chars, start shown; FULL TEXT sent to you as its own message, ref {ref}): {one[:k]}..."
+
+    if _measure(budget, fixed + "\n" + line(0)) > budget.limit:
+        raise _too_big(budget)
+    lo, hi = 0, len(one)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _measure(budget, fixed + "\n" + line(mid)) <= budget.limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    return fixed + "\n" + line(lo), text
 
 
-def describe_call(action: str, params: dict, budget: int | None = None) -> tuple[str, str, str | None]:
+def _full_message(extra: str | None, prefix: str) -> str | None:
+    if extra is None:
+        return None
+    msg = prefix + extra
+    if _u16(msg) > FULL_MESSAGE_CAP:
+        raise Refused("this text is too long to send you whole as one Telegram message (it counts emoji and "
+                      "other characters outside the basic plane double); shorten it")
+    return msg
+
+
+def describe_call(action: str, params: dict, budget: Budget | None = None) -> tuple[str, str, str | None]:
     """(the card the owner is shown, digest of exactly the fields that matter, full text to send them separately
     or None). The flags, Opus roles and reason and the repo come first. Raises Refused when the call is invalid;
     the handler then refuses it too, so nothing runs unapproved."""
@@ -1306,16 +1463,13 @@ def describe_call(action: str, params: dict, budget: int | None = None) -> tuple
                 f"Trust prompt auto-answered: {'YES' if fields['accept_trust'] else 'no'}. "
                 f"Overlap allowed: {'YES' if fields['allow_overlap'] else 'no'}.",
                 f"Opus: {', '.join(pl['opus_roles']) or 'none'}" + (f" ({fields['opus_reason']})" if fields["opus_reason"] else "")]
-        full = _role_lines(roles, True)  # whole model ids when they fit, else shortened ones
-        if budget is not None and _elen("\n".join(head + full)) > budget - 130:
-            full = _role_lines(roles, False)
-        card, extra = _card(head + full, "Task", pl["task"], digest[:6], budget)
-        return card, digest, (f"Full task for the herdr approval {digest[:6]} ({fields['repo']}):\n{pl['task']}" if extra else None)
+        card, extra = _card(head + _role_lines(roles), "Task", pl["task"], digest[:6], budget)
+        return card, digest, _full_message(extra, f"Full task for the herdr approval {digest[:6]} ({fields['repo']}):\n")
     if action == "send":
         agent, text = check_name(params.get("agent"), "agent"), check_text(params.get("text"), "text")
         digest = _digest({"action": action, "agent": agent, "text": text})
         card, extra = _card([f"SEND to the live agent {agent}"], "Text", text, digest[:6], budget)
-        return card, digest, (f"Full text for the herdr approval {digest[:6]} (to {agent}):\n{text}" if extra else None)
+        return card, digest, _full_message(extra, f"Full text for the herdr approval {digest[:6]} (to {agent}):\n")
     if action == "read":
         agent = check_name(params.get("agent"), "agent")
         return (f"READ the last lines of {agent}'s terminal",

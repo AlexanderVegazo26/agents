@@ -43,14 +43,27 @@ Three layers; each is enough on its own for the case it covers.
    buttons, blocked under `/yolo` or approvals off. The card puts what matters
    first: the repo, then `accept_trust` and `allow_overlap`, then the Opus roles
    with their reason (at most 120 characters, at least 3 words and 20 letters,
-   so it is always shown whole), then each role with kind and model, then the
-   task. On Telegram the whole card stays under the adapter's 500-escaped-
-   character budget; if the task (or `send` text) does not fit whole, the owner
-   is first sent the full text as its own Telegram message (to their own chat,
-   referenced on the card by a 6-character ref), and if that cannot be sent the
-   call is blocked. Other surfaces show the full text on the card. The
-   `rule_key` is a digest of exactly the fields shown plus the `tool_call_id`, so
-   "Session" or "Always" can never match a later call: every call asks again.
+   so it is always shown whole), then each role as `kind/provider/model-id` (the
+   id is never cut), then the task. Every surface has a budget and the card
+   never exceeds it:
+   - Telegram counts UTF-16 units of the HTML-escaped text (an emoji is two), so
+     the card is measured that way, within the adapter's 500. If the task (or
+     `send` text) does not fit whole, the owner is first sent the full text as
+     its own Telegram message (to their own chat, 20 s timeout, referenced on the
+     card by a 6-character ref); if it cannot be sent, or is over one message
+     (4096 units), the call is blocked.
+   - The classic terminal panel keeps at most 10 rows of the description and
+     clips the rest, with no second channel. Anywhere that is not Telegram the
+     card is measured in rows (40 cells wide; the height is read from the
+     terminal, 10 at most) and a call that does not fit is blocked with "too long
+     to approve here: shorten it, or ask from Telegram or the TUI". A probe
+     against Hermes's real panel code (4 terminal widths x 4 heights, 200+ task
+     lengths) found no card that was clipped.
+   The `rule_key` is a digest of exactly the fields shown plus the
+   `tool_call_id` plus a fresh random value (tool-call ids can repeat after a
+   history reset), so "Session" or "Always" can never match a later call: every
+   call asks again. The tool is registered with `default_platforms=("cli",
+   "telegram")`: on only where the owner can answer the prompt.
    This tap is the defence against a goal-continuation turn, which carries no
    `turn_origin` and looks like a human turn to the gate; that is also why
    leaving `repos`, `board`, `route` and `status` unapproved is safe (read-only,
@@ -59,9 +72,13 @@ Three layers; each is enough on its own for the case it covers.
 3. **The policy** (`herdr_core`): kinds, providers, models, Opus reasons, a cap
    on live plugin-launched agents (default 6) and on launches per hour (default
    10), a registry so `read` and `kill` only touch agents this plugin started,
-   control characters refused in tasks, `send` text, reasons and member fields
-   (C0 other than newline and tab, DEL and C1, U+2028/2029, bidi controls,
-   zero-width characters), host paths shown as repo ids in every output, and
+   hidden characters refused in tasks, `send` text, reasons and member fields:
+   C0 other than newline and tab, DEL and C1, U+2028/2029, bidi controls,
+   zero-width characters, every Unicode format/private-use/unassigned/surrogate
+   character, variation selectors, tag characters (U+E0000-E007F), U+034F and the
+   Hangul and braille fillers. The joiners U+200C/U+200D pass only between two
+   visible characters, so emoji sequences work and padding does not; emoji
+   written with the U+FE0F selector are refused. Output text loses them all, host paths shown as repo ids in every output, and
    secrets redacted from `read` (private keys, `Authorization` and bearer
    values, cookies, JWTs, `sk-`/`ghp_`/`xox`/AWS/Google/Telegram/Stripe tokens,
    Google refresh tokens, passwords in URLs, `sshpass -p`, long bare hex (a
@@ -255,9 +272,11 @@ Hermes falls back to polling `status`.
 ## Install
 
 ```bash
-python live-install/install.py              # links .hermes/plugins/herdr (manifest group hermes-plugins)
+python3 live-install/install.py apply       # links .hermes/plugins/herdr (group hermes-plugins) and
+                                            # .hermes/patches/delegate-block-herdr (group hermes-patches)
 hermes plugins enable herdr
-python3 .hermes/plugins/herdr/patches/delegate-block-herdr.py   # once, then restart the gateway
+python3 ~/.hermes/patches/delegate-block-herdr/apply.py --check   # exit 1 while a copy is unpatched
+python3 ~/.hermes/patches/delegate-block-herdr/apply.py           # once, then restart the gateway
 ```
 
 Then add the `herdr` toolset to the profile that should route and set
@@ -283,7 +302,7 @@ its venv, so the hook tests replace it with a stand-in and a test checks that
 a failing import blocks.
 
 Mutation check: each guard was removed or inverted one at a time and the suite
-had to go red (141 mutants, all killed in the last run). Covered: every branch of the caller gate and
+had to go red (184 mutants, all killed in the last run (one change at a time; two found real gaps this round: a private key with header lines kept its body, and a board cap test that could not fail)). Covered: every branch of the caller gate and
 each field of the approval digest; `accept_trust` in the single path, the team
 path and the digest; Opus reason and detection; kind, provider, Claude-id and
 `allowed_models.pi` checks; routing-file ownership and mode; env vars not

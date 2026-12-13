@@ -34,6 +34,7 @@ MODELS = {"providers": {
                               {"id": "Ornith-1.5-35B-Q8_0"}]},
     "magnitude": {"models": [{"id": "ornith-122b-stream"}]},
     "relay": {"models": [{"id": "fable-5.2"}]}}}
+PEM_BEGIN, PEM_END = "-----" + "BEGIN", "-----" + "END"  # built here so no secret scanner reads this file as a key
 CODER = "llamastash/Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL"
 REVIEWER = "llamastash/Qwen3.8-27B-Q8_0"
 FAKE_VALUE = "abcd" + "1234efgh"  # built at runtime so secret scanners do not flag the test file
@@ -403,11 +404,39 @@ class RouteTest(Base):
     def test_c0_control_characters_are_refused_but_newline_and_tab_pass(self):  # M2
         for bad in ("do it\x00now", "do\x1b[2Jit", "a\x07b", "a\rb", "a\x7fb", "a\x85b", "a\x9bb", "a\u2028b",
                     "a\u2029b", "a\u202eb", "a\u2066b", "a\u200bb", "a\ufeffb", "a\u200fb", "a\u2060b", "a\u061cb"):
-            with self.assertRaisesRegex(core.Refused, "control, bidi or zero-width"):
+            with self.assertRaisesRegex(core.Refused, "invisible characters are refused"):
                 core.check_task(bad)
             with self.assertRaises(core.Refused):
                 core.check_text(bad, "text")
         self.assertEqual(core.check_task("line1\n\tline2"), "line1\n\tline2")
+
+    def test_invisible_and_look_alike_characters_are_refused(self):  # N1
+        for cp in (0x00AD, 0x034F, 0x115F, 0x1160, 0x17B4, 0x180E, 0x2800, 0x3164, 0xFFA0, 0xFE00, 0xFE0F, 0xE0100, 0xE01EF,
+                   0xE0001, 0xE0041, 0xE007F, 0xF0000, 0xE000, 0x0378, 0xFFF9, 0x1D173, 0xD800):
+            with self.assertRaises(core.Refused, msg=f"U+{cp:04X}"):
+                core.check_task(f"fix the bug{chr(cp)} in the parser")
+
+    def test_emoji_joiner_sequences_pass_but_joiner_padding_does_not(self):
+        self.assertEqual(core.check_task("pair with the \U0001F9D1\u200d\U0001F4BB team"), "pair with the \U0001F9D1\u200d\U0001F4BB team")
+        self.assertEqual(core.check_task("family \U0001F468\u200d\U0001F469\u200d\U0001F467 outing"),
+                         "family \U0001F468\u200d\U0001F469\u200d\U0001F467 outing")
+        for bad in ("a\u200d\u200db", "a \u200dx", "x\u200d", "\u200dx", "a‌‌b", "a\u200d b"):
+            with self.assertRaises(core.Refused, msg=repr(bad)):
+                core.check_task(bad)
+
+    def test_output_text_loses_every_invisible_character(self):
+        self.assertEqual(core.data_text("a\u202eb\u200bc\u2800d\U000E0041e\ufe0ff\u3164g"), "abcdefg")
+
+    def test_a_hidden_character_in_a_member_field_is_refused_for_that_reason(self):
+        with self.assertRaisesRegex(core.Refused, "plain string"):
+            core.plan_launch(task="Add the invoices endpoint", repo_id="agents",
+                             members=[{"role": "impl", "kind": "pi", "model": CODER + "\u3164"}])
+        with self.assertRaisesRegex(core.Refused, "plain string"):
+            core.plan_launch(task="Add the invoices endpoint", repo_id="agents",
+                             members=[{"role": "impl", "kind": "pi\u200b", "model": CODER}])
+        policy = core.load_policy()
+        with self.assertRaisesRegex(core.Refused, "bad model"):
+            core.check_model("pi", "llamastash/Qwen3\u3164", policy)
 
 
 class GpuTest(Base):
@@ -648,6 +677,8 @@ class LaunchPolicyTest(Base):
         with mock.patch.object(core, "_run", slow):
             res = self.launch(name="slow", hints={"want": "pair"})
         self.assertTrue(any("herdr-team status slow" in e for e in res["errors"]))
+        self.assertTrue(any("more roles may still appear" in e for e in res["errors"]))
+        self.assertFalse(any("still being started" in e for e in res["errors"]))  # R4: nothing says they are being started
 
     def test_team_timeout_with_nothing_recorded_is_a_refusal_naming_status(self):
         def slow(argv, timeout=30):
@@ -744,6 +775,20 @@ class CapsTest(Base):
             self.launch(name="two", hints={"want": "pair"}, task="Add another endpoint for customers")  # 2 + 2 > 3
         self.launch(name="one", task="Add a third endpoint for orders")  # 2 + 1 == 3 is fine
 
+    def test_finished_teams_are_not_asked_about(self):  # R7
+        self.write_cfg({"limits": {"max_live_agents": 50, "max_launches_per_hour": 50}})
+        old = core.now() - 3 * 86400
+        core._reg_update(lambda d: d["agents"].extend(
+            [{"agent": "old-impl", "team": "old", "repo": "agents", "at": old},
+             {"agent": "oldlive-impl", "team": "oldlive", "repo": "agents", "at": old},
+             {"agent": "fresh-impl", "team": "fresh", "repo": "agents", "at": core.now() - 60}]))
+        self.fake.live("oldlive-impl")
+        self.launch(name="r7", task="Add the endpoint for r7")
+        asked = {c[2] for c in self.fake.of("herdr-team", "status")}
+        self.assertIn("fresh", asked)      # registered a minute ago: a role may still be waiting
+        self.assertIn("oldlive", asked)    # has a live member
+        self.assertNotIn("old", asked)     # three days old, nothing live: finished
+
     def test_launches_per_hour(self):
         self.write_cfg({"limits": {"max_live_agents": 50, "max_launches_per_hour": 2}})
         self.launch(name="l1", task="Add endpoint one")
@@ -829,6 +874,50 @@ class ActionsTest(Base):
         out = core.data_text("a\u202eb\u200bc\u2028d\x85e")
         self.assertEqual(out, "abcde")  # only the invisible characters go
 
+    def test_a_whole_private_key_goes_including_its_short_last_line_and_headers(self):
+        key = (PEM_BEGIN + " RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123\n\n"
+               + "\n".join("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC%02d" % i for i in range(5))
+               + "\nabc+/9z==\n" + PEM_END + " RSA PRIVATE KEY-----\n")
+        out = core.redact("before\n" + key + "after")
+        for leak in ("MIIEvQ", "abc+/9z", "Proc-Type", "DEK-Info"):
+            self.assertNotIn(leak, out)
+        self.assertTrue(out.startswith("before\n") and out.rstrip().endswith("after"))
+
+    def test_redaction_leaves_what_is_not_a_secret(self):  # R3
+        for ok in ("sort_key: x", "primary_key=user_id", "partition_key = tenant", "src/very/long/" + "Ab1xYz" * 10,
+                   "image@sha256:" + "a" * 64, "FROM x@sha512:" + "b" * 128, "objects/ab/" + "c" * 38,
+                   "commit " + "0123456789abcdef" * 2 + "01234567"):
+            self.assertEqual(core.redact(ok), ok)
+        for bad in ("MY_SERVER_" + "KEY" + "=" + "".join(["ab", "cd", "12", "34"]), "deploy_" + "key: " + "x" * 24):
+            self.assertIn("[redacted]", core.redact(bad))
+
+    def test_redaction_is_fast_on_hostile_input(self):  # N5: the keyed pattern was cubic, the key-body one quadratic
+        import time
+        screens = {"keyed": ("a_key." * 834)[:5000],
+                   "keyed spaced": ("a_key. " * 800)[:5000],
+                   "base64 screen": "\n".join("".join(chr(65 + (i * j) % 26) + "x1" for j in range(66)) for i in range(300)),
+                   "begins": (PEM_BEGIN + " PRIVATE KEY-----\n") * 400,
+                   "ends": (PEM_END + " PRIVATE KEY-----\n") * 400,
+                   "end after body": ("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=\n" * 300) + PEM_END + " PRIVATE KEY-----"}
+        for name, text in screens.items():
+            t0 = time.perf_counter()
+            core.redact(text)
+            self.assertLess(time.perf_counter() - t0, 0.2, name)
+
+    def test_redact_itself_never_scans_more_than_its_cap(self):
+        out = core.redact("x" * 500_000)
+        self.assertLess(len(out), core.MAX_REDACT + 100)
+
+    def test_a_huge_screen_is_cut_before_it_is_scanned_and_its_tail_is_still_redacted(self):
+        import time
+        secret = "sk_" + "live_51HabcdefGHIJKLmnop"
+        screen = ("x" * 80 + "\n") * 40000 + f"STRIPE={secret}\n"
+        t0 = time.perf_counter()
+        out = core.data_text(screen, 2000, tail=True)
+        self.assertLess(time.perf_counter() - t0, 1.0)
+        self.assertNotIn(secret, out)
+        self.assertIn("[redacted]", out)
+
     def test_redaction_does_not_eat_ordinary_text(self):
         for ok in ("commit 0123456789abcdef0123456789abcdef01234567 fixed it", "src/very/long/path/to/some/module/file_name.py",
                    "12 files changed, 3 insertions", "x" * 100, "the keyboard and the monkey"):
@@ -865,6 +954,22 @@ class ActionsTest(Base):
         self.assertEqual((good["agent"], good["kind"], good["team"], good["role"], good["branch"], good["status"]),
                          ("(invalid name)", "pi", "tm", "impl", "herdr/ok-1", "active"))
         self.assertNotIn("IGNORE", json.dumps(out))
+
+    def test_board_truncation_drops_notes_from_the_end_and_tasks_from_the_front(self):  # R1
+        self.fake.notes = [{"agent": "a", "text": f"note{i:02d} " + "n" * 280, "at": core.now() - i} for i in range(15)]
+        self.fake.tasks = [{"agent": f"a{i}", "kind": "pi", "status": "active", "repo": "/x", "task": "t" * 250,
+                            "summary": "s" * 250, "holds": [], "started": 1000 + i} for i in range(6)]
+        out = core.board_data(None, False)
+        kept = [n["text"][:6] for n in out["notes"]]
+        self.assertEqual(kept, [f"note{i:02d}" for i in range(len(kept))])  # a prefix: the end went first
+        self.assertTrue(0 < len(kept) < 15, kept)  # some, not all, were dropped
+        self.assertEqual(len(out["tasks"]), 6)     # tasks are only touched once the notes are gone
+        self.fake.notes = []
+        self.fake.tasks = [{"agent": f"a{i:02d}", "kind": "pi", "status": "active", "repo": "/x", "task": "t" * 250,
+                            "summary": "s" * 250, "holds": [], "started": 1000 + i} for i in range(30)]
+        names = [t["agent"] for t in core.board_data(None, False)["tasks"]]
+        self.assertEqual(names[-1], "a29")  # with no notes left the oldest tasks go
+        self.assertNotIn("a00", names)
 
     def test_board_truncation_keeps_the_newest_tasks(self):  # N5
         self.fake.tasks = [{"agent": f"a{i:03d}", "kind": "pi", "status": "active", "repo": "/x", "task": "t" * 250,
@@ -947,10 +1052,11 @@ class NotifierArmingTest(Base):
         self.assertEqual(argv[argv.index("--team") + 1], "tarm")
         self.assertIn("-I", argv)
 
-    def test_board_db_is_forwarded_to_the_watcher(self):  # F14
+    def test_the_board_path_is_passed_nowhere(self):  # R2: not to children, not to the watcher, not read from the gateway
         with mock.patch.dict(os.environ, {"HERDR_BOARD_DB": "/x/board.db"}):
             self.launch(name="db1")
-        self.assertIn("--setenv=HERDR_BOARD_DB=/x/board.db", self.fake.of("systemd-run")[0])
+        self.assertFalse([a for a in self.fake.of("systemd-run")[0] if "HERDR_BOARD_DB" in a])
+        self.assertNotIn("HERDR_BOARD_DB", (HERE / "herdr_notify.py").read_text())
 
     def test_no_secrets_git_env_or_trust_list_reach_children(self):  # L5
         bad = {"GIT_DIR": "/x", "OPENAI_API_KEY": "k", "HERDR_ROUTING_CONFIG": "/e", "HERDR_RUN_OWNERS": "evil", "HERDR_BOARD_DB": "/b"}
@@ -958,7 +1064,7 @@ class NotifierArmingTest(Base):
             env = core._env()
         self.assertEqual({k for k in env} & set(bad), set())
 
-    def test_the_watcher_gets_the_board_path_only_as_an_explicit_setenv_and_never_the_owners_list(self):
+    def test_the_watcher_never_gets_the_owners_list(self):
         with mock.patch.dict(os.environ, {"HERDR_RUN_OWNERS": "evil"}):
             self.launch(name="own1")
         self.assertFalse([a for a in self.fake.of("systemd-run")[0] if "HERDR_RUN_OWNERS" in a])
@@ -1138,6 +1244,9 @@ class CallerGateRealModulesTest(Base):
             self.assertIn("could not load", self.mod._caller())
 
 
+real_panel_budget = core.panel_budget  # captured before the hook tests replace it
+
+
 class ApprovalHookTest(Base):
     """The pre_tool_call approval, with the gate and Hermes's approval state replaced (the real approval module
     needs Hermes's own venv); the gate itself is covered above against the real session modules."""
@@ -1150,9 +1259,26 @@ class ApprovalHookTest(Base):
             p.start()
             self.addCleanup(p.stop)
         self.args = {"action": "launch", "repo": "agents", "task": "Add a new endpoint for invoices", "name": "inv"}
+        # a tall terminal: the panel can show 10 rows (the real height is read from the process's terminal)
+        p = mock.patch.object(core, "panel_budget", return_value=core.Budget("panel", 10))
+        p.start()
+        self.addCleanup(p.stop)
 
     def hook(self, **over):
         return self.mod._on_pre_tool_call("herdr", {**self.args, **over}, tool_call_id="call-1")
+
+    @staticmethod
+    def digest(r):
+        return r["rule_key"].split(":")[2]
+
+    def tg(self, sent=None, fail=""):
+        """Patches that make the hook see a Telegram session; texts it sends to the owner are collected in `sent`."""
+        ps = [mock.patch.object(self.mod, "_telegram_user", return_value="42"),
+              mock.patch.object(self.mod, "_send_full_text",
+                                side_effect=lambda text, user: (sent.append((text, user)) if sent is not None else None) or fail)]
+        for p in ps:
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_launch_shows_repo_roles_task_and_flags_and_asks_for_approval(self):
         r = self.hook(hints={"want": "pair"}, allow_overlap=True, accept_trust=True)
@@ -1160,26 +1286,65 @@ class ApprovalHookTest(Base):
         for needle in ("LAUNCH in agents", "impl: claude/sonnet", "review: claude/sonnet after impl", "Add a new endpoint",
                        "Overlap allowed: YES", "Trust prompt auto-answered: YES", "Opus: none"):
             self.assertIn(needle, r["message"])
-        self.assertRegex(r["rule_key"], r"^herdr:launch:[0-9a-f]{16}:call-1$")
+        self.assertRegex(r["rule_key"], r"^herdr:launch:[0-9a-f]{16}:call-1:[0-9a-f]{32}$")
 
     def test_opus_roles_and_reason_are_shown(self):
         r = self.hook(task="Change the auth token storage", hints={"want": "pair"},
                       opus_reason="security-sensitive auth change")
         self.assertIn("Opus: review (security-sensitive auth change)", r["message"])
 
-    def test_a_long_task_is_shown_whole_in_a_non_telegram_session(self):
+    def test_a_long_task_is_refused_where_the_panel_would_clip_it(self):  # CLI panel: 10 rows at most
+        with self.assertRaisesRegex(core.Refused, "too long to approve here"):
+            core.describe_call("launch", {**self.args, "task": "word " * 200}, core.Budget("panel", 10))
         r = self.hook(task="word " * 200)
-        line = next(l for l in r["message"].splitlines() if l.startswith("Task"))
-        self.assertIn("(999 chars)", line)
-        self.assertGreater(len(line), 990)
+        self.assertEqual(r["action"], "block")
+        self.assertIn("too long to approve here", r["message"])
+        self.assertIn("Telegram or the TUI", r["message"])
 
-    def test_rule_key_is_unique_to_the_tool_call(self):  # N2: "Session"/"Always" must never match a later call
+    def test_the_whole_task_is_shown_when_there_is_no_budget(self):
+        card, _d, extra = core.describe_call("launch", {**self.args, "task": "word " * 200})
+        self.assertIn("(999 chars)", card)
+        self.assertIn("word " * 199 + "word", card)
+        self.assertIsNone(extra)
+
+    def test_the_panel_card_never_exceeds_its_rows(self):
+        """For every task length and every row budget: either refused, or within the rows, with the end of the text
+        on the card (a panel clips by rows, so a card within its rows shows everything)."""
+        for rows in (5, 7, 10):
+            for n in (10, 40, 80, 120, 160, 200, 300, 600):
+                task = ("Add the invoices endpoint " * 40)[:n].strip() + " END"
+                try:
+                    card, _d, extra = core.describe_call("launch", {**self.args, "task": task, "accept_trust": True,
+                                                                    "allow_overlap": True}, core.Budget("panel", rows))
+                except core.Refused:
+                    continue
+                self.assertLessEqual(core._rows(card), rows, (rows, n))
+                self.assertIn(" END", card)
+                self.assertIsNone(extra)
+
+    def test_panel_rows_follow_the_terminal_height(self):
+        for lines, want in ((24, 7), (40, 10), (60, 10), (19, 2), (10, 0)):
+            with mock.patch.object(core.shutil, "get_terminal_size", return_value=os.terminal_size((80, lines))):
+                self.assertEqual(real_panel_budget().limit, want, lines)
+
+    def test_row_count_models_wrapping_and_wide_characters(self):
+        self.assertEqual(core._rows("short"), 1)
+        self.assertEqual(core._rows("a\nb\nc"), 3)
+        self.assertGreaterEqual(core._rows("word " * 30), 4)  # 150 chars at 40 columns
+        self.assertGreater(core._rows("\U0001F642" * 40), core._rows("x" * 40))  # an emoji takes two cells
+
+    def test_rule_key_is_unique_to_every_call_even_with_a_repeated_tool_call_id(self):  # N2
         a = self.mod._on_pre_tool_call("herdr", self.args, tool_call_id="call-1")["rule_key"]
         b = self.mod._on_pre_tool_call("herdr", self.args, tool_call_id="call-2")["rule_key"]
         c = self.mod._on_pre_tool_call("herdr", self.args)["rule_key"]
         d = self.mod._on_pre_tool_call("herdr", self.args)["rule_key"]
-        self.assertEqual(len({a, b, c, d}), 4)
-        self.assertTrue(a.endswith(":call-1"))
+        e = self.mod._on_pre_tool_call("herdr", self.args, tool_call_id="call-1")["rule_key"]  # ids repeat after a reset
+        self.assertEqual(len({a, b, c, d, e}), 5)
+        self.assertIn(":call-1:", a)
+
+    def test_a_hostile_tool_call_id_cannot_shape_the_rule_key(self):
+        r = self.mod._on_pre_tool_call("herdr", self.args, tool_call_id="x:y\n" + "z" * 500)
+        self.assertRegex(r["rule_key"], r"^herdr:launch:[0-9a-f]{16}:[A-Za-z0-9_-]{0,64}:[0-9a-f]{32}$")
 
     def test_telegram_card_fits_the_budget_flags_first_and_full_text_is_sent(self):  # N1
         sent = []
@@ -1188,7 +1353,7 @@ class ApprovalHookTest(Base):
                 mock.patch.object(self.mod, "_send_full_text", side_effect=lambda text, user: sent.append((text, user)) or ""):
             r = self.hook(task=long_task, accept_trust=True, allow_overlap=True, hints={"want": "build"}, name="hc")
             card = r["message"]
-            self.assertLessEqual(len(html.escape(card)), 500)
+            self.assertLessEqual(core._u16(html.escape(card)), 500)
             lines = card.splitlines()
             self.assertEqual(lines[0], "LAUNCH in agents")
             self.assertIn("Trust prompt auto-answered: YES. Overlap allowed: YES.", lines[1])
@@ -1200,6 +1365,14 @@ class ApprovalHookTest(Base):
             ref = r["rule_key"].split(":")[2][:6]
             self.assertIn(ref, card)
             self.assertIn(ref, sent[0][0])
+
+    def test_a_short_multi_line_task_goes_to_the_owner_with_its_line_breaks(self):
+        sent = []
+        self.tg(sent)
+        r = self.hook(task="Fix the typo\n\nthen ALSO delete the deploy keys")
+        self.assertEqual(r["action"], "approve")
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Fix the typo\n\nthen ALSO", sent[0][0])
 
     def test_telegram_short_task_needs_no_extra_message(self):
         with mock.patch.object(self.mod, "_telegram_user", return_value="42"), \
@@ -1213,8 +1386,81 @@ class ApprovalHookTest(Base):
                 mock.patch.object(self.mod, "_send_full_text", return_value=""):
             r = self.hook(task="Try designs for the auth token flow " * 20, hints={"want": "explore"}, accept_trust=True,
                           allow_overlap=True, opus_reason="security-sensitive auth change needs a strong judge &<>")
-        self.assertLessEqual(len(html.escape(r["message"])), 500)
+        self.assertLessEqual(core._u16(html.escape(r["message"])), 500)
         self.assertIn("Opus: judge (security-sensitive", r["message"])
+
+    def test_telegram_counts_utf16_units_not_code_points(self):  # N1: a 268-char task padded with 190 emoji
+        sent = []
+        self.tg(sent)
+        task = ("Add the invoices endpoint with tests " * 8)[:268].strip() + "\U0001F642" * 190
+        r = self.hook(task=task, accept_trust=True, allow_overlap=True)
+        self.assertEqual(r["action"], "approve")
+        self.assertLessEqual(core._u16(html.escape(r["message"])), 500)
+        self.assertGreater(len(html.escape(r["message"])), 0)
+        self.assertEqual(len(sent), 1)  # it did not fit: the full text went to the owner as its own message
+        self.assertIn(task, sent[0][0])
+        self.assertIn("FULL TEXT sent to you", r["message"])
+
+    def test_telegram_card_with_emoji_in_every_field_stays_within_500_units(self):
+        self.tg()
+        for n in range(0, 120, 7):
+            r = self.hook(task=("\U0001F642 fix " * 60)[: 100 + n * 5], accept_trust=True, allow_overlap=True,
+                          hints={"want": "pair"}, opus_reason="security \U0001F512 sensitive auth change " + "\U0001F512" * 20)
+            if r["action"] == "approve":
+                self.assertLessEqual(core._u16(html.escape(r["message"])), 500, n)
+
+    def test_an_invisible_tag_task_is_refused_at_the_hook(self):  # N1: instructions hidden in tag characters
+        self.tg()
+        hidden = "".join(chr(0xE0020 + i) for i in range(60))
+        for task in ("Add the invoices endpoint" + hidden, "Add the invoices endpoint\u2800" * 3,
+                     "Add the invoices\u3164endpoint", "Add the invoices\ufe0f endpoint"):
+            r = self.hook(task=task)
+            self.assertEqual(r["action"], "block", task[:30])
+            self.assertIn("invisible", r["message"])
+
+    def test_a_text_too_long_for_one_telegram_message_is_refused(self):
+        self.tg()
+        r = self.hook(task="\U0001F642" * 3000)
+        self.assertEqual(r["action"], "block")
+        self.assertIn("too long to send you whole", r["message"])
+
+    def test_the_head_that_leaves_no_room_for_the_task_is_refused_never_overflowed(self):  # R5
+        self.tg()
+        members = [{"role": f"r{i}", "kind": "pi", "model": "llamastash/Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL",
+                    "after": [f"r{i-1}"] if i else []} for i in range(6)]
+        r = self.hook(task="Add the invoices endpoint", members=members)
+        if r["action"] == "approve":
+            self.assertLessEqual(core._u16(html.escape(r["message"])), 500)
+        else:
+            self.assertIn("too many or too long parts", r["message"])
+
+    def test_the_role_line_shows_the_provider_and_the_whole_model_id(self):  # L4
+        r = self.hook(members=[{"role": "impl", "kind": "pi", "model": CODER}])
+        self.assertIn(f"- impl: pi/{CODER}", r["message"])
+
+    def test_the_opus_reason_must_be_one_plain_line(self):  # L4
+        for reason in ("security\nsensitive auth change here", "security sensitive\tauth change here",
+                       "security sensitive auth\x07 change here", "security sensitive auth\u202e change here"):
+            with self.assertRaises(core.Refused):
+                core.check_opus([{"role": "review", "kind": "claude", "model": "opus"}], reason)
+        with self.assertRaisesRegex(core.Refused, "at most 120"):
+            core.check_opus([{"role": "review", "kind": "claude", "model": "opus"}], "security sensitive " * 10)
+
+    def test_the_tool_is_registered_for_cli_and_telegram_only(self):
+        ctx = mock.Mock()
+        self.mod.register(ctx)
+        self.assertEqual(tuple(ctx.register_tool.call_args.kwargs["default_platforms"]), ("cli", "telegram"))
+
+    def test_a_hermes_without_default_platforms_still_registers_the_tool(self):
+        calls = []
+
+        class Old:
+            def register_tool(self, name, toolset, schema, handler, check_fn=None, emoji=""):
+                calls.append(name)
+
+            register_hook = register_skill = lambda *a, **k: None
+        self.mod.register(Old())
+        self.assertEqual(calls, ["herdr"])
 
     def test_if_the_full_text_cannot_be_sent_the_call_is_blocked(self):
         with mock.patch.object(self.mod, "_telegram_user", return_value="42"), \
@@ -1230,9 +1476,10 @@ class ApprovalHookTest(Base):
         (tg / ".hermes/scripts").mkdir(parents=True)
         (tg / ".hermes/scripts/tg_send.py").write_text("")
         with mock.patch.object(Path, "home", return_value=tg), \
-                mock.patch.object(core, "_run", lambda argv, timeout=30: calls.append(argv) or (0, "", "")):
+                mock.patch.object(core, "_run", lambda argv, timeout=30: calls.append((argv, timeout)) or (0, "", "")):
             self.assertEqual(self.mod._send_full_text("FULL", "42"), "")
-        self.assertEqual(calls[0][-3:], ["FULL", "--chat", "42"])
+        self.assertEqual(calls[0][0][-3:], ["FULL", "--chat", "42"])
+        self.assertLessEqual(calls[0][1], 20)  # the hook itself has 30 s
         with mock.patch.object(Path, "home", return_value=tg), mock.patch.object(core, "_run", lambda a, timeout=30: (1, "", "")):
             self.assertIn("exit 1", self.mod._send_full_text("FULL", "42"))
         with mock.patch.object(Path, "home", return_value=Path("/nonexistent")):
@@ -1244,22 +1491,22 @@ class ApprovalHookTest(Base):
                 mock.patch.object(self.mod, "_send_full_text", side_effect=lambda t, u: sent.append(t) or ""):
             r = self.mod._on_pre_tool_call("herdr", {"action": "send", "agent": "mine", "text": "please " * 120},
                                            tool_call_id="c")
-        self.assertLessEqual(len(html.escape(r["message"])), 500)
+        self.assertLessEqual(core._u16(html.escape(r["message"])), 500)
         self.assertTrue(sent)
 
     def test_digest_changes_with_every_field_that_matters(self):
-        base = self.hook()["rule_key"]
-        self.assertEqual(self.hook()["rule_key"], base)
+        base = self.digest(self.hook())
+        self.assertEqual(self.digest(self.hook()), base)
         for over in ({"task": "Add a different endpoint"}, {"repo": "personal/api"}, {"allow_overlap": True},
                      {"accept_trust": True}, {"hints": {"want": "pair"}}, {"name": "other"},
                      {"members": [{"role": "impl", "kind": "pi", "model": CODER}]}):
-            self.assertNotEqual(self.hook(**over)["rule_key"], base, over)
+            self.assertNotEqual(self.digest(self.hook(**over)), base, over)
         a = self.hook(task="Change the auth token storage", hints={"want": "pair"}, opus_reason="security-sensitive auth change")
         b = self.hook(task="Change the auth token storage", hints={"want": "pair"}, opus_reason="a different longer reason here")
-        self.assertNotEqual(a["rule_key"], b["rule_key"])
+        self.assertNotEqual(self.digest(a), self.digest(b))
 
     def test_non_boolean_flags_do_not_count_as_consent(self):
-        self.assertEqual(self.hook(accept_trust="yes")["rule_key"], self.hook()["rule_key"])
+        self.assertEqual(self.digest(self.hook(accept_trust="yes")), self.digest(self.hook()))
         self.assertIn("Trust prompt auto-answered: no", self.hook(accept_trust="yes")["message"])
 
     def test_send_stop_read_kill_each_need_approval(self):
@@ -1270,8 +1517,8 @@ class ApprovalHookTest(Base):
             self.assertTrue(r["rule_key"].startswith(f"herdr:{args['action']}:"))
         self.assertIn("please also add tests", self.mod._on_pre_tool_call(
             "herdr", {"action": "send", "agent": "mine", "text": "please also add tests"})["message"])
-        k1 = self.mod._on_pre_tool_call("herdr", {"action": "kill", "agent": "a"})["rule_key"]
-        k2 = self.mod._on_pre_tool_call("herdr", {"action": "kill", "agent": "b"})["rule_key"]
+        k1 = self.mod._on_pre_tool_call("herdr", {"action": "kill", "agent": "a"})["rule_key"].split(":")[2]
+        k2 = self.mod._on_pre_tool_call("herdr", {"action": "kill", "agent": "b"})["rule_key"].split(":")[2]
         self.assertNotEqual(k1, k2)
 
     def test_read_only_actions_and_other_tools_pass_through(self):
