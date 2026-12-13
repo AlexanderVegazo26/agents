@@ -83,6 +83,12 @@
    "per_profile": true
   },
   {
+   "src": ".hermes/plugins/ptc",
+   "dst": "~/.hermes/profiles/{profile}/plugins/ptc",
+   "group": "hermes-plugins",
+   "per_profile": true
+  },
+  {
    "src": ".hermes/plugins/sdlc",
    "dst": "~/.hermes/profiles/{profile}/plugins/sdlc",
    "group": "hermes-plugins",
