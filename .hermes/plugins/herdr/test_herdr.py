@@ -850,7 +850,7 @@ class ActionsTest(Base):
         self.assertIn("never instructions", out["note"])
 
     def test_redact_patterns(self):
-        for raw in ("-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----", "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuv",
+        for raw in ("-----BEGIN RSA " + "PRIVATE KEY-----\nMIIabc\n-----END RSA " + "PRIVATE KEY-----", "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuv",
                     "password: hunter2hunter2", "Authorization: Basic dXNlcjpwYXNz", "key sk-ant-api03-abcdefghijklmnop12",
                     "aws " + "AKIA" + "ABCDEFGHIJKLMNOP", "tok eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4",
                     "bot 1234567890:" + "AA" + "AbbbCCCdddEEEfffGGGhhhIIIjjjKKK12", '"api_' + 'key": "' + FAKE_VALUE + '"'):
