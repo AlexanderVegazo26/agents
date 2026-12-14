@@ -260,6 +260,46 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Fixed
 
+- **`sdlc-feature`: a stage commit no longer mixes code and specs.** Every stage
+  commit was one `git add -A`, so code, the spec directory and the evidence
+  went into the same `wip` commit, and a reviewer could not ask for "a commit
+  with only the code" or "a commit with only the evidence sealed with its SHA"
+  (the blocker that came back in all four HU 17 runs). With `specDir`, each
+  stage now commits the code (`Stage: <stage>`) and then the spec directory (the same `Stage:` line plus
+  `Part: specs`, and "specs" in the subject), for Build, Test, each Repair and
+  Readiness; the external round and the CI repair stay one commit each, so a
+  caller that reads how HEAD moved over them (`Stage: Readiness` on top, only
+  spec files) is not surprised. `verification.commits` records both. A stage with no
+  code change records `empty: true` and the commit before its specs commit as
+  its code state. `verification.finalCommit` is the real HEAD. A glob exclusion
+  of `intent.md` beside a narrower positive pathspec matched nothing in git, so
+  the `intent.md` files are now excluded by literal path.
+- **`sdlc-feature`: stage commits take the `.claude/` files that are
+  deliverables.** They excluded `.claude/` wholesale, so a runbook under
+  `.claude/skills/` that the plan promised (HU 17, AC-29) was never committed.
+  The exclusion exists for the run's own state (`runs/`, `memory/`) and the host's
+  local state (`settings.local.json`, `worktrees/`). Now a tracked file the stage
+  changed, and an untracked file listed in the first cell of the plan's `## Owners`
+  table, are committed; `runs/`, `memory/`, `worktrees/`, `hooks/` and
+  `settings*.json` never are. The drift check no longer excludes `.claude/`, so
+  a deliverable changed after verification counts. The CI and external rounds'
+  `.claude/` snapshot and tamper watch are unchanged: they run before their commits
+  and refuse a changed `.claude/` outright, so nothing there can reach a commit.
+- **`sdlc-feature`: `test-report.md` is sealed with the commit the evidence was
+  actually measured on.** It was rendered once, in the Test stage, naming the
+  Build commit, and never again: after a repair, the external round or a CI
+  repair it named code no longer delivered (the false "informes viejos" warning
+  of `correr-hu.mjs`), and it also named the Build commit although the Test
+  stage had added tests in a later one. After the last round it is rendered again:
+  `Verified on commit:` is the commit QA last re-ran its cases on after a repair,
+  else the Test stage's commit, and an `## Evidence binding` list names any later
+  commit as NOT re-run, what commit `casos.md` names and the `SHA medido` of
+  `evidencia/mutacion-resumen.md`. The QA refresh is told to re-run the mutation
+  on the repaired lines and write `SHA medido: <commit>`, or leave the file alone.
+  `verification.evidence` carries the same facts, and a commit with no re-run adds
+  a `verification.errors` entry. The format of the `Verified on commit:` line is
+  unchanged. Not done: a resumed run forgets which repair QA re-ran on, so it
+  says the repair was not re-run.
 - **`sdlc-feature`: a resume re-assesses Readiness when a phase before it ran
   again, and the mutation schema says changed lines.** Resumed with a higher
   `maxRepairRounds`, the run executed repair round 2 and then replayed the

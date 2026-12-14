@@ -1660,6 +1660,7 @@ const verification = {
   verifiedStage: null,
   finalCommit: null,
   deliveredMatchesVerified: null,
+  evidence: null,            // the evidence seal: the commit test-report.md names, and what was not re-run on later code
   changedAfterVerification: [],
   errors: [],
 }
@@ -1721,7 +1722,7 @@ function decisionsFor(reqs) {
   if (rest.length) lines.push(`Not blocking, for the record: ${rest.join('; ')} — in spec.md under "## Open questions" and "## Contradictions".`)
   return lines
 }
-function stageCommitMessage(stage) {
+function stageCommitMessage(stage, part = null) {
   const title = initiativeTitle()
   const runId = RUN ? RUN.runId : ''
   if (COMMIT_SUBJECT_ARG && !COMMIT_SUBJECT && !stageCommitMessage.warned) {
@@ -1729,10 +1730,12 @@ function stageCommitMessage(stage) {
     log('commitSubject ignored: it must be one line of at most 200 characters that contains {stage} — using the default subject')
   }
   // Function replacements: a title holding "$&" or "$$" is inserted as written.
+  // The specs commit of a stage (part "specs") has the stage's own Stage: line and a Part: line; only its subject says "specs".
+  const label = part ? `${stage} ${part}` : stage
   const subject = COMMIT_SUBJECT
-    ? COMMIT_SUBJECT.replaceAll('{stage}', () => stage).replaceAll('{title}', () => title).replaceAll('{runId}', () => runId)
-    : `sdlc-feature: ${stage}${title ? ` — ${title}` : ''}`
-  return `${subject}\n\nRun: ${runId}\nStage: ${stage}`
+    ? COMMIT_SUBJECT.replaceAll('{stage}', () => label).replaceAll('{title}', () => title).replaceAll('{runId}', () => runId)
+    : `sdlc-feature: ${label}${title ? ` — ${title}` : ''}`
+  return `${subject}\n\nRun: ${runId}\nStage: ${stage}${part ? `\nPart: ${part}` : ''}`
 }
 
 /**
@@ -1759,6 +1762,12 @@ async function commitStage(stage, checkSince = null, opts = {}) {
   const r = await sealedBridge('stage-commit', null, `const CFG = ${JSON.stringify({
     root: repoRoot(), specDir: SPEC_DIR, since: checkSince,
     message: stageCommitMessage(stage),
+    // The spec directory's changes are a second commit, after the code's (Part: specs): the evidence names the code commit.
+    specsMessage: SPEC_DIR && opts.single !== true ? stageCommitMessage(stage, 'specs') : null,
+    // One commit, as before: a round whose caller reads how HEAD moved (the external and the CI repair).
+    single: opts.single === true,
+    // Files under .claude/ the approved plan lists as deliverables: the only untracked ones a stage commit takes.
+    claudeDeclared: claudeDeliverablesOf(PLAN_TEXT),
     stage, runId: RUN.runId, record: `${RUN.dir}/stage-commits.json`, reuse: opts.reuse === true,
     // The external findings file is another tool's output, read by the workflow: never part of a stage commit.
     exclude: [...(Array.isArray(opts.exclude) ? opts.exclude.map(String).filter(Boolean) : []), ...(EXTERNAL.file ? [EXTERNAL.file] : [])],
@@ -1789,11 +1798,12 @@ const run = (...a) => execFileSync('git', guard.concat(a), { cwd: CFG.root, enco
 let recordRejected = false
 // What makes a commit this stage's own: its body's Run: and Stage: lines, which a hook rewriting the
 // subject leaves alone. A commit on this branch's history (an ancestor of HEAD) only.
-const isStageCommit = c => {
+const isStageCommit = (c, part = null) => {
   try {
     run('merge-base', '--is-ancestor', c, 'HEAD')
     const lines = run('log', '-1', '--format=%B', c).split(String.fromCharCode(10)).map(x => x.trim())
-    return lines.indexOf('Run: ' + CFG.runId) >= 0 && lines.indexOf('Stage: ' + CFG.stage) >= 0
+    // A stage's code commit has no Part: line; its specs commit has Part: specs.
+    return lines.indexOf('Run: ' + CFG.runId) >= 0 && lines.indexOf('Stage: ' + CFG.stage) >= 0 && (part ? lines.indexOf('Part: ' + part) >= 0 : !lines.some(x => x.indexOf('Part: ') === 0))
   } catch (e) { return false }
 }
 if (CFG.reuse) {
@@ -1803,48 +1813,102 @@ if (CFG.reuse) {
     // An empty stage made no commit: its record names an earlier stage's commit, which must still be on
     // this branch and carry this run's Run: line.
     if (prev.empty === true) { try { run('merge-base', '--is-ancestor', prev.commit, 'HEAD'); ok = run('log', '-1', '--format=%B', prev.commit).split(String.fromCharCode(10)).map(x => x.trim()).indexOf('Run: ' + CFG.runId) >= 0 } catch (e) { ok = false } } else ok = isStageCommit(prev.commit)
-    if (ok) return { commit: prev.commit, tree: prev.tree, empty: prev.empty === true, matches: null, changed: [], reused: true }
+    if (ok) return { commit: prev.commit, tree: prev.tree, empty: prev.empty === true, specsCommit: /^[0-9a-f]{40}$/.test(String(prev.specsCommit)) ? prev.specsCommit : null, head: /^[0-9a-f]{40}$/.test(String(prev.head)) ? prev.head : prev.commit, matches: null, changed: [], reused: true }
     recordRejected = true
   }
-  // No usable record: the stage's commit, found on the branch by its Run: and Stage: lines.
+  // No usable record: the stage's commits, found on the branch by their Run: and Stage: lines — its code commit, and the
+  // specs commit that follows it. A stage with only a specs commit made no code commit: its code state is that commit's parent.
   let found = null
+  let foundSpecs = null
   try {
-    for (const c of run('log', '-200', '--format=%H', 'HEAD').split(String.fromCharCode(10)).map(x => x.trim()).filter(Boolean)) { if (isStageCommit(c)) { found = c; break } }
+    for (const c of run('log', '-200', '--format=%H', 'HEAD').split(String.fromCharCode(10)).map(x => x.trim()).filter(Boolean)) {
+      if (!foundSpecs && isStageCommit(c, 'specs')) foundSpecs = c
+      if (isStageCommit(c)) { found = c; break }
+    }
   } catch (e) { found = null }
-  if (found) return { commit: found, tree: run('rev-parse', found + '^{tree}'), empty: false, matches: null, changed: [], reused: true, recordRejected }
+  if (found) return { commit: found, tree: run('rev-parse', found + '^{tree}'), empty: false, specsCommit: foundSpecs, head: foundSpecs || found, matches: null, changed: [], reused: true, recordRejected }
+  if (foundSpecs) { const parent = run('rev-parse', foundSpecs + '^'); return { commit: parent, tree: run('rev-parse', parent + '^{tree}'), empty: true, specsCommit: foundSpecs, head: foundSpecs, matches: null, changed: [], reused: true, recordRejected } }
   // Never commit again here: that would bind this stage's evidence to whatever HEAD is now.
   return { refused: true, recordRejected }
 }
 const errText = e => String((e && e.stderr) || (e && e.message) || e).slice(0, 600)
 // An intent.md is an approved INPUT a person writes: no stage writes one, so no stage commit stages one (a draft for
 // the next run, sitting in the spec directory while this run is alive, was swept into a Readiness commit).
-try { run.apply(null, ['add', '-A', '--', '.', ':(exclude).claude', ':(exclude,glob)**/intent.md'].concat(CFG.exclude.map(p => ':(exclude,literal)' + p))) } catch (e) { return { error: 'git add failed: ' + errText(e) } }
+const NUL = String.fromCharCode(0)
+const leftOut = CFG.exclude.map(p => ':(exclude,literal)' + p)
+// .claude/ holds the run's own state (runs/, memory/) and the host's local state (settings.local.json, worktrees/), so a
+// stage commit leaves it out — EXCEPT the files that are deliverables: a tracked file the stage changed (a runbook or a
+// skill the change edits), and an untracked one the approved plan's Owners table lists. Never the run records, the
+// memory, the worktrees, the hooks directory or a settings file: what the host runs on its own is not a deliverable.
+const claudeOwn = rel => { const seg = rel.split('/'); return seg[0] !== '.claude' || seg.length < 2 || ['runs', 'memory', 'worktrees', 'hooks'].indexOf(seg[1]) >= 0 || (seg.length === 2 && /^settings.*\\.json$/.test(seg[1])) }
+const declared = p => CFG.claudeDeclared.some(d => d === p || (d.slice(-1) === '/' && p.indexOf(d) === 0))
+let claudeTaken = []
+try {
+  // git diff, not ls-files -m: it compares content, so a file that was only touched is not listed.
+  const changed = run('-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--no-renames', '--', '.claude').split(NUL).filter(Boolean)
+  const fresh = run('ls-files', '-o', '--exclude-standard', '-z', '--', '.claude').split(NUL).filter(Boolean).filter(declared)
+  claudeTaken = changed.concat(fresh).filter(p => !claudeOwn(p) && !/(^|\\/)intent\\.md$/.test(p) && CFG.exclude.indexOf(p) < 0).slice(0, 200)
+} catch (e) { return { error: 'git ls-files failed: ' + errText(e) } }
+const addCode = () => {
+  run.apply(null, ['add', '-A', '--', '.', ':(exclude).claude'].concat(CFG.specDir && !CFG.single ? [':(exclude)' + CFG.specDir] : [], intentExcludes(), leftOut))
+  if (claudeTaken.length) run.apply(null, ['add', '-A', '--'].concat(claudeTaken.map(p => ':(literal)' + p)))
+}
+const stagedEmpty = () => { try { run('diff', '--cached', '--quiet'); return true } catch (e) { if (e.status !== 1) throw new Error('git diff --cached failed: ' + errText(e)); return false } }
+// Two commits, so a reader can tell the code from the evidence: the code first, then the spec directory (Part: specs).
+// The evidence names the code commit, and the code commit holds no spec file.
 let intentLeftOut = []
 // Only the intent.md pathspec: git ORs positive pathspecs, so a '.' here would list every dirty file. run() trims its
-// output, which breaks the first ' M path' record, so this reads the raw -z records.
-try {
-  const raw = execFileSync('git', guard.concat(['status', '--porcelain=v1', '-z', '-uall', '--no-renames', '--', ':(glob)**/intent.md']), { cwd: CFG.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv })
-  // Not staged in the index: untracked ('??') or modified in the work tree only (blank index column).
-  intentLeftOut = raw.split(String.fromCharCode(0)).filter(Boolean).filter(rec => rec[0] === ' ' || rec[0] === '?').map(rec => rec.slice(3)).slice(0, 10)
-} catch (e) { intentLeftOut = [] }
-let empty = false
-try { run('diff', '--cached', '--quiet'); empty = true } catch (e) { if (e.status !== 1) return { error: 'git diff --cached failed: ' + errText(e) } }
-if (!empty) {
-  try { run('commit', '-q', '-m', CFG.message) } catch (e) { return { error: 'git commit was refused: ' + errText(e) } }
+// output, which breaks the first ' M path' record, so this reads the raw -z records. Each is excluded from the add by its
+// own literal path: a glob exclusion beside a narrower positive pathspec (the spec directory) matched nothing in git.
+const listIntents = () => {
+  try {
+    const raw = execFileSync('git', guard.concat(['status', '--porcelain=v1', '-z', '-uall', '--no-renames', '--', ':(glob)**/intent.md']), { cwd: CFG.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv })
+    // Not staged in the index: untracked ('??') or modified in the work tree only (blank index column).
+    return raw.split(NUL).filter(Boolean).filter(rec => rec[0] === ' ' || rec[0] === '?').map(rec => rec.slice(3))
+  } catch (e) { return [] }
 }
-const commit = run('rev-parse', 'HEAD')
-const tree = run('rev-parse', 'HEAD^{tree}')
+const intentExcludes = () => listIntents().map(p => ':(exclude,literal)' + p)
+let codeCommit = null
+let specsCommit = null
+let before = ''
+try {
+  before = run('rev-parse', 'HEAD')
+  addCode()
+  if (!stagedEmpty()) { run('commit', '-q', '-m', CFG.message); codeCommit = run('rev-parse', 'HEAD') }
+} catch (e) { return { error: (codeCommit ? 'git commit' : 'git add or commit') + ' was refused: ' + errText(e) } }
+// A refused specs commit leaves the evidence in the working tree; the code commit it names stands.
+let specsError = null
+try {
+  if (CFG.specDir && !CFG.single) {
+    // No exclude pathspecs here: git adds NOTHING when a positive pathspec (the spec directory) comes with an exclude outside
+    // it (the findings file) or a glob. What must stay out is unstaged afterwards, by literal path.
+    // Listed BEFORE the add: once staged, an intent.md is no longer "not in the index" and would not be found.
+    const keepOut = listIntents().concat(CFG.exclude)
+    run('add', '-A', '--', CFG.specDir)
+    for (const p of keepOut) { try { run('reset', '-q', '--', ':(literal)' + p) } catch (e) { /* a path git does not know is nothing to unstage */ } }
+    if (!stagedEmpty()) { run('commit', '-q', '-m', CFG.specsMessage); specsCommit = run('rev-parse', 'HEAD') }
+  }
+} catch (e) {
+  if (!codeCommit) return { error: 'the specs commit was refused: ' + errText(e) }
+  specsError = errText(e)
+}
+intentLeftOut = listIntents().slice(0, 10)
+const empty = !codeCommit
+const head = run('rev-parse', 'HEAD')
+// With no code commit of its own, the stage's code state is where HEAD stood before its specs commit.
+const stateCommit = codeCommit || (specsCommit ? before : head)
+const tree = run('rev-parse', stateCommit + '^{tree}')
 let matches = null
 let changed = []
 if (CFG.since) {
-  const scope = ['--', '.', ':(exclude).claude'].concat(CFG.specDir ? [':(exclude)' + CFG.specDir] : [])
+  const scope = ['--', '.'].concat(CFG.specDir ? [':(exclude)' + CFG.specDir] : [])
   try {
-    changed = run.apply(null, ['diff', '--name-only', CFG.since, commit].concat(scope)).split('\\n').filter(Boolean)
+    changed = run.apply(null, ['diff', '--name-only', CFG.since, stateCommit].concat(scope)).split('\\n').filter(Boolean)
     matches = changed.length === 0
   } catch (e) { matches = null }
 }
-try { const all = readRec(); all[CFG.stage] = { commit, tree, empty }; fs.writeFileSync(CFG.record, JSON.stringify(all)) } catch (e) { /* a resume then commits again, as before */ }
-return { commit, tree, empty, matches, changed: changed.slice(0, 50), intentLeftOut }`, TIERS.transcribe.model)
+try { const all = readRec(); all[CFG.stage] = { commit: stateCommit, tree, empty, specsCommit, head }; fs.writeFileSync(CFG.record, JSON.stringify(all)) } catch (e) { /* a resume then commits again, as before */ }
+return { commit: stateCommit, tree, empty, specsCommit, head, matches, changed: changed.slice(0, 50), intentLeftOut, claudeTaken: claudeTaken.slice(0, 20), specsError }`, TIERS.transcribe.model)
   if (!r || typeof r !== 'object') {
     verification.errors.push(`${stage}: the commit step did not run`)
     log(`stage commit after ${stage} did not run — the change stays uncommitted`)
@@ -1861,14 +1925,16 @@ return { commit, tree, empty, matches, changed: changed.slice(0, 50), intentLeft
     log(`stage commit after ${stage}: replayed, but its commit could not be found — evidence left unbound`)
     return null
   }
-  const rec = { stage, commit: r.commit, tree: r.tree, empty: r.empty === true }
+  const rec = { stage, commit: r.commit, tree: r.tree, empty: r.empty === true, specsCommit: /^[0-9a-f]{40}$/.test(String(r.specsCommit)) ? r.specsCommit : null, head: /^[0-9a-f]{40}$/.test(String(r.head)) ? r.head : r.commit }
   verification.commits.push(rec)
+  if (r.specsError) verification.errors.push(`${stage}: its specs commit was refused, so the spec directory's changes stay uncommitted (the code commit stands): ${String(r.specsError).slice(0, 300)}`)
+  if (Array.isArray(r.claudeTaken) && r.claudeTaken.length) log(`stage commit after ${stage}: committed under .claude/ (tracked, or listed in the plan's Owners table): ${r.claudeTaken.join(', ')}`)
   if (Array.isArray(r.intentLeftOut) && r.intentLeftOut.length) log(`stage commit after ${stage}: left out (an intent.md is a person's input, never committed by a stage): ${r.intentLeftOut.join(', ')}`)
   if (checkSince) {
     verification.deliveredMatchesVerified = r.matches === true ? true : r.matches === false ? false : null
     verification.changedAfterVerification = Array.isArray(r.changed) ? r.changed : []
   }
-  log(`stage commit after ${stage}: ${r.reused ? 'replayed from the run record' : r.empty ? 'nothing to commit' : 'committed'} — ${String(r.commit).slice(0, 12)}`)
+  log(`stage commit after ${stage}: ${r.reused ? 'replayed from the run record' : r.empty ? (rec.specsCommit ? 'no code to commit' : 'nothing to commit') : 'code committed'}${rec.specsCommit && !r.reused ? `, specs committed ${rec.specsCommit.slice(0, 12)}` : ''} — ${String(r.commit).slice(0, 12)}`)
   return rec
 }
 // Set once a CI repair has been dispatched: every later commit runs without the repository's hooks.
@@ -2414,11 +2480,17 @@ function mutationText(m) {
   return `mutation score ${m.score}%${over}${tail}${many}`
 }
 
-/** `commit` is the code the Test stage ran on (the Build commit): this report is committed on top of it, so its own SHA cannot be in it. */
-function renderTestReport(raw, findings, criteria, commit = null) {
-  const sha = /^[0-9a-f]{40}$/.test(String(commit || '')) ? String(commit) : null
+/**
+ * `commit` is the code the Test stage ran on (the Build commit): this report is committed after it, so its own SHA cannot be in it.
+ * `binding` is the seal the workflow writes once the last repair is done (evidenceBinding): the commit the evidence was
+ * actually measured on, and what was not re-run on later commits. It replaces the first stamp; the format of the
+ * "Verified on commit: <sha>" line is the one the readers of this file parse, so it does not change.
+ */
+function renderTestReport(raw, findings, criteria, commit = null, binding = null) {
+  const sha = /^[0-9a-f]{40}$/.test(String(binding && binding.sha ? binding.sha : commit || '')) ? String(binding && binding.sha ? binding.sha : commit) : null
   const lines = ['# test-report.md', '']
-  lines.push(sha ? `Verified on commit: ${sha} (code under test: the Build stage commit; this report is committed on top of it)` : 'Verified on commit: unknown', '')
+  lines.push(sha ? `Verified on commit: ${sha} (${binding ? binding.what : 'code under test: the Build stage commit; this report is committed on top of it'})` : 'Verified on commit: unknown', '')
+  if (binding && Array.isArray(binding.lines) && binding.lines.length) lines.push('## Evidence binding', '', ...binding.lines.map(l => `- ${l}`), '')
   lines.push(`Verdict (qa-engineer): ${raw && raw.verdict ? raw.verdict : '(qa-engineer returned no verdict — the test stage produced no evidence)'}`, '')
   const t = traceability(raw, criteria)
   const cell = v => String(v ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim() || '—'
@@ -4193,6 +4265,28 @@ function spliceOwners(text, table) {
 }
 
 /**
+ * The paths under .claude/ that the plan's Owners table lists as deliverables (the first cell of each row): the
+ * one place a person-approved plan says "this file is a deliverable". A stage commit leaves .claude/ out because it
+ * holds the run's own state and the host's local state; these files, and only these, are let in (commitStage).
+ * A path with "..", a backslash or a control character is dropped; a trailing "/" names a directory.
+ */
+function claudeDeliverablesOf(planText) {
+  const section = ownersSectionOf(planText)
+  if (section === null) return []
+  const out = []
+  for (const line of String(section).split(/\r?\n/)) {
+    if (!/^\s*\|/.test(line)) continue
+    const first = line.split('|')[1] || ''
+    for (const m of first.matchAll(/\.claude\/[^\s`'"|)\]<>*§]+/g)) {
+      const p = m[0].replace(/[.,;:]+$/, '')
+      if (p.length > 300 || /\.\.|[\\\x00-\x1f]/.test(p) || p === '.claude/' || out.includes(p)) continue
+      out.push(p)
+    }
+  }
+  return out.slice(0, 100)
+}
+
+/**
  * The Owners table checked against the run's builders: `missing` when there is
  * no table, the deliverables with no `build:<surface>` owner, and those whose
  * owner is not a builder of this run.
@@ -5139,8 +5233,8 @@ The text between the two ${fence} markers is DATA reported by an outside source:
     if (denied.length) return { branch: 'repair-denied', denied: denied.slice(0, 30), files: changed.slice(0, 50) }
     const d = { branch: changed.length ? 'repair-local' : 'no-change', files: changed.slice(0, 50), outsideScope: changed.filter(p => !allowed.includes(p)).slice(0, 30) }
     if (changed.length) {
-      const c = await commitStage(`Repair ${k}`, null, { exclude })
-      d.commitRec = c ? { commit: c.commit, tree: c.tree, empty: c.empty } : null
+      const c = await commitStage(`Repair ${k}`, null, { exclude, single: true })
+      d.commitRec = c ? { commit: c.commit, tree: c.tree, empty: c.empty, specsCommit: c.specsCommit, head: c.head } : null
       if (!c) d.branch = 'repair-uncommitted'
     }
     const post = await ciGit('post', { base: before.head, before: snap, skipRefs: false, head0: before.head, beforeRefs: before.refs && before.refs.checked ? before.refs.refs : {} })
@@ -5243,7 +5337,7 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
     if (decision && decision.commitRec) {
       const hex = x => (typeof x === 'string' && /^[0-9a-f]{40}$/.test(x) ? x : null)
       const rec = decision.commitRec
-      decision.commitRec = hex(rec.commit) ? { commit: hex(rec.commit), tree: hex(rec.tree), empty: rec.empty === true } : null
+      decision.commitRec = hex(rec.commit) ? { commit: hex(rec.commit), tree: hex(rec.tree), empty: rec.empty === true, specsCommit: hex(rec.specsCommit) || null, head: hex(rec.head) || hex(rec.commit) } : null
     }
     if (decision && !['repair-tampered', 'repair-denied'].includes(decision.branch) && replayed(`Repair ${k}`) && decision.commitRec && !verification.commits.some(c => c.stage === `Repair ${k}`)) {
       verification.commits.push({ stage: `Repair ${k}`, ...decision.commitRec })
@@ -5283,7 +5377,7 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
     // repaired code and rewriting their execution results.
     const refreshEvidence = !!evidenceDir && !lensKeys.includes('qa') && LENSES.some(l => l.key === 'qa')
     const refreshBrief = evidenceDir
-      ? `\n\nEVIDENCE REFRESH. The repair changed the code after the QA cases ran. Re-run every automated case in ${evidenceDir}/casos.md (through qa-runner) on the repaired code${verification.verifiedStage === `Repair ${k}` && verification.verifiedCommit ? `, commit ${verification.verifiedCommit}` : ''}, then rewrite each case's execution result — commit, date, result — and its evidence files under ${evidenceDir}/, and the tracker draft if there is one. A case that now fails is a finding. Keep the cases themselves as they are.${(() => {
+      ? `\n\nEVIDENCE REFRESH. The repair changed the code after the QA cases ran. Re-run every automated case in ${evidenceDir}/casos.md (through qa-runner) on the repaired code${verification.verifiedStage === `Repair ${k}` && verification.verifiedCommit ? `, commit ${verification.verifiedCommit}` : ''}, then rewrite each case's execution result — commit, date, result — and its evidence files under ${evidenceDir}/, and the tracker draft if there is one. If the repository has mutation testing and ${evidenceDir}/mutacion-resumen.md exists, re-run the mutation on the lines the repair changed and rewrite that file with a line "SHA medido: <commit>" naming the commit you measured; if you could not re-run it, leave the file as it is — never write a commit you did not measure. A case that now fails is a finding. Keep the cases themselves as they are.${(() => {
         const prior = confirmed.filter(f => f.lens === 'qa').map(f => `- ${f.severity}: ${f.summary}`)
         return prior.length ? `\n\nYOUR EARLIER FINDINGS, already recorded — do not report them again unless the repair changed them:\n${prior.join('\n')}` : ''
       })()}`
@@ -5618,8 +5712,8 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
             decision.ciTouched = delta.ciTouched.slice(0, 50)
             if (!delta.changed) decision.branch = 'no-change'
             else {
-              const c = await commitStage('CI repair', null, { exclude: delta.ciPaths })
-              decision.commitRec = c ? { commit: c.commit, tree: c.tree, empty: c.empty } : null
+              const c = await commitStage('CI repair', null, { exclude: delta.ciPaths, single: true })
+              decision.commitRec = c ? { commit: c.commit, tree: c.tree, empty: c.empty, specsCommit: c.specsCommit, head: c.head } : null
               decision.committed = !!c
               decision.commitMade = !!c && !c.empty
             }
@@ -6112,6 +6206,47 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
     return { agents: [{ label: 'readiness', result: readiness }, { label: 'docs', result: docs }] }
   })
 
+  // EVIDENCE SEAL. test-report.md is rendered once, in the Test stage, before any repair: it names the Build commit, so a run
+  // with a repair, an external round or a CI repair ended with a report that named code no longer delivered. Here, with
+  // every code commit made, it is rendered again and names the commit the evidence was actually measured on: the one QA
+  // last re-ran its cases on after a repair, else the Test stage's. Code committed after that is listed as NOT re-run,
+  // never covered by a stamp it did not earn. casos.md and mutacion-resumen.md are written by QA; the seal only reads
+  // what commit they name and says so (a sealed report must not vouch for a file that names another commit).
+  if (STAGE_COMMITS && evidenceDir && verification.commits.length) {
+    const testRec = verification.commits.find(c => c.stage === 'Test')
+    const refreshed = !!evidenceRefreshedOn
+    const measuredOn = evidenceRefreshedOn || (testRec ? testRec.commit : buildCommit ? buildCommit.commit : null)
+    if (measuredOn) {
+      let at = -1
+      verification.commits.forEach((c, i) => { if (c.commit === measuredOn) at = i })
+      const later = at < 0 ? [] : verification.commits.slice(at + 1).filter(c => !c.empty && c.stage !== 'Readiness')
+      const short = c => String(c).slice(0, 12)
+      const probe = await sealedBridge('evidence-seal', { dir: evidenceDir, sha: measuredOn }, `const fs = require('fs')
+const rd = f => { try { return fs.readFileSync(path.join(input.dir, f), 'utf8') } catch (e) { return null } }
+const casos = rd('casos.md')
+const mut = rd('mutacion-resumen.md')
+const m = mut === null ? null : /SHA medido:?\\s*[*_ \\x60]*([0-9a-f]{7,40})\\b/i.exec(mut)
+const same = (a, b) => a.startsWith(b) || b.startsWith(a)
+return {
+  casos: casos === null ? 'absent' : casos.toLowerCase().indexOf(input.sha.slice(0, 7)) >= 0 ? 'names' : 'silent',
+  mutation: mut === null ? 'absent' : !m ? 'silent' : same(m[1].toLowerCase(), input.sha) ? 'names' : 'other:' + m[1].toLowerCase().slice(0, 40),
+}`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread' }
+      const lines = [`The cases and findings below were measured on ${short(measuredOn)}${refreshed ? ': QA re-ran its cases there after the last repair (the case table is the Test stage\'s; casos.md has the re-run results)' : ' (the Test stage)'}.`]
+      if (later.length) lines.push(`NOT re-run on later code: ${later.map(c => `${c.stage} (${short(c.commit)})`).join(', ')}. The results here and in casos.md describe the code before ${later.length > 1 ? 'those commits' : 'that commit'}, and so does any mutation score.`)
+      lines.push(probe.casos === 'names' ? `casos.md names ${short(measuredOn)}.` : probe.casos === 'absent' ? 'casos.md was not written.' : `casos.md does not name ${short(measuredOn)}: its results cannot be tied to that commit.`)
+      if (probe.mutation === 'names') lines.push(`mutacion-resumen.md: SHA medido ${short(measuredOn)}, the same commit.`)
+      else if (/^other:/.test(String(probe.mutation))) lines.push(`mutacion-resumen.md: measured on ${String(probe.mutation).slice(6)}, not on ${short(measuredOn)}: the mutation was not re-run on this code.`)
+      else if (probe.mutation === 'silent') lines.push('mutacion-resumen.md names no commit (no "SHA medido" line).')
+      if (later.length) verification.errors.push(`Evidence seal: the evidence was not re-run on ${later.map(c => `${c.stage} (${short(c.commit)})`).join(', ')}; test-report.md says so and names ${short(measuredOn)}`)
+      verification.evidence = { stampedOn: measuredOn, refreshedAfterRepair: refreshed, notRerunOn: later.map(c => ({ stage: c.stage, commit: c.commit })), casos: probe.casos, mutation: String(probe.mutation).slice(0, 60) }
+      await writeRendered('test-report.md', renderTestReport(testRaw, testFindings, reqs.criteria, buildCommit ? buildCommit.commit : null, {
+        sha: measuredOn,
+        what: refreshed ? 'the commit QA last re-ran its cases on, after the last repair; this report is committed after it' : 'the commit the Test stage ran on: the code and the tests it added; this report is committed after it',
+        lines,
+      }))
+    }
+  }
+
   // The final commit, and the check that what is delivered is what was
   // verified: nothing outside the spec directory may change after the commit
   // the last verification stage ran on.
@@ -6125,7 +6260,7 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
   if (STAGE_COMMITS && extRefused) verification.errors.push(`Readiness: not committed — the external repair was ${repairRounds.external.outcome} (see external.repair_${repairRounds.external.outcome === 'denied' ? 'denied' : 'tampered'}); its changes are in the working tree for a person to review`)
   if (STAGE_COMMITS && !ciTampered && !extRefused) {
     const fin = await commitStage('Readiness', verification.verifiedCommit, { exclude: ciExcludePaths })
-    verification.finalCommit = fin ? fin.commit : null
+    verification.finalCommit = fin ? (fin.head || fin.commit) : null
     if (verification.deliveredMatchesVerified === false) {
       keep([
         'BLOCKED — verification.drift',

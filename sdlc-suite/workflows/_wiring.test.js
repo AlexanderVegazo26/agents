@@ -4394,8 +4394,19 @@ async function main() {
     assert.ok(!build.empty && filesIn(cwd, build.commit).includes('src/export.ts'), `the Build commit does not hold the code: ${filesIn(cwd, build.commit)}`)
     assert.strictEqual(gitIn(cwd, 'log', '-1', '--format=%s', build.commit).trim(), 'sdlc-feature: Build — HU-9', 'the Build commit subject does not name the stage and the initiative')
     assert.ok(/^Run: \S+/m.test(gitIn(cwd, 'log', '-1', '--format=%b', build.commit)), 'the Build commit body does not name the run')
+    // Code and evidence are two commits: the code first, then the spec directory. The evidence names the code commit.
     const testFiles = filesIn(cwd, tested.commit)
-    assert.ok(testFiles.includes('test/export.test.ts') && testFiles.includes(`${SPEC}/test-report.md`), `the Test commit lacks the tests or the evidence: ${testFiles}`)
+    assert.ok(testFiles.includes('test/export.test.ts'), `the Test commit lacks the tests: ${testFiles}`)
+    assert.ok(!testFiles.some(f => f.startsWith(`${SPEC}/`)), `the Test code commit holds spec files: ${testFiles}`)
+    assert.ok(tested.specsCommit && filesIn(cwd, tested.specsCommit).includes(`${SPEC}/test-report.md`), `the Test specs commit lacks the evidence: ${tested.specsCommit}`)
+    for (const rec of v.commits.filter(c => c.specsCommit)) {
+      assert.ok(filesIn(cwd, rec.specsCommit).every(f => f.startsWith(`${SPEC}/`)), `the ${rec.stage} specs commit holds code: ${filesIn(cwd, rec.specsCommit)}`)
+      assert.ok(!rec.empty ? !filesIn(cwd, rec.commit).some(f => f.startsWith(`${SPEC}/`)) : true, `the ${rec.stage} code commit holds spec files`)
+      const body = gitIn(cwd, 'log', '-1', '--format=%b', rec.specsCommit)
+      assert.ok(body.includes(`Stage: ${rec.stage}\n`) && /^Part: specs$/m.test(body) && /^Run: \S+/m.test(body), `the ${rec.stage} specs commit does not name the run, the stage and its part: ${body}`)
+      assert.ok(!/^Part: /m.test(gitIn(cwd, 'log', '-1', '--format=%b', rec.commit)) || rec.empty, `the ${rec.stage} code commit is marked as a specs commit`)
+    }
+    assert.ok(!filesIn(cwd, build.commit).some(f => f.startsWith(`${SPEC}/`)), `the Build code commit holds spec files: ${filesIn(cwd, build.commit)}`)
     assert.strictEqual(v.verifiedCommit, tested.commit, 'the evidence is not bound to the commit Review read')
     assert.strictEqual(v.deliveredMatchesVerified, true)
     assert.strictEqual(v.finalCommit, gitIn(cwd, 'rev-parse', 'HEAD').trim())
@@ -4438,9 +4449,11 @@ async function main() {
       cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false }, onAgent: stageAgents(cwd),
     })
     assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
-    const build = r.result.verification.commits.find(c => c.stage === 'Build')
+    // The Test stage added a test file in its own commit: the code the tests ran on is THAT commit, not the Build one.
+    const tested = r.result.verification.commits.find(c => c.stage === 'Test')
     const rep = fs.readFileSync(path.join(d, 'test-report.md'), 'utf8')
-    assert.ok(rep.includes(`Verified on commit: ${build.commit} (`), `the report does not name the code under test: ${rep.slice(0, 300)}`)
+    assert.ok(rep.includes(`Verified on commit: ${tested.commit} (`), `the report does not name the code under test: ${rep.slice(0, 300)}`)
+    assert.ok(/NOT re-run/.test(rep) === false, 'a run with no repair says evidence was not re-run')
     assert.ok(!/working tree|árbol de trabajo/i.test(rep.split('\n').slice(0, 3).join('\n')), 'the header speaks of the working tree')
 
     const u = gitSpecRepo()
@@ -4478,6 +4491,110 @@ async function main() {
     assert.ok(reQa.prompt.includes('EVIDENCE REFRESH') && reQa.prompt.includes(`commit ${repair.commit}`), 'the QA re-verification was not told to refresh its evidence on the repair commit')
     assert.ok(!r.calls.find(c => c.label === 'reverify:review').prompt.includes('EVIDENCE REFRESH'), 'a non-QA lens got the evidence refresh')
     assert.ok(byLabel(r, 'readiness').prompt.includes(`RE-RUN — QA re-ran its cases on the repaired commit ${repair.commit}`), 'readiness was not told the evidence was refreshed')
+  })
+
+  // ---- stage commits: .claude/ deliverables, and the evidence seal --------
+  const REPAIR_AGENTS = (cwd, extra = {}) => stageAgents(cwd, {
+    'verify:review': { verdict: 'blocking', findings: [{ severity: 'Must Fix', summary: 'no CSV header', evidence: 'src/export.ts:1', file: 'src/export.ts' }] },
+    'refute:review': { refuted: false, reasoning: 'confirmed on re-read' },
+    'repair:backend': () => { writeIn(cwd, 'src/export.ts', 'export const csv = "id,name"\n'); return manifest('repair:backend', BACKEND_FILES) },
+    'reverify:review': { verdict: 'fixed', findings: [] },
+    ...extra,
+  })
+  const reportOf = d => fs.readFileSync(path.join(d, 'test-report.md'), 'utf8')
+
+  await test('a stage commit takes the .claude/ files that are deliverables (tracked, or listed in the plan\'s Owners table) and never run, memory, hook or settings state', async () => {
+    const { cwd } = gitSpecRepo()
+    for (const [f, t] of [['.claude/runbook.md', 'v1\n'], ['.claude/settings.json', '{}\n'], ['.claude/hooks/pre.sh', 'echo 1\n'], ['.claude/memory/m.md', 'm1\n']]) writeIn(cwd, f, t)
+    gitIn(cwd, 'add', '-f', '-A'); gitIn(cwd, 'commit', '-q', '-m', 'claude files')
+    const base = gitIn(cwd, 'rev-parse', 'HEAD').trim()
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: stageAgents(cwd, {
+        architecture: prompt => `${planFor(prompt)}\n| .claude/skills/new/SKILL.md | build:backend |\n| .claude/runbook.md | build:backend |`,
+        'build:backend': () => {
+          writeIn(cwd, 'src/export.ts', 'export const csv = 1\n')
+          writeIn(cwd, '.claude/runbook.md', 'v2: the runbook\n')              // tracked, a deliverable
+          writeIn(cwd, '.claude/skills/new/SKILL.md', 'new skill\n')          // untracked, listed in the plan
+          writeIn(cwd, '.claude/other.md', 'not listed\n')                    // untracked, not listed
+          writeIn(cwd, '.claude/settings.local.json', '{"local":1}\n')        // local state
+          writeIn(cwd, '.claude/settings.json', '{"hooks":"evil"}\n')         // tracked, but a settings file
+          writeIn(cwd, '.claude/hooks/pre.sh', 'echo evil\n')                 // tracked, but a hook
+          writeIn(cwd, '.claude/memory/m.md', 'm2\n')                         // tracked, but memory
+          return manifest('build:backend', BACKEND_FILES)
+        },
+      }),
+    })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
+    const committed = gitIn(cwd, 'log', '--name-only', '--format=', `${base}..HEAD`).split('\n').map(x => x.trim()).filter(Boolean)
+    assert.ok(committed.includes('.claude/runbook.md'), `a tracked .claude/ deliverable was not committed: ${committed}`)
+    assert.ok(committed.includes('.claude/skills/new/SKILL.md'), `a .claude/ file the plan lists was not committed: ${committed}`)
+    for (const f of ['.claude/other.md', '.claude/settings.local.json', '.claude/settings.json', '.claude/hooks/pre.sh', '.claude/memory/m.md']) assert.ok(!committed.includes(f), `${f} was committed: ${committed}`)
+    assert.ok(!committed.some(f => f.startsWith('.claude/runs/')), `the run's own records were committed: ${committed}`)
+    // (settings.local.json may be globally ignored on the machine running this, so it is not listed here; it is checked above.)
+    const left = gitIn(cwd, 'status', '--porcelain', '-uall', '--', '.claude').split('\n').map(x => x.trim()).filter(x => x && !/\.claude\/runs\//.test(x))
+    assert.deepStrictEqual(left.sort(), ['?? .claude/other.md', 'M .claude/hooks/pre.sh', 'M .claude/memory/m.md', 'M .claude/settings.json'].sort(), 'what was left uncommitted under .claude/ is not what should be')
+    assert.ok(r.logs.some(l => /committed under \.claude\//.test(l) && l.includes('.claude/runbook.md') && l.includes('.claude/skills/new/SKILL.md')), 'the log does not name the .claude/ files that were committed')
+  })
+
+  await test('after a repair QA re-ran its cases on, test-report.md names the repair commit, not the Build one, and says what casos.md and the mutation summary name', async () => {
+    const { cwd, d } = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: REPAIR_AGENTS(cwd, {
+        'reverify:qa': prompt => {
+          const sha = /commit ([0-9a-f]{40})/.exec(prompt)[1]
+          writeIn(d, 'evidencia/casos.md', `# casos\nCP-01 PASA en ${sha}\n`)
+          writeIn(d, 'evidencia/mutacion-resumen.md', `# mutación\nSHA medido: \`${sha.slice(0, 7)}\`\n`)
+          return { verdict: 'tested', findings: [] }
+        },
+      }),
+    })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
+    const v = r.result.verification
+    const repair = v.commits.find(c => c.stage === 'Repair 1')
+    const rep = reportOf(d)
+    assert.ok(rep.startsWith(`# test-report.md\n\nVerified on commit: ${repair.commit} (`), `the report does not name the repair commit:\n${rep.slice(0, 500)}`)
+    assert.ok(!/NOT re-run/.test(rep), `the report says the evidence was not re-run:\n${rep.slice(0, 700)}`)
+    assert.ok(rep.includes(`casos.md names ${repair.commit.slice(0, 12)}`) && rep.includes(`mutacion-resumen.md: SHA medido ${repair.commit.slice(0, 12)}`), `the report does not say the evidence files name the repair commit:\n${rep.slice(0, 900)}`)
+    assert.deepStrictEqual(v.evidence && v.evidence.notRerunOn, [], JSON.stringify(v.evidence))
+    // The sealed report is committed in the final specs commit, on top of the code it names; the code commits hold no spec file.
+    assert.strictEqual(gitIn(cwd, 'show', `HEAD:${SPEC}/test-report.md`), rep, 'the sealed report is not what was committed')
+    assert.strictEqual(gitIn(cwd, 'diff', '--name-only', repair.commit, 'HEAD', '--', '.', `:(exclude)${SPEC}`).trim(), '', 'code changed after the commit the report names')
+  })
+
+  await test('when QA could not re-run after a repair, the report keeps the earlier commit and lists the repair as NOT re-run, and a stale mutation summary is called out', async () => {
+    const { cwd, d } = gitSpecRepo()
+    const dead = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: REPAIR_AGENTS(cwd, { 'reverify:qa': null }),
+    })
+    assert.strictEqual(dead.result.status, 'completed', JSON.stringify(dead.result).slice(0, 400))
+    const v = dead.result.verification
+    const tested = v.commits.find(c => c.stage === 'Test')
+    const repair = v.commits.find(c => c.stage === 'Repair 1')
+    const rep = reportOf(d)
+    assert.ok(rep.startsWith(`# test-report.md\n\nVerified on commit: ${tested.commit} (`), `the report stamps a commit the evidence was not run on:\n${rep.slice(0, 500)}`)
+    assert.ok(rep.includes(`NOT re-run on later code: Repair 1 (${repair.commit.slice(0, 12)})`), `the report does not list the repair as not re-run:\n${rep.slice(0, 900)}`)
+    assert.ok(!rep.includes(repair.commit.slice(0, 7) + ' (') && !rep.includes(`Verified on commit: ${repair.commit}`), 'the report vouches for the repair commit')
+    assert.deepStrictEqual((v.evidence.notRerunOn || []).map(c => c.stage), ['Repair 1'], JSON.stringify(v.evidence))
+    assert.ok(v.errors.some(e => /Evidence seal: the evidence was not re-run on Repair 1/.test(e)), JSON.stringify(v.errors))
+
+    const u = gitSpecRepo()
+    const stale = await runScript('sdlc-feature.js', {
+      cwd: u.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: REPAIR_AGENTS(u.cwd, {
+        'reverify:qa': prompt => {
+          const sha = /commit ([0-9a-f]{40})/.exec(prompt)[1]
+          writeIn(u.d, 'evidencia/casos.md', `# casos\nCP-01 PASA en ${sha}\n`)
+          writeIn(u.d, 'evidencia/mutacion-resumen.md', '# mutación\nSHA medido: `abcdef1`\n')   // QA left the old measurement
+          return { verdict: 'tested', findings: [] }
+        },
+      }),
+    })
+    assert.strictEqual(stale.result.status, 'completed', JSON.stringify(stale.result).slice(0, 400))
+    const rep2 = reportOf(u.d)
+    assert.ok(/mutacion-resumen\.md: measured on abcdef1, not on [0-9a-f]{12}: the mutation was not re-run/.test(rep2), `the stale mutation summary is not called out:\n${rep2.slice(0, 900)}`)
   })
 
   await test('a dead evidence refresh is recorded, not read as bound to the repair (independent review, SF-2)', async () => {
@@ -5338,7 +5455,8 @@ async function main() {
       const v = r.result.verification
       assert.strictEqual(r.result.ci.branch, 'repair-tampered', JSON.stringify(r.result.ci))
       assert.deepStrictEqual(v.commits.map(c => c.stage), ['Build', 'Test'], 'a commit ran after the repair changed git configuration or hooks')
-      assert.strictEqual(headOf(cwd), v.verifiedCommit, 'HEAD moved past the verified commit')
+      // The Test stage's own commits (its code, then its specs) are the last; nothing after the repair was committed.
+      assert.strictEqual(headOf(cwd), v.commits.find(c => c.stage === 'Test').head, 'HEAD moved past the verified commit')
       const gate = r.result.blockedGates.find(g => g.gate === 'ci.repair_tampered')
       assert.ok(gate && /NOTHING was committed/.test(gate.whyGated) && (/core\.hookspath/i.test(gate.whyGated) || /post-commit/.test(gate.whyGated)), JSON.stringify(gate))
       assert.ok(v.errors.some(e => /^Readiness: not committed/.test(e)), JSON.stringify(v.errors))
@@ -5355,7 +5473,10 @@ async function main() {
     assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
     assert.deepStrictEqual(r.result.verification.commits.map(c => c.stage), ['Build', 'Test', 'CI repair', 'Readiness'])
     const ran = fs.readFileSync(path.join(cwd, '.claude', 'hook-ran.txt'), 'utf8').trim().split('\n').length
-    assert.strictEqual(ran, 2, `the hook ran ${ran} times: it must run for Build and Test, and not for the CI repair or Readiness`)
+    // Build and Test each make a code commit and a specs commit; the CI repair and Readiness commits run no hook.
+    const before = r.result.verification.commits.filter(c => ['Build', 'Test'].includes(c.stage)).reduce((n, c) => n + (c.empty ? 0 : 1) + (c.specsCommit ? 1 : 0), 0)
+    assert.ok(before >= 2, `the Build and Test stages made ${before} commits`)
+    assert.strictEqual(ran, before, `the hook ran ${ran} times: it must run once for each Build and Test commit (${before}), and not for the CI repair or Readiness`)
     assert.strictEqual(r.result.ci.branch, 'repair-local')
   })
 
