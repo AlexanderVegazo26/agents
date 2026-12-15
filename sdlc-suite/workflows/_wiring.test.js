@@ -6091,6 +6091,79 @@ async function main() {
     assert.ok(/## Rejected design items/.test(p) && p.includes(`${SPEC}/spec.md`), 'the designer is not pointed at the spec\'s rejected section')
   })
 
+  // ------------------------------------------------ pauseAfterDesign / approvedDesign
+  const RET_CHANGES = '- **RET-1** — export history | fix: a new page | criteria: AC-2 | scope: changes'
+  const pdArgs = extra => ({ initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, ...extra })
+  async function designPausedRun(ux = uxWith([RET_CHANGES]), requirements) {
+    const { cwd, d } = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ pauseAfterDesign: true }), onAgent: featureAgents({ 'ux-spec': ux, ...(requirements ? { requirements } : {}) }) })
+    return { cwd, d, r }
+  }
+
+  await test('pauseAfterDesign: Design runs, nothing is built, and the result carries design.md and the returned items', async () => {
+    const { d, r } = await designPausedRun()
+    assert.strictEqual(r.result.status, 'awaiting-design-approval', JSON.stringify(r.result).slice(0, 400))
+    assert.ok(byLabel(r, 'ux-spec') && byLabel(r, 'mock'), 'Design did not run')
+    assert.ok(!r.calls.some(c => c.label.startsWith('build:')), 'the run built before the design was approved')
+    assert.ok(fs.existsSync(path.join(d, 'design.md')) && r.result.handoff.files['design.md'], 'design.md is not reported')
+    assert.deepStrictEqual(r.result.returnedItems.map(i => i.id), ['RET-1'])
+    assert.ok(r.result.humanDecisionRequired.some(x => /^Decide RET-1/.test(x)), JSON.stringify(r.result.humanDecisionRequired))
+    assert.ok(/design\.md/.test(r.result.next) && /"approvedPlan":true/.test(r.result.next) && /"approvedDesign":true/.test(r.result.next) && !/pauseAfterDesign/.test(r.result.next), r.result.next)
+  })
+
+  await test('the approved run adopts the committed design.md: no Design agent, and the person\'s edit is what Build reads', async () => {
+    const { cwd, d } = await designPausedRun()
+    fs.writeFileSync(path.join(d, 'design.md'), fs.readFileSync(path.join(d, 'design.md'), 'utf8').replace('scope: changes', 'scope: within').replace('a new page', 'a link to the history page'))
+    commitAll(cwd, 'approve plan and design')
+    const a = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents() })
+    assert.strictEqual(a.result.status, 'completed', JSON.stringify(a.result).slice(0, 400))
+    assert.ok(!a.calls.some(c => c.label === 'ux-spec' || c.label === 'mock'), 'Design ran again')
+    const fe = byLabel(a, 'build:frontend').prompt
+    assert.ok(fe.includes(`${SPEC}/design.md`) || fe.includes('design.md'), 'the frontend builder is not pointed at design.md')
+    assert.ok(/DESIGN-RETURNED ITEMS/.test(fe) && fe.includes('a link to the history page') && !fe.includes('a new page'), 'the builder did not get the edited item')
+  })
+
+  await test('the approved run keeps the gates: an item still "scope: changes" in the committed design.md stops it before Build', async () => {
+    const { cwd } = await designPausedRun()
+    commitAll(cwd, 'approve without settling')
+    const a = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents() })
+    assert.strictEqual(a.result.status, 'stopped', JSON.stringify(a.result).slice(0, 300))
+    assert.ok(a.result.blockedGates.some(g => g.gate === 'design.scopeChange') && /approvedDesign: true/.test(a.result.reason), a.result.reason)
+    assert.ok(!a.calls.some(c => c.label === 'ux-spec' || c.label.startsWith('build:')), 'Design re-ran or Build started')
+  })
+
+  await test('an item listed under "## Rejected design items" in spec.md is not gated or built by the approved run', async () => {
+    const { cwd, d } = await designPausedRun()
+    fs.appendFileSync(path.join(d, 'spec.md'), NL + '## Rejected design items' + NL + NL + '- RET-1 — out of scope for this HU' + NL)
+    commitAll(cwd, 'approve, rejecting RET-1')
+    const a = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents() })
+    assert.strictEqual(a.result.status, 'completed', JSON.stringify(a.result).slice(0, 300))
+    assert.ok(!/DESIGN-RETURNED ITEMS/.test(byLabel(a, 'build:frontend').prompt), 'a rejected item reached the builder')
+    assert.ok(a.logs.some(l => /listed under "Rejected design items"/.test(l)), a.logs.join(NL))
+  })
+
+  await test('approvedDesign needs approvedPlan, and needs design.md committed', async () => {
+    const lone = await runScript('sdlc-feature.js', { cwd: gitSpecRepo().cwd, args: pdArgs({ approvedDesign: true }), onAgent: featureAgents() })
+    assert.strictEqual(lone.result.status, 'stopped')
+    assert.ok(/approvedDesign needs args\.approvedPlan/.test(lone.result.reason), lone.result.reason)
+    const { cwd, d } = await designPausedRun(uxWith(['None.']))
+    commitAll(cwd, 'plan only')
+    fs.appendFileSync(path.join(d, 'design.md'), NL + 'EDITED-NOT-COMMITTED' + NL)
+    const a = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents() })
+    assert.strictEqual(a.result.status, 'stopped', JSON.stringify(a.result).slice(0, 300))
+    assert.ok(/approvedDesign: design\.md .* must be committed/.test(a.result.reason), a.result.reason)
+  })
+
+  await test('without approvedDesign an approved run still designs again (default unchanged); without a frontend pauseAfterDesign is the plan pause', async () => {
+    const { cwd } = await designPausedRun(uxWith(['None.']))
+    commitAll(cwd, 'approve')
+    const a = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true }), onAgent: featureAgents({ 'ux-spec': uxWith(['None.']) }) })
+    assert.ok(byLabel(a, 'ux-spec'), 'approvedPlan alone no longer runs Design')
+    const b = await designPausedRun(undefined, { ...REQS, surfaces: ['backend'] })
+    assert.strictEqual(b.r.result.status, 'awaiting-plan-approval', JSON.stringify(b.r.result).slice(0, 300))
+    assert.ok(!b.r.calls.some(c => c.label === 'ux-spec'), 'Design ran without a frontend surface')
+  })
+
   await test('a returned item with no fix goes to the plan gaps; "None." and a RET token inside a code fence change nothing', async () => {
     const nofix = await runScript('sdlc-feature.js', { cwd: tmpdir('ret-nofix'), args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ 'ux-spec': uxWith(['- **RET-2** — which locale formats the date? | fix: none | criteria: AC-1 | scope: within']) }) })
     noStop(nofix)
