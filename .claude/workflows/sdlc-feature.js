@@ -1766,8 +1766,10 @@ async function commitStage(stage, checkSince = null, opts = {}) {
     specsMessage: SPEC_DIR && opts.single !== true ? stageCommitMessage(stage, 'specs') : null,
     // One commit, as before: a round whose caller reads how HEAD moved (the external and the CI repair).
     single: opts.single === true,
-    // Files under .claude/ the approved plan lists as deliverables: the only untracked ones a stage commit takes.
+    // Files under .claude/ the plan's Owners table lists as deliverables: the only ones a stage commit takes.
     claudeDeclared: claudeDeliverablesOf(PLAN_TEXT),
+    // Paths under .claude/ that were dirty when the run started (null: unknown, so none is taken).
+    claudeDirt: CLAUDE_DIRT,
     stage, runId: RUN.runId, record: `${RUN.dir}/stage-commits.json`, reuse: opts.reuse === true,
     // The external findings file is another tool's output, read by the workflow: never part of a stage commit.
     exclude: [...(Array.isArray(opts.exclude) ? opts.exclude.map(String).filter(Boolean) : []), ...(EXTERNAL.file ? [EXTERNAL.file] : [])],
@@ -1837,21 +1839,52 @@ const errText = e => String((e && e.stderr) || (e && e.message) || e).slice(0, 6
 const NUL = String.fromCharCode(0)
 const leftOut = CFG.exclude.map(p => ':(exclude,literal)' + p)
 // .claude/ holds the run's own state (runs/, memory/) and the host's local state (settings.local.json, worktrees/), so a
-// stage commit leaves it out — EXCEPT the files that are deliverables: a tracked file the stage changed (a runbook or a
-// skill the change edits), and an untracked one the approved plan's Owners table lists. Never the run records, the
-// memory, the worktrees, the hooks directory or a settings file: what the host runs on its own is not a deliverable.
-const claudeOwn = rel => { const seg = rel.split('/'); return seg[0] !== '.claude' || seg.length < 2 || ['runs', 'memory', 'worktrees', 'hooks'].indexOf(seg[1]) >= 0 || (seg.length === 2 && /^settings.*\\.json$/.test(seg[1])) }
+// stage commit leaves it out — EXCEPT the files the plan's Owners table lists as deliverables (the plan the run holds: a
+// person's when approvedPlan is on, the architect's own output otherwise), and only those the STAGE ITSELF changed:
+// a path that was already dirty when the run started (a person's uncommitted edit) is never taken. The external round
+// and the CI repair take none. Never the run records, the memory, the worktrees, a hooks directory or a settings file, at
+// any depth: what the host runs on its own is not a deliverable.
+const claudeAny = rel => {
+  const seg = rel.split('/')
+  const i = seg.indexOf('.claude')
+  if (i < 0) return false
+  const r = seg.slice(i + 1)
+  return !r.length || ['runs', 'memory', 'worktrees', 'hooks'].indexOf(r[0]) >= 0 || (r.length === 1 && /^settings.*\\.json$/.test(r[0]))
+}
+const claudeOwn = rel => rel.split('/')[0] !== '.claude' || claudeAny(rel)
 const declared = p => CFG.claudeDeclared.some(d => d === p || (d.slice(-1) === '/' && p.indexOf(d) === 0))
 let claudeTaken = []
+let claudeMissing = []
 try {
-  // git diff, not ls-files -m: it compares content, so a file that was only touched is not listed.
-  const changed = run('-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--no-renames', '--', '.claude').split(NUL).filter(Boolean)
-  const fresh = run('ls-files', '-o', '--exclude-standard', '-z', '--', '.claude').split(NUL).filter(Boolean).filter(declared)
-  claudeTaken = changed.concat(fresh).filter(p => !claudeOwn(p) && !/(^|\\/)intent\\.md$/.test(p) && CFG.exclude.indexOf(p) < 0).slice(0, 200)
-} catch (e) { return { error: 'git ls-files failed: ' + errText(e) } }
+  // Fail closed: with no record of what was dirty at the start, or in a single-commit round, nothing under .claude/ is taken.
+  if (!CFG.single && Array.isArray(CFG.claudeDirt)) {
+    const atStart = new Set(CFG.claudeDirt)
+    // git diff, not ls-files -m: it compares content, so a file that was only touched is not listed.
+    const changed = run('-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--no-renames', '--', '.claude').split(NUL).filter(Boolean)
+    const fresh = run('-c', 'core.quotePath=false', 'ls-files', '-o', '--exclude-standard', '-z', '--', '.claude').split(NUL).filter(Boolean)
+    claudeTaken = changed.concat(fresh).filter(p => declared(p) && !claudeOwn(p) && !atStart.has(p) && !/(^|\\/)intent\\.md$/.test(p) && CFG.exclude.indexOf(p) < 0).slice(0, 200)
+  }
+  // A declared path that names no file (a directory without its trailing "/", or a file nobody wrote) is said, never guessed at.
+  for (const d of CFG.claudeDeclared) {
+    let st = null
+    try { st = fs.statSync(path.join(CFG.root, d)) } catch (e) { st = null }
+    if (!st) claudeMissing.push(d + ' (no such file)')
+    else if (st.isDirectory() && d.slice(-1) !== '/') claudeMissing.push(d + ' (a directory: end it with "/" to take the files under it)')
+  }
+} catch (e) { return { error: 'git diff or ls-files failed: ' + errText(e) } }
 const addCode = () => {
   run.apply(null, ['add', '-A', '--', '.', ':(exclude).claude'].concat(CFG.specDir && !CFG.single ? [':(exclude)' + CFG.specDir] : [], intentExcludes(), leftOut))
   if (claudeTaken.length) run.apply(null, ['add', '-A', '--'].concat(claudeTaken.map(p => ':(literal)' + p)))
+}
+// git commit takes the whole index, whatever this step added: a builder's git add -f .claude/settings.json, a nested
+// pkg/.claude/settings.local.json swept in by add -A, or a .claude/ file nobody listed. Unstaged before every commit.
+const scrubbed = []
+const scrubIndex = () => {
+  for (const p of run('-c', 'core.quotePath=false', 'diff', '--cached', '--name-only', '-z', '--no-renames').split(NUL).filter(Boolean)) {
+    if (!(claudeAny(p) || (p.split('/')[0] === '.claude' && claudeTaken.indexOf(p) < 0))) continue
+    try { run('reset', '-q', '--', ':(literal)' + p) } catch (e) { throw new Error('could not unstage ' + p + ': ' + errText(e)) }
+    scrubbed.push(p)
+  }
 }
 const stagedEmpty = () => { try { run('diff', '--cached', '--quiet'); return true } catch (e) { if (e.status !== 1) throw new Error('git diff --cached failed: ' + errText(e)); return false } }
 // Two commits, so a reader can tell the code from the evidence: the code first, then the spec directory (Part: specs).
@@ -1874,6 +1907,7 @@ let before = ''
 try {
   before = run('rev-parse', 'HEAD')
   addCode()
+  scrubIndex()
   if (!stagedEmpty()) { run('commit', '-q', '-m', CFG.message); codeCommit = run('rev-parse', 'HEAD') }
 } catch (e) { return { error: (codeCommit ? 'git commit' : 'git add or commit') + ' was refused: ' + errText(e) } }
 // A refused specs commit leaves the evidence in the working tree; the code commit it names stands.
@@ -1886,6 +1920,7 @@ try {
     const keepOut = listIntents().concat(CFG.exclude)
     run('add', '-A', '--', CFG.specDir)
     for (const p of keepOut) { try { run('reset', '-q', '--', ':(literal)' + p) } catch (e) { /* a path git does not know is nothing to unstage */ } }
+    scrubIndex()
     if (!stagedEmpty()) { run('commit', '-q', '-m', CFG.specsMessage); specsCommit = run('rev-parse', 'HEAD') }
   }
 } catch (e) {
@@ -1908,7 +1943,7 @@ if (CFG.since) {
   } catch (e) { matches = null }
 }
 try { const all = readRec(); all[CFG.stage] = { commit: stateCommit, tree, empty, specsCommit, head }; fs.writeFileSync(CFG.record, JSON.stringify(all)) } catch (e) { /* a resume then commits again, as before */ }
-return { commit: stateCommit, tree, empty, specsCommit, head, matches, changed: changed.slice(0, 50), intentLeftOut, claudeTaken: claudeTaken.slice(0, 20), specsError }`, TIERS.transcribe.model)
+return { commit: stateCommit, tree, empty, specsCommit, head, matches, changed: changed.slice(0, 50), intentLeftOut, claudeTaken: claudeTaken.slice(0, 20), claudeMissing: claudeMissing.slice(0, 10), scrubbed: scrubbed.slice(0, 20), specsError }`, TIERS.transcribe.model)
   if (!r || typeof r !== 'object') {
     verification.errors.push(`${stage}: the commit step did not run`)
     log(`stage commit after ${stage} did not run — the change stays uncommitted`)
@@ -1928,7 +1963,14 @@ return { commit: stateCommit, tree, empty, specsCommit, head, matches, changed: 
   const rec = { stage, commit: r.commit, tree: r.tree, empty: r.empty === true, specsCommit: /^[0-9a-f]{40}$/.test(String(r.specsCommit)) ? r.specsCommit : null, head: /^[0-9a-f]{40}$/.test(String(r.head)) ? r.head : r.commit }
   verification.commits.push(rec)
   if (r.specsError) verification.errors.push(`${stage}: its specs commit was refused, so the spec directory's changes stay uncommitted (the code commit stands): ${String(r.specsError).slice(0, 300)}`)
-  if (Array.isArray(r.claudeTaken) && r.claudeTaken.length) log(`stage commit after ${stage}: committed under .claude/ (tracked, or listed in the plan's Owners table): ${r.claudeTaken.join(', ')}`)
+  if (Array.isArray(r.claudeTaken) && r.claudeTaken.length) log(`stage commit after ${stage}: committed under .claude/ (listed in the plan's Owners table, and not dirty when the run started): ${r.claudeTaken.join(', ')}`)
+  for (const m of Array.isArray(r.claudeMissing) ? r.claudeMissing : []) {
+    if (!CLAUDE_MISSING_SAID.has(m)) { CLAUDE_MISSING_SAID.add(m); log(`stage commit after ${stage}: the plan lists ${m}; nothing under it was committed`) }
+  }
+  if (Array.isArray(r.scrubbed) && r.scrubbed.length) {
+    verification.errors.push(`${stage}: unstaged before the commit (a .claude/ path nobody listed, or one the flow never commits: hooks, settings, run records, memory): ${r.scrubbed.join(', ').slice(0, 300)}`)
+    log(`stage commit after ${stage}: unstaged ${r.scrubbed.join(', ')}`)
+  }
   if (Array.isArray(r.intentLeftOut) && r.intentLeftOut.length) log(`stage commit after ${stage}: left out (an intent.md is a person's input, never committed by a stage): ${r.intentLeftOut.join(', ')}`)
   if (checkSince) {
     verification.deliveredMatchesVerified = r.matches === true ? true : r.matches === false ? false : null
@@ -1936,6 +1978,34 @@ return { commit: stateCommit, tree, empty, specsCommit, head, matches, changed: 
   }
   log(`stage commit after ${stage}: ${r.reused ? 'replayed from the run record' : r.empty ? (rec.specsCommit ? 'no code to commit' : 'nothing to commit') : 'code committed'}${rec.specsCommit && !r.reused ? `, specs committed ${rec.specsCommit.slice(0, 12)}` : ''} — ${String(r.commit).slice(0, 12)}`)
   return rec
+}
+// Paths under .claude/ that were dirty (modified, deleted or untracked) when the run started: never taken by a stage commit.
+let CLAUDE_DIRT = null
+const CLAUDE_MISSING_SAID = new Set()
+/**
+ * Recorded before Build, in the run directory. A fresh run records what is dirty then; a resume adds what is dirty at ITS
+ * start (an edit made since is a person's). So a .claude/ file a crashed stage left uncommitted is not committed by the
+ * resume: it stays in the tree, listed as dirty. null when it could not be taken, and then no .claude/ file is committed.
+ */
+async function recordClaudeDirt() {
+  if (!STAGE_COMMITS || !RUN || !repoRoot()) return
+  const r = await sealedBridge('claude-dirt', { file: `${RUN.dir}/claude-dirt.json`, root: repoRoot(), resumed: !!RUN.resumed }, `const fs = require('fs')
+const { execFileSync } = require('child_process')
+let saved = null
+try {
+  const j = JSON.parse(fs.readFileSync(input.file, 'utf8'))
+  if (j && Array.isArray(j.paths)) saved = j.paths.filter(x => typeof x === 'string')
+} catch (e) { /* none yet */ }
+if (saved && !input.resumed) return { paths: saved.slice(0, 5000), reused: true }
+let raw = ''
+try { raw = execFileSync('git', ['-c', 'core.quotePath=false', 'status', '--porcelain=v1', '-uall', '-z', '--no-renames', '--', '.claude'], { cwd: input.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) } catch (e) { return { error: String((e && e.stderr) || (e && e.message) || e).slice(0, 300) } }
+const now = raw.split(String.fromCharCode(0)).filter(Boolean).map(rec => rec.slice(3)).filter(x => x.indexOf('.claude/runs/') !== 0)
+// A resume adds what is dirty now to what the first attempt recorded: an edit made since is a person's, not the stage's.
+const paths = Array.from(new Set((saved || []).concat(now))).slice(0, 5000)
+try { fs.writeFileSync(input.file, JSON.stringify({ paths })) } catch (e) { return { error: 'the record could not be written: ' + String(e.message || e).slice(0, 200) } }
+return { paths }`, TIERS.transcribe.model)
+  if (r && Array.isArray(r.paths)) CLAUDE_DIRT = r.paths
+  else { verification.errors.push(`.claude/ state at the start could not be recorded${r && r.error ? ` (${r.error})` : ''}, so no stage commit takes a .claude/ file`); log('could not record the .claude/ state at the start — no stage commit takes a .claude/ file') }
 }
 // Set once a CI repair has been dispatched: every later commit runs without the repository's hooks.
 let CI_COMMIT_GUARD = false
@@ -4924,6 +4994,7 @@ Report a BUILD MANIFEST, not prose. The reviewers that follow you read the code 
     // retry: false — a builder mutates the tree; see dispatch().
     { agentType: BUILDERS[surface].agentType, label: `build:${surface}`, phase: 'Build', ...(IN_CHECKOUT ? {} : { isolation: 'worktree' }), schema: BUILD_MANIFEST_SCHEMA, retry: false, ...tier('build') },
   )
+  if (IN_CHECKOUT) await recordClaudeDirt()
   const buildArtifact = await runPhase('Build', 'Test', async () => {
     if (IN_CHECKOUT) {
       const out = []
@@ -5193,7 +5264,8 @@ ${buildCommit ? `- The code under test is commit ${buildCommit.commit} on the cu
   // Phase 4b — Repair. Bounded; see MAX_REPAIR_ROUNDS above.
   // -------------------------------------------------------------------------
   repairRounds = { max: MAX_REPAIR_ROUNDS, rounds: [], outcome: 'not-needed' }
-  let evidenceRefreshedOn = null   // the repair commit QA last re-ran its cases on
+  let evidenceRefreshedOn = null   // the repair commit QA last re-ran its cases on, as of the LAST round (null again when that round's QA died)
+  let evidenceLastRefreshedOn = null   // the last repair commit any round's QA re-ran its cases on: never cleared by a later round
   const seenFindings = [...allFindings]   // every finding any lens raised, all rounds
   let open = confirmed.filter(isBlocking)
   if (open.length && args?.repair === false) repairRounds.outcome = 'disabled'
@@ -5432,6 +5504,7 @@ ${criteriaText}${lens.key === 'qa' ? refreshBrief : ''}`),
       const qaAsked = refreshEvidence || lensKeys.includes('qa')
       const qaDead = (reArtifact.deadLenses || []).includes('qa')
       evidenceRefreshedOn = qaAsked && !qaDead ? verification.verifiedCommit : null
+      if (qaAsked && !qaDead && verification.verifiedCommit) evidenceLastRefreshedOn = verification.verifiedCommit
       if (qaAsked && qaDead) {
         verification.errors.push(`Re-verify ${k}: QA did not refresh its evidence — ${evidenceDir}/casos.md still names an earlier commit`)
         log(`evidence refresh after Repair ${k} did not run — casos.md is not bound to the repaired code`)
@@ -6209,39 +6282,73 @@ IMPLEMENTATION (build manifest — read the listed files rather than assuming th
   // EVIDENCE SEAL. test-report.md is rendered once, in the Test stage, before any repair: it names the Build commit, so a run
   // with a repair, an external round or a CI repair ended with a report that named code no longer delivered. Here, with
   // every code commit made, it is rendered again and names the commit the evidence was actually measured on: the one QA
-  // last re-ran its cases on after a repair, else the Test stage's. Code committed after that is listed as NOT re-run,
-  // never covered by a stamp it did not earn. casos.md and mutacion-resumen.md are written by QA; the seal only reads
-  // what commit they name and says so (a sealed report must not vouch for a file that names another commit).
+  // last re-ran its cases on after a repair (the LAST round whose refresh ran: a later round whose QA died does not erase
+  // it), else the Test stage's. What changed after it is read from git, not from the stage record, so a commit the workflow
+  // did not make is listed too; it is NOT re-run, never covered by a stamp it did not earn. casos.md is written by QA and
+  // only read. The mutation summary's "SHA medido" is rewritten in ONE case: QA named the Build commit, no repair re-ran,
+  // and the Test commit holds that tree plus the files the Test stage added — the tree the mutation ran on.
   if (STAGE_COMMITS && evidenceDir && verification.commits.length) {
     const testRec = verification.commits.find(c => c.stage === 'Test')
-    const refreshed = !!evidenceRefreshedOn
-    const measuredOn = evidenceRefreshedOn || (testRec ? testRec.commit : buildCommit ? buildCommit.commit : null)
+    const refreshed = !!evidenceLastRefreshedOn
+    const measuredOn = evidenceLastRefreshedOn || (testRec ? testRec.commit : buildCommit ? buildCommit.commit : null)
     if (measuredOn) {
       let at = -1
       verification.commits.forEach((c, i) => { if (c.commit === measuredOn) at = i })
-      const later = at < 0 ? [] : verification.commits.slice(at + 1).filter(c => !c.empty && c.stage !== 'Readiness')
+      const recordedLater = at < 0 ? [] : verification.commits.slice(at + 1).filter(c => !c.empty && c.stage !== 'Readiness')
       const short = c => String(c).slice(0, 12)
-      const probe = await sealedBridge('evidence-seal', { dir: evidenceDir, sha: measuredOn }, `const fs = require('fs')
+      const buildSha = buildCommit ? buildCommit.commit : null
+      const buildBound = !refreshed && !!buildSha && !!testRec && measuredOn === testRec.commit && buildSha !== measuredOn
+      const probe = await sealedBridge('evidence-seal', { dir: evidenceDir, sha: measuredOn, build: buildBound ? buildSha : null, root: repoRoot(), specDir: SPEC_DIR }, `const fs = require('fs')
+const { execFileSync } = require('child_process')
 const rd = f => { try { return fs.readFileSync(path.join(input.dir, f), 'utf8') } catch (e) { return null } }
-const casos = rd('casos.md')
-const mut = rd('mutacion-resumen.md')
-const m = mut === null ? null : /SHA medido:?\\s*[*_ \\x60]*([0-9a-f]{7,40})\\b/i.exec(mut)
+const has = (text, sha) => text.toLowerCase().indexOf(sha.slice(0, 7)) >= 0
 const same = (a, b) => a.startsWith(b) || b.startsWith(a)
-return {
-  casos: casos === null ? 'absent' : casos.toLowerCase().indexOf(input.sha.slice(0, 7)) >= 0 ? 'names' : 'silent',
-  mutation: mut === null ? 'absent' : !m ? 'silent' : same(m[1].toLowerCase(), input.sha) ? 'names' : 'other:' + m[1].toLowerCase().slice(0, 40),
-}`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread' }
-      const lines = [`The cases and findings below were measured on ${short(measuredOn)}${refreshed ? ': QA re-ran its cases there after the last repair (the case table is the Test stage\'s; casos.md has the re-run results)' : ' (the Test stage)'}.`]
-      if (later.length) lines.push(`NOT re-run on later code: ${later.map(c => `${c.stage} (${short(c.commit)})`).join(', ')}. The results here and in casos.md describe the code before ${later.length > 1 ? 'those commits' : 'that commit'}, and so does any mutation score.`)
-      lines.push(probe.casos === 'names' ? `casos.md names ${short(measuredOn)}.` : probe.casos === 'absent' ? 'casos.md was not written.' : `casos.md does not name ${short(measuredOn)}: its results cannot be tied to that commit.`)
+const out = { casos: 'absent', mutation: 'absent', changed: null }
+const casos = rd('casos.md')
+if (casos !== null) out.casos = has(casos, input.sha) ? 'names' : input.build && has(casos, input.build) ? 'names-build' : 'silent'
+const mut = rd('mutacion-resumen.md')
+if (mut !== null) {
+  const re = /(SHA medido:?\\s*[*_ \\x60]*)([0-9a-f]{7,40})\\b/i
+  const m = re.exec(mut)
+  if (!m) out.mutation = 'silent'
+  else if (same(m[2].toLowerCase(), input.sha)) out.mutation = 'names'
+  else {
+    out.mutation = 'other:' + m[2].toLowerCase().slice(0, 40)
+    if (input.build && same(m[2].toLowerCase(), input.build)) {
+      const target = path.join(input.dir, 'mutacion-resumen.md')
+      try {
+        if (fs.lstatSync(target).isSymbolicLink()) throw new Error('a link')
+        const tmp = target + '.tmp-' + process.pid
+        fs.writeFileSync(tmp, mut.replace(re, (all, pre, sha) => pre + input.sha.slice(0, sha.length)), 'utf8')
+        fs.renameSync(tmp, target)
+        out.mutation = 'restamped:' + m[2].toLowerCase().slice(0, 40)
+      } catch (e) { /* left as it is: it still says it was measured on the Build commit */ }
+    }
+  }
+}
+try {
+  const names = execFileSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', input.sha, 'HEAD', '--', '.'].concat(input.specDir ? [':(exclude)' + input.specDir] : []), { cwd: input.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  out.changed = names.split(String.fromCharCode(0)).filter(Boolean).slice(0, 30)
+} catch (e) { out.changed = null }
+return out`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread', changed: null }
+      const changed = Array.isArray(probe.changed) ? probe.changed : null
+      const names = recordedLater.map(c => `${c.stage} (${short(c.commit)})`).join(', ')
+      const lines = [`The cases and findings below were measured on ${short(measuredOn)}${refreshed ? ': QA re-ran its cases there after a repair (the case table is the Test stage\'s; casos.md has the re-run results)' : ' (the Test stage)'}.`]
+      if (changed === null) lines.push(`Could not compare ${short(measuredOn)} with the delivered code, so whether it changed after the evidence was measured is unknown.${names ? ` Commits after it: ${names}.` : ''}`)
+      else if (changed.length) lines.push(`NOT re-run on later code: ${names || 'commits the workflow did not make'} (changed: ${changed.slice(0, 8).join(', ')}${changed.length > 8 ? ', ...' : ''}). The results here and in casos.md describe the code before that change, and so does any mutation score.`)
+      lines.push(probe.casos === 'names' ? `casos.md names ${short(measuredOn)}.`
+        : probe.casos === 'names-build' ? `casos.md names the Build commit ${short(buildSha)}; ${short(measuredOn)} differs from it only by the files the Test stage added, the tree QA ran.`
+        : probe.casos === 'absent' ? 'casos.md was not written.'
+        : `casos.md does not name ${short(measuredOn)}: its results cannot be tied to that commit.`)
       if (probe.mutation === 'names') lines.push(`mutacion-resumen.md: SHA medido ${short(measuredOn)}, the same commit.`)
+      else if (/^restamped:/.test(String(probe.mutation))) lines.push(`mutacion-resumen.md: SHA medido ${String(probe.mutation).slice(10)} (the Build commit) was rewritten to ${short(measuredOn)}: the mutation ran on the tree that commit holds, the Build code plus the files the Test stage added.`)
       else if (/^other:/.test(String(probe.mutation))) lines.push(`mutacion-resumen.md: measured on ${String(probe.mutation).slice(6)}, not on ${short(measuredOn)}: the mutation was not re-run on this code.`)
       else if (probe.mutation === 'silent') lines.push('mutacion-resumen.md names no commit (no "SHA medido" line).')
-      if (later.length) verification.errors.push(`Evidence seal: the evidence was not re-run on ${later.map(c => `${c.stage} (${short(c.commit)})`).join(', ')}; test-report.md says so and names ${short(measuredOn)}`)
-      verification.evidence = { stampedOn: measuredOn, refreshedAfterRepair: refreshed, notRerunOn: later.map(c => ({ stage: c.stage, commit: c.commit })), casos: probe.casos, mutation: String(probe.mutation).slice(0, 60) }
+      if (changed === null || changed.length) verification.errors.push(`Evidence seal: ${changed === null ? `could not tell whether the code changed after ${short(measuredOn)}` : `the evidence was not re-run on ${names || 'commits the workflow did not make'}`}; test-report.md says so and names ${short(measuredOn)}`)
+      verification.evidence = { stampedOn: measuredOn, refreshedAfterRepair: refreshed, notRerunOn: changed && changed.length ? recordedLater.map(c => ({ stage: c.stage, commit: c.commit })) : [], changedSince: changed, casos: probe.casos, mutation: String(probe.mutation).slice(0, 60) }
       await writeRendered('test-report.md', renderTestReport(testRaw, testFindings, reqs.criteria, buildCommit ? buildCommit.commit : null, {
         sha: measuredOn,
-        what: refreshed ? 'the commit QA last re-ran its cases on, after the last repair; this report is committed after it' : 'the commit the Test stage ran on: the code and the tests it added; this report is committed after it',
+        what: refreshed ? 'the commit QA last re-ran its cases on, after a repair; this report is committed after it' : 'the commit the Test stage ran on: the code and the tests it added; this report is committed after it',
         lines,
       }))
     }

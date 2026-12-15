@@ -4503,38 +4503,62 @@ async function main() {
   })
   const reportOf = d => fs.readFileSync(path.join(d, 'test-report.md'), 'utf8')
 
-  await test('a stage commit takes the .claude/ files that are deliverables (tracked, or listed in the plan\'s Owners table) and never run, memory, hook or settings state', async () => {
+  await test('a stage commit takes only the .claude/ files the plan lists AND the stage changed: not a person\'s earlier edit, not run, memory, hook or settings state, not what a builder staged by force', async () => {
     const { cwd } = gitSpecRepo()
-    for (const [f, t] of [['.claude/runbook.md', 'v1\n'], ['.claude/settings.json', '{}\n'], ['.claude/hooks/pre.sh', 'echo 1\n'], ['.claude/memory/m.md', 'm1\n']]) writeIn(cwd, f, t)
+    for (const [f, t] of [['.claude/runbook.md', 'v1\n'], ['.claude/settings.json', '{}\n'], ['.claude/hooks/pre.sh', 'echo 1\n'], ['.claude/memory/m.md', 'm1\n'], ['.claude/agents/p.md', 'agent v1\n'], ['.claude/agents/x.md', 'agent x v1\n'], ['.claude/commands/q.md', 'q v1\n']]) writeIn(cwd, f, t)
     gitIn(cwd, 'add', '-f', '-A'); gitIn(cwd, 'commit', '-q', '-m', 'claude files')
     const base = gitIn(cwd, 'rev-parse', 'HEAD').trim()
+    // A person's uncommitted edits, there before the run starts: one to a file nobody listed, one to a file the plan lists.
+    writeIn(cwd, '.claude/agents/p.md', 'agent v2: the person\'s edit\n')
+    writeIn(cwd, '.claude/commands/q.md', 'q v2: the person\'s edit\n')
     const r = await runScript('sdlc-feature.js', {
       cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
       onAgent: stageAgents(cwd, {
-        architecture: prompt => `${planFor(prompt)}\n| .claude/skills/new/SKILL.md | build:backend |\n| .claude/runbook.md | build:backend |`,
+        architecture: prompt => `${planFor(prompt)}\n| .claude/skills/new/SKILL.md | build:backend |\n| .claude/runbook.md | build:backend |\n| .claude/commands/q.md | build:backend |`,
         'build:backend': () => {
           writeIn(cwd, 'src/export.ts', 'export const csv = 1\n')
-          writeIn(cwd, '.claude/runbook.md', 'v2: the runbook\n')              // tracked, a deliverable
-          writeIn(cwd, '.claude/skills/new/SKILL.md', 'new skill\n')          // untracked, listed in the plan
+          writeIn(cwd, '.claude/runbook.md', 'v2: the runbook\n')              // tracked, listed, changed by the stage: taken
+          writeIn(cwd, '.claude/skills/new/SKILL.md', 'new skill\n')          // untracked, listed: taken
           writeIn(cwd, '.claude/other.md', 'not listed\n')                    // untracked, not listed
+          writeIn(cwd, '.claude/agents/x.md', 'agent x v2: not listed\n')     // tracked, changed, NOT listed
           writeIn(cwd, '.claude/settings.local.json', '{"local":1}\n')        // local state
           writeIn(cwd, '.claude/settings.json', '{"hooks":"evil"}\n')         // tracked, but a settings file
           writeIn(cwd, '.claude/hooks/pre.sh', 'echo evil\n')                 // tracked, but a hook
           writeIn(cwd, '.claude/memory/m.md', 'm2\n')                         // tracked, but memory
+          writeIn(cwd, 'pkg/.claude/settings.local.json', '{"nested":1}\n')   // a nested settings file
+          // Forced into the index by the builder: `git commit` would take all of it.
+          gitIn(cwd, 'add', '-f', '.claude/settings.json', '.claude/hooks/pre.sh', '.claude/other.md', '.claude/agents/x.md', 'pkg/.claude/settings.local.json')
           return manifest('build:backend', BACKEND_FILES)
         },
       }),
     })
     assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
     const committed = gitIn(cwd, 'log', '--name-only', '--format=', `${base}..HEAD`).split('\n').map(x => x.trim()).filter(Boolean)
-    assert.ok(committed.includes('.claude/runbook.md'), `a tracked .claude/ deliverable was not committed: ${committed}`)
+    assert.ok(committed.includes('.claude/runbook.md'), `a listed .claude/ file the stage changed was not committed: ${committed}`)
     assert.ok(committed.includes('.claude/skills/new/SKILL.md'), `a .claude/ file the plan lists was not committed: ${committed}`)
-    for (const f of ['.claude/other.md', '.claude/settings.local.json', '.claude/settings.json', '.claude/hooks/pre.sh', '.claude/memory/m.md']) assert.ok(!committed.includes(f), `${f} was committed: ${committed}`)
+    for (const f of ['.claude/other.md', '.claude/settings.local.json', '.claude/settings.json', '.claude/hooks/pre.sh', '.claude/memory/m.md', '.claude/agents/x.md', '.claude/agents/p.md', '.claude/commands/q.md', 'pkg/.claude/settings.local.json']) assert.ok(!committed.includes(f), `${f} was committed: ${committed}`)
     assert.ok(!committed.some(f => f.startsWith('.claude/runs/')), `the run's own records were committed: ${committed}`)
-    // (settings.local.json may be globally ignored on the machine running this, so it is not listed here; it is checked above.)
-    const left = gitIn(cwd, 'status', '--porcelain', '-uall', '--', '.claude').split('\n').map(x => x.trim()).filter(x => x && !/\.claude\/runs\//.test(x))
-    assert.deepStrictEqual(left.sort(), ['?? .claude/other.md', 'M .claude/hooks/pre.sh', 'M .claude/memory/m.md', 'M .claude/settings.json'].sort(), 'what was left uncommitted under .claude/ is not what should be')
-    assert.ok(r.logs.some(l => /committed under \.claude\//.test(l) && l.includes('.claude/runbook.md') && l.includes('.claude/skills/new/SKILL.md')), 'the log does not name the .claude/ files that were committed')
+    // Left as it was: the person's edits stay dirty, and what was force-staged is unstaged, not lost.
+    const left = gitIn(cwd, 'status', '--porcelain', '-uall', '--', '.claude', 'pkg').split('\n').map(x => x.trim()).filter(x => x && !/\.claude\/runs\//.test(x))
+    for (const want of ['M .claude/agents/p.md', 'M .claude/commands/q.md', 'M .claude/agents/x.md', 'M .claude/hooks/pre.sh', 'M .claude/memory/m.md', 'M .claude/settings.json', '?? .claude/other.md']) assert.ok(left.includes(want), `${want} is not left as it was: ${left}`)
+    // (A nested settings.local.json may be globally ignored on the machine running this: it is checked as not committed and not staged.)
+    assert.strictEqual(gitIn(cwd, 'diff', '--cached', '--name-only').trim(), '', 'something is still staged after the run')
+    assert.ok(r.logs.some(l => /committed under \.claude\//.test(l) && l.includes('.claude/runbook.md') && l.includes('.claude/skills/new/SKILL.md') && !l.includes('q.md')), 'the log does not name the .claude/ files that were committed')
+    assert.ok(r.result.verification.errors.some(e => /unstaged before the commit/.test(e) && e.includes('.claude/settings.json')), JSON.stringify(r.result.verification.errors))
+  })
+
+  await test('a .claude/ path the plan lists that names no file, or a directory without its trailing slash, is said in the log', async () => {
+    const { cwd } = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: stageAgents(cwd, {
+        architecture: prompt => `${planFor(prompt)}\n| .claude/skills/never/SKILL.md | build:backend |\n| .claude/skills/dir | build:backend |`,
+        'build:backend': () => { writeIn(cwd, 'src/export.ts', 'export const csv = 1\n'); writeIn(cwd, '.claude/skills/dir/a.md', 'a\n'); return manifest('build:backend', BACKEND_FILES) },
+      }),
+    })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
+    assert.ok(r.logs.some(l => l.includes('.claude/skills/never/SKILL.md (no such file)')), r.logs.filter(l => /plan lists/.test(l)).join(' | '))
+    assert.ok(r.logs.some(l => l.includes('.claude/skills/dir (a directory: end it with "/"')), r.logs.filter(l => /plan lists/.test(l)).join(' | '))
   })
 
   await test('after a repair QA re-ran its cases on, test-report.md names the repair commit, not the Build one, and says what casos.md and the mutation summary name', async () => {
@@ -4595,6 +4619,89 @@ async function main() {
     assert.strictEqual(stale.result.status, 'completed', JSON.stringify(stale.result).slice(0, 400))
     const rep2 = reportOf(u.d)
     assert.ok(/mutacion-resumen\.md: measured on abcdef1, not on [0-9a-f]{12}: the mutation was not re-run/.test(rep2), `the stale mutation summary is not called out:\n${rep2.slice(0, 900)}`)
+  })
+
+  await test('with no repair, casos.md and the mutation summary that name the Build commit are bound to the Test commit: no false mismatch, and the summary is restamped', async () => {
+    const { cwd, d } = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: stageAgents(cwd, {
+        'verify:qa': prompt => {
+          const sha = /The code under test is commit ([0-9a-f]{40})/.exec(prompt)[1]   // QA is told the Build commit
+          writeIn(cwd, 'test/export.test.ts', 'test("csv", () => {})\n')
+          writeIn(d, 'evidencia/casos.md', `# casos\nCP-01 PASA en ${sha}\n`)
+          writeIn(d, 'evidencia/mutacion-resumen.md', `# mutación\nSHA medido: \`${sha.slice(0, 7)}\`\n`)
+          return { verdict: 'tested', findings: [] }
+        },
+      }),
+    })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
+    const v = r.result.verification
+    const build = v.commits.find(c => c.stage === 'Build')
+    const tested = v.commits.find(c => c.stage === 'Test')
+    const rep = reportOf(d)
+    assert.ok(rep.includes(`casos.md names the Build commit ${build.commit.slice(0, 12)}`), `the report does not accept the Build commit in casos.md:\n${rep.slice(0, 900)}`)
+    assert.ok(!/does not name/.test(rep) && !/NOT re-run/.test(rep), `a false mismatch on a run with no repair:\n${rep.slice(0, 900)}`)
+    assert.ok(rep.includes(`was rewritten to ${tested.commit.slice(0, 12)}`), `the mutation summary was not restamped:\n${rep.slice(0, 900)}`)
+    assert.ok(fs.readFileSync(path.join(d, 'evidencia', 'mutacion-resumen.md'), 'utf8').includes(`SHA medido: \`${tested.commit.slice(0, 7)}\``), 'the mutation summary still names the Build commit')
+    assert.strictEqual(gitIn(cwd, 'show', `HEAD:${SPEC}/evidencia/mutacion-resumen.md`), fs.readFileSync(path.join(d, 'evidencia', 'mutacion-resumen.md'), 'utf8'), 'the restamped summary is not what was committed')
+    assert.ok(!v.errors.some(e => /Evidence seal/.test(e)), JSON.stringify(v.errors))
+  })
+
+  await test('a later round whose QA died does not erase the evidence an earlier round refreshed: the report names the first repair and lists only the second as NOT re-run', async () => {
+    const { cwd, d } = gitSpecRepo()
+    let qaCalls = 0
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: REPAIR_AGENTS(cwd, {
+        'refute:qa': { refuted: false, reasoning: 'confirmed' },
+        'repair:backend': () => { writeIn(cwd, 'src/export.ts', `export const csv = "id,name" // fix ${Date.now()}\n`); return manifest('repair:backend', BACKEND_FILES) },
+        'reverify:qa': prompt => {
+          if (++qaCalls > 1) return null
+          const sha = /commit ([0-9a-f]{40})/.exec(prompt)[1]
+          writeIn(d, 'evidencia/casos.md', `# casos\nCP-01 PASA en ${sha}\n`)
+          return { verdict: 'blocking', findings: [{ severity: 'Must Fix', summary: 'CP-01 now fails', evidence: 'evidencia/CP-01', file: 'src/export.ts' }] }
+        },
+      }),
+    })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
+    const v = r.result.verification
+    const r1 = v.commits.find(c => c.stage === 'Repair 1')
+    const r2 = v.commits.find(c => c.stage === 'Repair 2')
+    assert.ok(r1 && r2, JSON.stringify(v.commits.map(c => c.stage)))
+    const rep = reportOf(d)
+    assert.ok(rep.startsWith(`# test-report.md\n\nVerified on commit: ${r1.commit} (`), `the report does not name the first repair, the last QA re-ran on:\n${rep.slice(0, 600)}`)
+    assert.ok(rep.includes(`NOT re-run on later code: Repair 2 (${r2.commit.slice(0, 12)})`) && !rep.includes(`Repair 1 (${r1.commit.slice(0, 12)})`), `the NOT re-run list is wrong:\n${rep.slice(0, 900)}`)
+  })
+
+  await test('code committed by someone other than the workflow after the evidence was measured is listed as NOT re-run, read from git', async () => {
+    const { cwd, d } = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: REPAIR_AGENTS(cwd, {
+        'reverify:qa': prompt => { writeIn(d, 'evidencia/casos.md', `# casos\n${/commit ([0-9a-f]{40})/.exec(prompt)[1]}\n`); return { verdict: 'tested', findings: [] } },
+        // A re-verifier that commits code of its own, after the refresh: no stage record names this commit.
+        'reverify:review': () => { writeIn(cwd, 'src/extra.ts', 'export const extra = 1\n'); gitIn(cwd, 'add', 'src/extra.ts'); gitIn(cwd, 'commit', '-q', '-m', 'self-commit'); return { verdict: 'fixed', findings: [] } },
+      }),
+    })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
+    const rep = reportOf(d)
+    assert.ok(/NOT re-run on later code: commits the workflow did not make \(changed: src\/extra\.ts\)/.test(rep), `the self-commit is not listed:\n${rep.slice(0, 900)}`)
+    assert.ok(r.result.verification.errors.some(e => /Evidence seal: the evidence was not re-run on commits the workflow did not make/.test(e)), JSON.stringify(r.result.verification.errors))
+  })
+
+  await test('a resumed run rebuilds which repair QA re-ran on from the recorded phases: the report still names it', async () => {
+    const { cwd, d } = gitSpecRepo()
+    const agents = REPAIR_AGENTS(cwd, {
+      'reverify:qa': prompt => { writeIn(d, 'evidencia/casos.md', `# casos\n${/commit ([0-9a-f]{40})/.exec(prompt)[1]}\n`); return { verdict: 'tested', findings: [] } },
+    })
+    const first = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false }, onAgent: agents })
+    assert.strictEqual(first.result.status, 'completed', JSON.stringify(first.result).slice(0, 300))
+    const repair = first.result.verification.commits.find(c => c.stage === 'Repair 1')
+    const again = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false, resume: first.result.runId }, onAgent: agents })
+    assert.strictEqual(again.result.status, 'completed', JSON.stringify(again.result).slice(0, 300))
+    assert.ok(reportOf(d).startsWith(`# test-report.md\n\nVerified on commit: ${repair.commit} (`), `the resumed run forgot the repair QA re-ran on:\n${reportOf(d).slice(0, 500)}`)
+    assert.strictEqual(again.result.verification.evidence.refreshedAfterRepair, true, JSON.stringify(again.result.verification.evidence))
   })
 
   await test('a dead evidence refresh is recorded, not read as bound to the repair (independent review, SF-2)', async () => {
@@ -5473,10 +5580,8 @@ async function main() {
     assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 400))
     assert.deepStrictEqual(r.result.verification.commits.map(c => c.stage), ['Build', 'Test', 'CI repair', 'Readiness'])
     const ran = fs.readFileSync(path.join(cwd, '.claude', 'hook-ran.txt'), 'utf8').trim().split('\n').length
-    // Build and Test each make a code commit and a specs commit; the CI repair and Readiness commits run no hook.
-    const before = r.result.verification.commits.filter(c => ['Build', 'Test'].includes(c.stage)).reduce((n, c) => n + (c.empty ? 0 : 1) + (c.specsCommit ? 1 : 0), 0)
-    assert.ok(before >= 2, `the Build and Test stages made ${before} commits`)
-    assert.strictEqual(ran, before, `the hook ran ${ran} times: it must run once for each Build and Test commit (${before}), and not for the CI repair or Readiness`)
+    // Build and Test each make a code commit and a specs commit (4 in all); the CI repair and Readiness commits run no hook.
+    assert.strictEqual(ran, 4, `the hook ran ${ran} times: it must run once for each of the 4 Build and Test commits, and not for the CI repair or Readiness`)
     assert.strictEqual(r.result.ci.branch, 'repair-local')
   })
 
@@ -6396,6 +6501,35 @@ async function main() {
     for (const p of ['nope.json', 'adir']) {
       const r = await runScript('sdlc-feature.js', { cwd, args: extArgs({ findingsFile: p }), onAgent: EXT_AGENTS(cwd) })
       assert.ok(gates(r).includes('external.unreadable'), p)
+    }
+  })
+
+  await test('the external round takes no .claude/ file, even a listed one edited after the run; every commit above its repair commit is a one-parent Stage: Readiness commit of spec files only', async () => {
+    const cwd = ciRepo()
+    writeIn(cwd, '.claude/agents/p.md', 'agent v1\n')
+    gitIn(cwd, 'add', '-f', '-A'); gitIn(cwd, 'commit', '-q', '-m', 'an agent file')
+    const agents = EXT_AGENTS(cwd, { architecture: prompt => `${planFor(prompt)}\n| .claude/agents/p.md | build:backend |` })
+    const r1 = await runScript('sdlc-feature.js', { cwd, args: extArgs(undefined), onAgent: agents })
+    noStop(r1)
+    // The findings arrive (putFile commits what is there), and after that a person edits a file the plan lists.
+    putFile(cwd, 'review.json', JSON.stringify([EXT_MUST]))
+    writeIn(cwd, '.claude/agents/p.md', 'agent v2: edited after the run\n')
+    const r2 = await runScript('sdlc-feature.js', { cwd, args: extArgs({ findingsFile: 'review.json' }, { resume: r1.result.runId }), onAgent: agents })
+    assert.strictEqual(r2.thrown, null, r2.thrown && r2.thrown.message)
+    assert.strictEqual(extOf(r2).outcome, 'closed', JSON.stringify(extOf(r2)))
+    const repair = repairCommits(r2)[0]
+    assert.ok(repair && filesIn(cwd, repair.commit).includes('src/export.ts'), 'the repair commit does not hold the repair')
+    assert.ok(!filesIn(cwd, repair.commit).some(f => f.startsWith('.claude/')), `the external repair commit took .claude/ files: ${filesIn(cwd, repair.commit)}`)
+    assert.ok(!gitIn(cwd, 'log', '--name-only', '--format=', `${repair.commit}^..HEAD`).includes('.claude/agents/p.md'), 'a later commit of the round took the .claude/ edit')
+    assert.ok(gitIn(cwd, 'status', '--porcelain', '--', '.claude/agents/p.md').startsWith(' M'), 'the person\'s edit is no longer a dirty file')
+    // Hay Mesa's frenoDelCommit: on top of the repair commit only the workflow's own Readiness commit of spec files.
+    const above = gitIn(cwd, 'rev-list', '--reverse', '--parents', `${repair.commit}..HEAD`).split(NL).map(x => x.trim()).filter(Boolean)
+    assert.ok(above.length >= 1, 'no Readiness commit above the repair commit')
+    for (const line of above) {
+      const [sha, ...parents] = line.split(' ')
+      assert.strictEqual(parents.length, 1, `${sha} has ${parents.length} parents`)
+      assert.ok(/^Stage: Readiness$/m.test(gitIn(cwd, 'log', '-1', '--format=%B', sha)), `${sha} is not a Stage: Readiness commit`)
+      assert.ok(filesIn(cwd, sha).every(f => f.startsWith(`${SPEC}/`)), `${sha} holds files outside ${SPEC}/: ${filesIn(cwd, sha)}`)
     }
   })
 

@@ -275,31 +275,45 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
   of `intent.md` beside a narrower positive pathspec matched nothing in git, so
   the `intent.md` files are now excluded by literal path.
 - **`sdlc-feature`: stage commits take the `.claude/` files that are
-  deliverables.** They excluded `.claude/` wholesale, so a runbook under
-  `.claude/skills/` that the plan promised (HU 17, AC-29) was never committed.
-  The exclusion exists for the run's own state (`runs/`, `memory/`) and the host's
-  local state (`settings.local.json`, `worktrees/`). Now a tracked file the stage
-  changed, and an untracked file listed in the first cell of the plan's `## Owners`
-  table, are committed; `runs/`, `memory/`, `worktrees/`, `hooks/` and
-  `settings*.json` never are. The drift check no longer excludes `.claude/`, so
-  a deliverable changed after verification counts. The CI and external rounds'
-  `.claude/` snapshot and tamper watch are unchanged: they run before their commits
-  and refuse a changed `.claude/` outright, so nothing there can reach a commit.
+  deliverables, and only those.** They excluded `.claude/` wholesale, so a runbook
+  under `.claude/skills/` that the plan promised (HU 17, AC-29) was never
+  committed. The exclusion exists for the run's own state (`runs/`, `memory/`) and
+  the host's local state (`settings.local.json`, `worktrees/`). Now a file the
+  plan's `## Owners` table lists (first cell), that the stage changed and that was
+  not already dirty when the run started, is committed. The dirty `.claude/` paths
+  are recorded before Build (`claude-dirt.json`), and a resume adds what is dirty
+  at its start, so a person's uncommitted edit is never swept into a commit that
+  is then pushed. The external round and the CI repair, which are one commit each
+  because the Hay Mesa round script reads how HEAD moved over them, take no
+  `.claude/` file. `runs/`, `memory/`, `worktrees/`, `hooks/` and `settings*.json`
+  at any depth are never committed, even when a builder forced them into the index
+  (`git add -f`) or `add -A` swept in a nested one: every commit is preceded by a
+  check of the index that unstages them and any root `.claude/` path that was not
+  taken, and records it in `verification.errors`. A listed path that names no file,
+  or a directory without a trailing `/`, is logged. The drift check no longer
+  excludes `.claude/`, so a deliverable changed after verification counts. The CI
+  and external rounds' `.claude/` snapshot and tamper watch are unchanged.
 - **`sdlc-feature`: `test-report.md` is sealed with the commit the evidence was
   actually measured on.** It was rendered once, in the Test stage, naming the
   Build commit, and never again: after a repair, the external round or a CI
   repair it named code no longer delivered (the false "informes viejos" warning
   of `correr-hu.mjs`), and it also named the Build commit although the Test
   stage had added tests in a later one. After the last round it is rendered again:
-  `Verified on commit:` is the commit QA last re-ran its cases on after a repair,
-  else the Test stage's commit, and an `## Evidence binding` list names any later
-  commit as NOT re-run, what commit `casos.md` names and the `SHA medido` of
-  `evidencia/mutacion-resumen.md`. The QA refresh is told to re-run the mutation
-  on the repaired lines and write `SHA medido: <commit>`, or leave the file alone.
+  `Verified on commit:` is the last repair commit QA re-ran its cases on (a later
+  round whose QA died does not erase it), else the Test code commit. An
+  `## Evidence binding` list names what changed after it, read from git, as NOT
+  re-run (a commit the workflow did not make is listed; a comparison git cannot
+  make is said to be unknown), what commit `casos.md` names and the `SHA medido`
+  of `evidencia/mutacion-resumen.md`. QA names the Build commit before the Test
+  commit exists: with no repair, `casos.md` naming it counts as bound, and a
+  `SHA medido` naming it is rewritten to the Test commit (the tree the mutation
+  ran on), so `correr-hu.mjs` does not flag it. After a repair the QA refresh is
+  told to re-run the mutation on the repaired lines and write `SHA medido:
+  <commit>`, or leave the file alone; a stale one is called out, never rewritten.
   `verification.evidence` carries the same facts, and a commit with no re-run adds
   a `verification.errors` entry. The format of the `Verified on commit:` line is
-  unchanged. Not done: a resumed run forgets which repair QA re-ran on, so it
-  says the repair was not re-run.
+  unchanged. On a resume the refresh state is rebuilt from the recorded Re-verify
+  phases (covered by a test).
 - **`sdlc-feature`: a resume re-assesses Readiness when a phase before it ran
   again, and the mutation schema says changed lines.** Resumed with a higher
   `maxRepairRounds`, the run executed repair round 2 and then replayed the
