@@ -2165,6 +2165,7 @@ if (CFG.wantPlan && dir && !errors.length && files['plan.md'] && files['plan.md'
 let head = null
 try { head = git('rev-parse', 'HEAD') } catch (e) { head = null }
 let dirty = []
+let specDirty = []
 try {
   // -z: paths are never quoted, and a rename or copy carries BOTH paths — the
   // destination, then the source — so moving a file out of the spec directory
@@ -2180,11 +2181,12 @@ try {
     if (/[RC]/.test(xy) && tok[i + 1]) paths.push(tok[++i])
   }
   dirty = paths.filter(x => !(spec && x.startsWith(spec)) && !x.startsWith('.claude/'))
+  specDirty = spec ? paths.filter(x => x.startsWith(spec)) : []
 } catch (e) { dirty = null }
 // The branch stage commits land on; null when HEAD is detached.
 let branch = null
 try { branch = git('symbolic-ref', '--quiet', '--short', 'HEAD') || null } catch (e) { branch = null }
-return { errors, files, intent, specText, planText, designText, head, dirty, branch }`, TIERS.transcribe.model)
+return { errors, files, intent, specText, planText, designText, head, dirty, specDirty, branch }`, TIERS.transcribe.model)
 }
 
 /** Criteria, surfaces, assumptions and questions back out of a spec.md in renderSpec's layout. */
@@ -4327,7 +4329,7 @@ async function runWorkflow() {
   // An approved run that adopted the committed design.md says so in its Plan record, so a resume that
   // reaches Design without a Design record adopts it again instead of designing over the approved file.
   const designReplays = !!(RUN && RUN.resumed && Object.prototype.hasOwnProperty.call(RUN.resumed, 'Design'))
-  const recordedDesignApproved = planReplays && !!(RUN.resumed.Plan && RUN.resumed.Plan.designApproved === true)
+  const recordedDesignApproved = planReplays && !!(RUN.resumed.Plan && RUN.resumed.Plan.designApproved)
   const ADOPT_ON_RESUME = recordedDesignApproved && !designReplays
   const ADOPT_NOW = (APPROVED_DESIGN && !planReplays) || ADOPT_ON_RESUME
   const APPROVE_FLAGS = APPROVED_DESIGN || recordedDesignApproved ? 'approvedPlan: true and approvedDesign: true' : 'approvedPlan: true'
@@ -4357,6 +4359,17 @@ async function runWorkflow() {
     if (pre.errors.length) {
       status = 'stopped'
       return { status: 'stopped', reason: pre.errors.join(' ') }
+    }
+    // A resume that adopts design.md again must adopt the design that was approved, not another one.
+    if (ADOPT_ON_RESUME) {
+      const rec = RUN.resumed.Plan.designApproved
+      const nowMock = (pre.files['mock.html'] && pre.files['mock.html'].sha) || 'absent'
+      const designOk = rec && typeof rec === 'object' && pre.files['design.md'] && pre.files['design.md'].sha === rec.design
+      const mockOk = SKIP_MOCK || !rec || rec.mock === 'skipped' || rec.mock === nowMock
+      if (!designOk || !mockOk) {
+        status = 'stopped'
+        return { status: 'stopped', reason: `${!designOk ? 'design.md' : 'mock.html'} in ${handoffDir()} is not the one run ${RUN.runId} adopted when the plan and design were approved (recorded ${String(!designOk ? (rec && rec.design) : rec.mock).slice(0, 12)}, now ${String(!designOk ? (pre.files['design.md'] && pre.files['design.md'].sha) : nowMock).slice(0, 12)}). A resume never adopts a design that was not the approved one: restore the file, or review and commit it and start a FRESH run with approvedPlan: true and approvedDesign: true.` }
+      }
     }
     if (BUILD_TREE === 'checkout') {
       // On a resume whose Build already ran, the recorded base wins (set after
@@ -4467,7 +4480,7 @@ async function runWorkflow() {
         ],
         files,
         approved: true,
-        designApproved: APPROVED_DESIGN,
+        designApproved: APPROVED_DESIGN ? { design: pre.files['design.md'] ? pre.files['design.md'].sha : null, mock: SKIP_MOCK ? 'skipped' : ((pre.files['mock.html'] && pre.files['mock.html'].sha) || 'absent') } : false,
       }
     }
     let intent = null
@@ -4840,8 +4853,11 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
     if (pre && Array.isArray(pre.dirty)) {
       const post = await specPreflight(false, false)
       if (post && Array.isArray(post.dirty)) stray = post.dirty.filter(x => !pre.dirty.includes(x))
+      // Inside the spec directory the run's own documents are expected; anything else new is Design's.
+      const own = new Set(['spec.md', 'plan.md', 'design.md', 'mock.html', 'intent.md'].map(n => SPEC_DIR + '/' + n))
+      if (post && Array.isArray(post.specDirty)) stray = (stray || []).concat(post.specDirty.filter(x => !own.has(x) && !(pre.specDirty || []).includes(x)))
     }
-    const strayNote = stray && stray.length ? `Design left changes outside ${SPEC_DIR}: ${stray.slice(0, 12).join(', ')}${stray.length > 12 ? `, and ${stray.length - 12} more` : ''} — they are not part of the design; review or discard them before committing anything.` : null
+    const strayNote = stray && stray.length ? `Design left changes besides design.md and mock.html: ${stray.slice(0, 12).join(', ')}${stray.length > 12 ? `, and ${stray.length - 12} more` : ''} — they are not part of the design; review or discard them before committing anything.` : null
     if (strayNote) log(strayNote)
     const nextArgs = {}
     for (const [k, v] of Object.entries(args && typeof args === 'object' ? args : {})) {

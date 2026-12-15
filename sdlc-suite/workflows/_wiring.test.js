@@ -6262,6 +6262,26 @@ async function main() {
     assert.ok((r.result.strayChanges || []).includes('src/stray.ts') && r.result.humanDecisionRequired.some(x => /src\/stray\.ts/.test(x)), JSON.stringify(r.result.strayChanges))
   })
 
+  await test('G1: a resume that re-adopts design.md refuses one that differs from the approved design', async () => {
+    const { cwd, d, r1 } = await adoptedCrashedAtBuild(uxWith(['None.']))
+    stripFrom(cwd, r1.result.runId, ['Design', 'Build'])
+    fs.appendFileSync(path.join(d, 'design.md'), NL + 'A DIFFERENT DESIGN, COMMITTED LATER' + NL)
+    commitAll(cwd, 'edit design after the crash')
+    const r2 = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, resume: r1.result.runId }, onAgent: featureAgents() })
+    assert.strictEqual(r2.result.status, 'stopped', JSON.stringify(r2.result).slice(0, 300))
+    assert.ok(/design\.md .* is not the one run .* adopted/.test(r2.result.reason) && /approvedDesign: true/.test(r2.result.reason), r2.result.reason)
+    assert.ok(!r2.calls.some(c => c.label === 'ux-spec' || c.label.startsWith('build:')), 'a different design was adopted or redesigned')
+  })
+
+  await test('G2: strayChanges also lists new files inside the spec directory besides the design documents', async () => {
+    const { cwd } = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ pauseAfterDesign: true }), onAgent: featureAgents({ mock: () => { fs.writeFileSync(path.join(cwd, SPEC, 'mock-notes.txt'), 'x'); return 'mock built' } }) })
+    assert.strictEqual(r.result.status, 'awaiting-design-approval', JSON.stringify(r.result).slice(0, 300))
+    assert.deepStrictEqual(r.result.strayChanges, [`${SPEC}/mock-notes.txt`], JSON.stringify(r.result.strayChanges))
+    const clean = await designPausedRun(uxWith(['None.']))
+    assert.ok(!clean.r.result.strayChanges, JSON.stringify(clean.r.result.strayChanges))
+  })
+
   await test('a returned item with no fix goes to the plan gaps; "None." and a RET token inside a code fence change nothing', async () => {
     const nofix = await runScript('sdlc-feature.js', { cwd: tmpdir('ret-nofix'), args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ 'ux-spec': uxWith(['- **RET-2** — which locale formats the date? | fix: none | criteria: AC-1 | scope: within']) }) })
     noStop(nofix)
