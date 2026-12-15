@@ -2166,6 +2166,8 @@ let head = null
 try { head = git('rev-parse', 'HEAD') } catch (e) { head = null }
 let dirty = []
 let specDirty = []
+let allDirty = null
+const dirtyHash = {}
 try {
   // -z: paths are never quoted, and a rename or copy carries BOTH paths — the
   // destination, then the source — so moving a file out of the spec directory
@@ -2182,11 +2184,15 @@ try {
   }
   dirty = paths.filter(x => !(spec && x.startsWith(spec)) && !x.startsWith('.claude/'))
   specDirty = spec ? paths.filter(x => x.startsWith(spec)) : []
+  allDirty = paths.slice(0, 400)
+  for (const x of allDirty) {
+    try { const st = fs.lstatSync(path.join(root, x)); dirtyHash[x] = st.isFile() ? crypto.createHash('sha256').update(fs.readFileSync(path.join(root, x))).digest('hex') : 'not-a-file' } catch (e) { dirtyHash[x] = null }
+  }
 } catch (e) { dirty = null }
 // The branch stage commits land on; null when HEAD is detached.
 let branch = null
 try { branch = git('symbolic-ref', '--quiet', '--short', 'HEAD') || null } catch (e) { branch = null }
-return { errors, files, intent, specText, planText, designText, head, dirty, specDirty, branch }`, TIERS.transcribe.model)
+return { errors, files, intent, specText, planText, designText, head, dirty, specDirty, allDirty, dirtyHash, branch }`, TIERS.transcribe.model)
 }
 
 /** Criteria, surfaces, assumptions and questions back out of a spec.md in renderSpec's layout. */
@@ -4042,6 +4048,7 @@ const DESIGN_READ_MAX = 512 * 1024
 const normRet = id => 'RET-' + String(id).replace(/^RET-0*/i, '')
 function parseRejectedIds(specText) {
   const ids = []
+  const bad = []
   let fence = null, level = 0
   for (const raw of String(specText || '').split(/\r?\n/)) {
     const l = raw.trim()
@@ -4054,11 +4061,14 @@ function parseRejectedIds(specText) {
       if (!level && /^rejected design items$/i.test(h[2].trim())) level = h[1].length
       continue
     }
-    if (!level) continue
-    const m = /^[-*+]\s+[*_`]*(RET-\d+)\b/i.exec(l)
-    if (m && !ids.includes(normRet(m[1]))) ids.push(normRet(m[1]))
+    if (!level || !l) continue
+    // A line STARTS with its id, bare or as a bullet or numbered item. Any other line that names a RET-n is
+    // not readable: guessing which id it rejects would build a rejected item or drop a wanted one.
+    const m = /^(?:[-*+]|\d+[.)])?\s*[*_`]*(RET-\d+)\b/i.exec(l)
+    if (m) { if (!ids.includes(normRet(m[1]))) ids.push(normRet(m[1])) }
+    else if (/\bRET-\d+/i.test(l)) bad.push(l.slice(0, 160))
   }
-  return ids
+  return { ids, bad }
 }
 async function readReturnedItems(replyText, knownCriterionIds) {
   const fromReply = parseReturnedItems(replyText, knownCriterionIds)
@@ -4749,6 +4759,8 @@ ${asText(architecture)}`),
     const stop = missingInputs('Design', ['spec.md', 'plan.md'])
     if (stop) return stop
   }
+  // The checkout as it is just before Design, so what Design changes can be told from what was already there.
+  const preDesign = PAUSE_AFTER_DESIGN && needsUx && pre ? await specPreflight(false, false) : null
   const designArtifact = await runPhase('Design', 'Build', async () => {
     if (!needsUx) return { agents: [] }
     if (DESIGN_ADOPTED) {
@@ -4756,12 +4768,14 @@ ${asText(architecture)}`),
       // pause); no designer and no mock builder run. Recorded like any phase, so a resume replays it.
       const files = { 'design.md': pre.files['design.md'].sha }
       if (HANDOFF_FILES['mock.html']) files['mock.html'] = pre.files['mock.html'].sha
-      const rejectedItems = parseRejectedIds(pre.specText)
+      const rej = parseRejectedIds(pre.specText)
+      const rejectedItems = rej.ids
       return {
         agents: [{ label: 'ux-spec', result: pre.designText }, ...(HANDOFF_FILES['mock.html'] ? [{ label: 'mock', result: '(approved design — mock.html as committed with it)' }] : [])],
         files,
         approved: true,
         rejectedItems,
+        ...(rej.bad.length ? { rejectedUnreadable: rej.bad } : {}),
       }
     }
     const ux = await dispatch(
@@ -4828,6 +4842,23 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
   // An approved design is not designed again, so an item a person rejected cannot be kept out of it by
   // the designer's brief: the ids recorded with the adopted Design (from spec.md's "## Rejected design
   // items", on a resume too) are dropped here.
+  if (designApprovedMode && Array.isArray(designArtifact.rejectedUnreadable) && designArtifact.rejectedUnreadable.length) {
+    keep([
+      'BLOCKED — design.rejected.unparsed',
+      '  Action withheld: building before the rejected design items are read',
+      `  Why gated: spec.md "## Rejected design items" has line(s) that name a RET id without starting with it: ${designArtifact.rejectedUnreadable.map(x => ciDataLine(x, 120)).join(' | ').slice(0, 600)}`,
+      '  Prepared: spec.md and design.md are untouched',
+      '  Unblocks: a person rewriting each line to start with its RET id ("RET-2 — why", "- RET-2 — why" or "1. RET-2 — why"), committing it and starting a fresh run',
+      '  Authorize by: not an authorization gate — an unread rejection is a decision nobody can tell was made',
+    ].join('\n'))
+    status = 'stopped'
+    return {
+      status: 'stopped',
+      reason: `spec.md "## Rejected design items" has line(s) this workflow cannot read: ${designArtifact.rejectedUnreadable.map(x => ciDataLine(x, 120)).join(' | ')}. Start each line with its RET id (one line per item: "RET-2 — why"), commit spec.md and start a fresh run with approvedPlan: true and approvedDesign: true. Nothing was built.`,
+      requirements: reqs,
+      handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT },
+    }
+  }
   const rejectedIds = designApprovedMode ? (Array.isArray(designArtifact.rejectedItems) ? designArtifact.rejectedItems : []).map(normRet) : []
   if (rejectedIds.length && returned.items.length) {
     const dropped = returned.items.filter(i => rejectedIds.includes(normRet(i.id)))
@@ -4850,12 +4881,14 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
     // Design agents can write (the mock builder has Write and Bash): whatever changed in the checkout
     // outside the spec directory is listed, so approving the design cannot carry an unreviewed file in.
     let stray = null
-    if (pre && Array.isArray(pre.dirty)) {
+    if (preDesign && Array.isArray(preDesign.allDirty)) {
       const post = await specPreflight(false, false)
-      if (post && Array.isArray(post.dirty)) stray = post.dirty.filter(x => !pre.dirty.includes(x))
-      // Inside the spec directory the run's own documents are expected; anything else new is Design's.
-      const own = new Set(['spec.md', 'plan.md', 'design.md', 'mock.html', 'intent.md'].map(n => SPEC_DIR + '/' + n))
-      if (post && Array.isArray(post.specDirty)) stray = (stray || []).concat(post.specDirty.filter(x => !own.has(x) && !(pre.specDirty || []).includes(x)))
+      if (post && Array.isArray(post.allDirty)) {
+        // The run's own documents are expected; the run directory is the recorder's. Everything else that is
+        // new, or was already dirty and changed during Design, is listed (.claude/ included).
+        const own = new Set(['spec.md', 'plan.md', 'design.md', 'mock.html', 'intent.md'].map(n => SPEC_DIR + '/' + n))
+        stray = post.allDirty.filter(x => !x.startsWith('.claude/runs/') && !own.has(x) && (!preDesign.allDirty.includes(x) || (preDesign.dirtyHash || {})[x] !== (post.dirtyHash || {})[x]))
+      }
     }
     const strayNote = stray && stray.length ? `Design left changes besides design.md and mock.html: ${stray.slice(0, 12).join(', ')}${stray.length > 12 ? `, and ${stray.length - 12} more` : ''} — they are not part of the design; review or discard them before committing anything.` : null
     if (strayNote) log(strayNote)
@@ -4901,7 +4934,7 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
     status = 'stopped'
     return {
       status: 'stopped',
-      reason: `The design stage returned items in a form this workflow cannot read (${ciDataLine(returned.why, 200)}), so nothing was built. Rewrite the section in design.md as "- **RET-n** — … | fix: … | criteria: … | scope: within|changes" lines, or "None.", and start a fresh run.${DESIGN_ADOPTED ? ' This run adopted the committed design.md, so the fresh run needs approvedPlan: true AND approvedDesign: true; settle an item by editing its line in design.md and committing it, or by listing its RET id in spec.md under "## Rejected design items".' : ''}`,
+      reason: `The design stage returned items in a form this workflow cannot read (${ciDataLine(returned.why, 200)}), so nothing was built. Rewrite the section in design.md as "- **RET-n** — … | fix: … | criteria: … | scope: within|changes" lines, or "None.", and start a fresh run.${designApprovedMode ? ' This run adopted the committed design.md, so the fresh run needs approvedPlan: true AND approvedDesign: true; settle an item by editing its line in design.md and committing it, or by listing its RET id in spec.md under "## Rejected design items".' : ''}`,
       returnedItems: returned.items,
       requirements: reqs,
       handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT },
@@ -4919,7 +4952,7 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
     status = 'stopped'
     return {
       status: 'stopped',
-      reason: `The design stage returned ${returnedGate.length} item(s) with a recommended fix that the approved spec and plan do not cover, so nothing was built: ${returnedGate.map(i => `${i.id}: ${ciDataLine(i.what, 200)} — fix: ${ciDataLine(i.fix, 200)} (${ciDataLine(i.why, 160)})`).join(' | ')}. ${SPEC_DIR ? 'Accept a fix by adding it to spec.md and plan.md, committing them and starting a fresh run with approvedPlan: true; reject it by listing it in spec.md under "## Rejected design items" (one line per item: its RET id and why), committing it and starting a fresh run with approvedPlan: true — the design stage reads that section.' : 'This run has no spec directory, so there is no committed spec.md to amend and approvedPlan cannot be used: decide each item, then start a fresh run with args.specDir (a directory for spec.md and plan.md in the repository) and approve the plan there; a rejected item is recorded in that spec.md under "## Rejected design items".'}${DESIGN_ADOPTED ? ' This run adopted the committed design.md, so the fresh run needs approvedPlan: true AND approvedDesign: true; settle an item by editing its line in design.md and committing it, or by listing its RET id in spec.md under "## Rejected design items".' : ''}`,
+      reason: `The design stage returned ${returnedGate.length} item(s) with a recommended fix that the approved spec and plan do not cover, so nothing was built: ${returnedGate.map(i => `${i.id}: ${ciDataLine(i.what, 200)} — fix: ${ciDataLine(i.fix, 200)} (${ciDataLine(i.why, 160)})`).join(' | ')}. ${SPEC_DIR ? 'Accept a fix by adding it to spec.md and plan.md, committing them and starting a fresh run with approvedPlan: true; reject it by listing it in spec.md under "## Rejected design items" (one line per item: its RET id and why), committing it and starting a fresh run with approvedPlan: true — the design stage reads that section.' : 'This run has no spec directory, so there is no committed spec.md to amend and approvedPlan cannot be used: decide each item, then start a fresh run with args.specDir (a directory for spec.md and plan.md in the repository) and approve the plan there; a rejected item is recorded in that spec.md under "## Rejected design items".'}${designApprovedMode ? ' This run adopted the committed design.md, so the fresh run needs approvedPlan: true AND approvedDesign: true; settle an item by editing its line in design.md and committing it, or by listing its RET id in spec.md under "## Rejected design items".' : ''}`,
       returnedItems: returned.items,
       requirements: reqs,
       handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT },
