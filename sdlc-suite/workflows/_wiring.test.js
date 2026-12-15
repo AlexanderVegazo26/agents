@@ -6318,6 +6318,20 @@ async function main() {
     assert.ok(!clean.r.result.strayChanges, JSON.stringify(clean.r.result.strayChanges))
   })
 
+  await test('J1: only the check after Design scans and hashes dirty paths; every default spec-mode preflight does main\'s work', async () => {
+    const scans = r => r.calls.filter(c => c.label === 'bridge:spec-preflight').map(c => /"strayScan":(true|false)/.exec(c.prompt) && /"strayScan":(true|false)/.exec(c.prompt)[1])
+    const { cwd } = gitSpecRepo()
+    const plain = await runScript('sdlc-feature.js', { cwd, args: pdArgs(), onAgent: featureAgents() })
+    assert.deepStrictEqual(scans(plain), ['false'], JSON.stringify(scans(plain)))
+    const g = gitSpecRepo()
+    const paused = await runScript('sdlc-feature.js', { cwd: g.cwd, args: pdArgs({ pauseAfterDesign: true }), onAgent: featureAgents() })
+    assert.deepStrictEqual(scans(paused), ['false', 'true', 'true'], JSON.stringify(scans(paused)))
+    const h = await designPausedRun(uxWith(['None.']))
+    commitAll(h.cwd, 'approve')
+    const approved = await runScript('sdlc-feature.js', { cwd: h.cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents() })
+    assert.ok(scans(approved).every(x => x === 'false'), JSON.stringify(scans(approved)))
+  })
+
   await test('a returned item with no fix goes to the plan gaps; "None." and a RET token inside a code fence change nothing', async () => {
     const nofix = await runScript('sdlc-feature.js', { cwd: tmpdir('ret-nofix'), args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ 'ux-spec': uxWith(['- **RET-2** — which locale formats the date? | fix: none | criteria: AC-1 | scope: within']) }) })
     noStop(nofix)

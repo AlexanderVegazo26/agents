@@ -2062,11 +2062,11 @@ return out`, TIERS.transcribe.model)
  * document's hash and git state (committed / modified / untracked / absent);
  * and, for approvedPlan, reads the committed spec.md back.
  */
-async function specPreflight(approvedCheck, wantPlan = false, approvedDesign = false) {
+async function specPreflight(approvedCheck, wantPlan = false, approvedDesign = false, strayScan = false) {
   return sealedBridge('spec-preflight', null, `// What this step inspects, in the clear.
 const CFG = ${JSON.stringify({
     root: repoRoot(), specDir: SPEC_DIR, intentRel: INTENT_ARG.value,
-    names: ['spec.md', 'plan.md', 'design.md', 'mock.html', 'test-report.md'], approved: approvedCheck, wantPlan, approvedDesign, skipMock: SKIP_MOCK,
+    names: ['spec.md', 'plan.md', 'design.md', 'mock.html', 'test-report.md'], approved: approvedCheck, wantPlan, approvedDesign, skipMock: SKIP_MOCK, strayScan,
   })}
 const fs = require('fs')
 const { execFileSync } = require('child_process')
@@ -2167,6 +2167,7 @@ try { head = git('rev-parse', 'HEAD') } catch (e) { head = null }
 let dirty = []
 let specDirty = []
 let allDirty = null
+let allDirtyTruncated = false
 const dirtyHash = {}
 try {
   // -z: paths are never quoted, and a rename or copy carries BOTH paths — the
@@ -2184,15 +2185,16 @@ try {
   }
   dirty = paths.filter(x => !(spec && x.startsWith(spec)) && !x.startsWith('.claude/'))
   specDirty = spec ? paths.filter(x => x.startsWith(spec)) : []
-  allDirty = paths.slice(0, 400)
-  for (const x of allDirty) {
+  // Only for the check after Design (strayScan): every other run does no extra reading or hashing.
+  if (CFG.strayScan) { allDirty = paths.slice(0, 400); allDirtyTruncated = paths.length > 400 }
+  for (const x of allDirty || []) {
     try { const st = fs.lstatSync(path.join(root, x)); dirtyHash[x] = st.isFile() ? crypto.createHash('sha256').update(fs.readFileSync(path.join(root, x))).digest('hex') : 'not-a-file' } catch (e) { dirtyHash[x] = null }
   }
 } catch (e) { dirty = null }
 // The branch stage commits land on; null when HEAD is detached.
 let branch = null
 try { branch = git('symbolic-ref', '--quiet', '--short', 'HEAD') || null } catch (e) { branch = null }
-return { errors, files, intent, specText, planText, designText, head, dirty, specDirty, allDirty, dirtyHash, branch }`, TIERS.transcribe.model)
+return { errors, files, intent, specText, planText, designText, head, dirty, specDirty, allDirty, allDirtyTruncated, dirtyHash, branch }`, TIERS.transcribe.model)
 }
 
 /** Criteria, surfaces, assumptions and questions back out of a spec.md in renderSpec's layout. */
@@ -4760,7 +4762,7 @@ ${asText(architecture)}`),
     if (stop) return stop
   }
   // The checkout as it is just before Design, so what Design changes can be told from what was already there.
-  const preDesign = PAUSE_AFTER_DESIGN && needsUx && pre ? await specPreflight(false, false) : null
+  const preDesign = PAUSE_AFTER_DESIGN && needsUx && pre ? await specPreflight(false, false, false, true) : null
   const designArtifact = await runPhase('Design', 'Build', async () => {
     if (!needsUx) return { agents: [] }
     if (DESIGN_ADOPTED) {
@@ -4881,16 +4883,18 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
     // Design agents can write (the mock builder has Write and Bash): whatever changed in the checkout
     // outside the spec directory is listed, so approving the design cannot carry an unreviewed file in.
     let stray = null
+    let truncated = false
     if (preDesign && Array.isArray(preDesign.allDirty)) {
-      const post = await specPreflight(false, false)
+      const post = await specPreflight(false, false, false, true)
       if (post && Array.isArray(post.allDirty)) {
+        truncated = !!(post.allDirtyTruncated || preDesign.allDirtyTruncated)
         // The run's own documents are expected; the run directory is the recorder's. Everything else that is
         // new, or was already dirty and changed during Design, is listed (.claude/ included).
         const own = new Set(['spec.md', 'plan.md', 'design.md', 'mock.html', 'intent.md'].map(n => SPEC_DIR + '/' + n))
         stray = post.allDirty.filter(x => !x.startsWith('.claude/runs/') && !own.has(x) && (!preDesign.allDirty.includes(x) || (preDesign.dirtyHash || {})[x] !== (post.dirtyHash || {})[x]))
       }
     }
-    const strayNote = stray && stray.length ? `Design left changes besides design.md and mock.html: ${stray.slice(0, 12).join(', ')}${stray.length > 12 ? `, and ${stray.length - 12} more` : ''} — they are not part of the design; review or discard them before committing anything.` : null
+    const strayNote = stray && stray.length ? `Design left changes besides design.md and mock.html: ${stray.slice(0, 12).join(', ')}${stray.length > 12 ? `, and ${stray.length - 12} more` : ''}${truncated ? ' (the scan stops at 400 changed paths; there may be more)' : ''} — they are not part of the design; review or discard them before committing anything.` : null
     if (strayNote) log(strayNote)
     const nextArgs = {}
     for (const [k, v] of Object.entries(args && typeof args === 'object' ? args : {})) {
@@ -4908,6 +4912,7 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
       design: { ux: uxSpec, mock: HANDOFF_FILES['mock.html'] || null, mockNote },
       returnedItems: returned.items,
       ...(stray && stray.length ? { strayChanges: stray } : {}),
+      ...(truncated ? { strayChangesTruncated: true } : {}),
       ...(returned.unparsed ? { returnedItemsUnreadable: returned.why || true } : {}),
       handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT },
       next: `Review ${files.join(', ')} in ${handoffDir()}. Edit them if needed, commit them, then start a FRESH run with ${JSON.stringify(nextArgs)} — relay it in full: it carries BOTH approvedPlan and approvedDesign, and without approvedDesign the design is redone — it adopts the committed plan AND design (no Design stage runs) and only builds. The approved run reads returned items from the committed design.md with the same gates as today: an item still "scope: changes", or a returned-items section it cannot read, stops it before Build. Settle an item here: edit its line in design.md (for example to "scope: within" once its fix is accepted, with the fix added to spec.md and plan.md when they do not cover it), delete it, or list its RET id in spec.md under "## Rejected design items" (one line per item: its RET id and why).`,
