@@ -6047,7 +6047,7 @@ async function main() {
     assert.ok(/REQ-7/.test(odd.result.blockedGates.find(g => g.gate === 'design.scopeChange').whyGated))
   })
 
-  await test('a criterion cited in its short form ("AC-2") matches the spec\'s prefixed id ("HU9-AC-2"), and the reverse; an ambiguous short form still gates', async () => {
+  await test('a criterion cited in its short form ("AC-2") matches the spec\'s prefixed id ("HU9-AC-2"); a prefixed citation never drops its prefix; an ambiguous short form gates naming its candidates', async () => {
     const prefixed = { ...REQS, criteria: [{ id: 'HU9-AC-1', text: 'the export button produces a CSV' }, { id: 'HU9-AC-2', text: 'an empty export is refused' }] }
     const short = await runScript('sdlc-feature.js', {
       cwd: tmpdir('ret-short'), args: { initiative: 'x', policy: POLICY_JSON },
@@ -6056,16 +6056,22 @@ async function main() {
     assert.ok(!(short.result.blockedGates || []).some(g => g.gate === 'design.scopeChange'), `a short-form criterion of a prefixed spec id gated: ${JSON.stringify(short.result.blockedGates)}`)
     assert.ok(/criteria: HU9-AC-2/.test(byLabel(short, 'build:frontend').prompt), 'the builder was not given the spec\'s own id')
     assert.ok(/written exactly as the spec writes them, e\.g\. HU9-AC-1, HU9-AC-2/.test(byLabel(short, 'ux-spec').prompt), 'the designer was not shown the spec\'s own ids')
-    const long = await runScript('sdlc-feature.js', {
-      cwd: tmpdir('ret-long'), args: { initiative: 'x', policy: POLICY_JSON },
-      onAgent: featureAgents({ 'ux-spec': uxWith(['- **RET-1** — empty-state copy | fix: show "No rows" | criteria: HU9-AC-2 | scope: within']), 'build:frontend': builtRet('build:frontend', FRONTEND_FILES) }),
-    })
-    assert.ok(!(long.result.blockedGates || []).some(g => g.gate === 'design.scopeChange'), `a prefixed citation of a short spec id gated: ${JSON.stringify(long.result.blockedGates)}`)
-    assert.ok(/criteria: AC-2/.test(byLabel(long, 'build:frontend').prompt), 'the builder was not given the spec\'s own id')
+    for (const [what, reqs, cited] of [
+      ['a prefixed citation of a short spec id (another story\'s criterion)', REQS, 'HU10-AC-2'],
+      ['a short form under a different prefix', prefixed, 'HU7-AC-2'],
+      ['a short form whose tail is also a full spec id', { ...REQS, criteria: [{ id: 'AC-1', text: 'a' }, { id: 'HU9-AC-1', text: 'b' }] }, 'HU7-AC-1'],
+    ]) {
+      const g = await runScript('sdlc-feature.js', { cwd: tmpdir('ret-neg'), args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ requirements: reqs, 'ux-spec': uxWith([`- **RET-1** — copy | fix: x | criteria: ${cited} | scope: within`]) }) })
+      assert.strictEqual(g.result.status, 'stopped', `${what} did not gate: ${JSON.stringify(g.result).slice(0, 200)}`)
+      assert.ok(g.result.blockedGates.some(x => x.gate === 'design.scopeChange' && x.whyGated.includes(cited)), `${what}: ${JSON.stringify(g.result.blockedGates)}`)
+    }
+    const exactBoth = await runScript('sdlc-feature.js', { cwd: tmpdir('ret-exact'), args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ requirements: { ...REQS, criteria: [{ id: 'AC-1', text: 'a' }, { id: 'HU9-AC-1', text: 'b' }] }, 'ux-spec': uxWith(['- **RET-1** — copy | fix: x | criteria: AC-1 | scope: within']), 'build:frontend': builtRet('build:frontend', FRONTEND_FILES) }) })
+    assert.ok(!(exactBoth.result.blockedGates || []).some(g => g.gate === 'design.scopeChange'), 'an exact id gated because another id shares its tail')
+    assert.ok(/criteria: AC-1\b/.test(byLabel(exactBoth, 'build:frontend').prompt), 'an exact id was rewritten')
     const twoSpecs = { ...REQS, criteria: [{ id: 'HU9-AC-2', text: 'an empty export is refused' }, { id: 'HU10-AC-2', text: 'a second story\'s AC-2' }] }
     const amb = await runScript('sdlc-feature.js', { cwd: tmpdir('ret-amb'), args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ requirements: twoSpecs, 'ux-spec': uxWith(['- **RET-1** — copy | fix: x | criteria: AC-2 | scope: within']) }) })
     assert.strictEqual(amb.result.status, 'stopped', JSON.stringify(amb.result).slice(0, 300))
-    assert.ok(/AC-2/.test(amb.result.blockedGates.find(g => g.gate === 'design.scopeChange').whyGated), 'an ambiguous short form did not gate')
+    assert.ok(/AC-2 matches HU9-AC-2 and HU10-AC-2 in the spec; cite one/.test(amb.result.blockedGates.find(g => g.gate === 'design.scopeChange').whyGated), 'an ambiguous short form did not gate naming its candidates')
   })
 
   await test('S4: a returned item counts as built only when a builder lists its id in criteriaAddressed — a mention in prose is not a claim', async () => {

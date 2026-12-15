@@ -3914,21 +3914,15 @@ const RETURNED_CTX = '(?:\\b(?:items?|gaps?|questions?|decisions?|findings?|brec
 const RETURNED_MARKER_RE = new RegExp(`${RETURNED_CTX}[^.\\n]{0,100}${RETURNED_DEST}|${RETURNED_DEST}[^.\\n]{0,80}${RETURNED_CTX}`, 'i')
 function parseReturnedItems(text, knownCriterionIds) {
   const known = new Set((knownCriterionIds || []).map(x => String(x).trim().toUpperCase()))
-  // A designer often cites the short form of a prefixed id ("AC-12" for the spec's "HU20-AC-12"),
-  // or the other way round; HU 20 stopped on in-scope items that way. Each id answers to its last
-  // "<LETTERS>-<n>" segment too, but only when no other spec id shares that tail: an ambiguous
-  // short form still gates. Matched ids are rewritten to the spec's own form for the builders.
+  // A designer often cites the short form of a prefixed id ("AC-12" for the spec's "HU20-AC-12");
+  // HU 20 stopped on in-scope items that way. A spec id also answers to its last "<LETTERS>-<n>"
+  // segment, but only when no other spec id has that tail or is that tail: an ambiguous short form
+  // still gates, naming the candidates. Never the reverse: a cited prefix ("HU10-AC-2") is not
+  // dropped to reach a short spec id, since it may name another story's criterion.
   const tailOf = x => { const m = /([A-Z]+-\d+)$/.exec(x); return m ? m[1] : '' }
-  const byTail = new Map()
-  for (const k of known) { const t = tailOf(k); if (t && t !== k) byTail.set(t, byTail.has(t) && byTail.get(t) !== k ? null : k) }
-  for (const k of known) if (byTail.has(k)) byTail.set(k, null)
-  const canonical = c => {
-    if (known.has(c)) return c
-    if (byTail.get(c)) return byTail.get(c)
-    const t = tailOf(c)
-    if (t && t !== c && known.has(t) && !byTail.has(t)) return t
-    return c
-  }
+  const tailCands = new Map()
+  for (const k of known) { const t = tailOf(k); if (t && t !== k) tailCands.set(t, [...(tailCands.get(t) || []), k]) }
+  const canonical = c => (known.has(c) ? c : (tailCands.get(c) || []).length === 1 ? tailCands.get(c)[0] : c)
   const out = { items: [], unparsed: false, why: '' }
   const bad = why => { out.unparsed = true; if (!out.why) out.why = why }
   const sectionLines = []
@@ -4005,7 +3999,14 @@ function parseReturnedItems(text, knownCriterionIds) {
     else if (scope === 'changes') { cls = 'gate'; why = 'the designer says its recommended fix changes the approved scope or acceptance criteria' }
     else if (scope !== 'within') { cls = 'gate'; why = 'the item does not say whether its fix stays inside the approved scope (scope: within | changes)' }
     else if (!criteria.length) { cls = 'gate'; why = 'its fix names no acceptance criterion to trace to' }
-    else if (criteria.some(c => !known.has(c))) { cls = 'gate'; why = `its fix traces to ${criteria.filter(c => !known.has(c)).join(', ')}, which the approved spec does not have` }
+    else if (criteria.some(c => !known.has(c))) {
+      cls = 'gate'
+      const unknown = criteria.filter(c => !known.has(c))
+      const amb = unknown.filter(c => (tailCands.get(c) || []).length > 1)
+      const none = unknown.filter(c => !amb.includes(c))
+      why = [none.length ? `its fix traces to ${none.join(', ')}, which the approved spec does not have` : '',
+        ...amb.map(c => `${c} matches ${tailCands.get(c).join(' and ')} in the spec; cite one`)].filter(Boolean).join('; ')
+    }
     out.items.push({ id, what, fix, criteria, scope, cls, why })
   }
   if (out.items.length > MAX_RETURNED_ITEMS) bad(`more than ${MAX_RETURNED_ITEMS} returned items`)

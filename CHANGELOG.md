@@ -263,8 +263,8 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 - **`/sdlc-feature`: a design-returned item citing a criterion's short form no longer stops the run.**
   Hay Mesa HU 20 stopped in Design on in-scope items because the designer cited `AC-12` and the
   spec numbers it `HU20-AC-12`. `parseReturnedItems` now matches a short form to a prefixed spec
-  id (and the reverse) when the tail is unambiguous, rewrites it to the spec's id for the
-  builders, and the designer prompt shows the spec's own ids instead of a generic `AC-1, AC-3`.
+  id when the tail is unambiguous (never the reverse: a cited prefix may be another story's), an
+  ambiguous one gates naming its candidates, a match reaches the builders as the spec's id, and the designer prompt shows the spec's own ids instead of a generic `AC-1, AC-3`.
 
 - **`sdlc-feature`: a resume re-assesses Readiness when a phase before it ran
   again, and the mutation schema says changed lines.** Resumed with a higher
