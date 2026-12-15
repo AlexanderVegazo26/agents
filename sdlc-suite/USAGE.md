@@ -386,7 +386,12 @@ each, in a form the workflow reads (and `None.` when there is nothing to return)
 
 Before Build the workflow classifies each item. Only the section is read, never
 a fenced code block, and criteria are matched (case-normalised) against the
-approved `spec.md`'s own ids:
+approved `spec.md`'s own ids. A short form matches a prefixed spec id (`AC-12` is
+the spec's `HU20-AC-12`) when no other spec id has that tail or is that tail; an
+ambiguous short form gates, naming the candidates. A cited prefix is never
+dropped (`HU10-AC-2` does not match a spec's `AC-2`). Matched ids reach the
+builders as the spec's id (upper-cased, as every match is), and the designer is
+shown the spec's ids to cite:
 
 - **A fix inside the approved scope** (`scope: within`, every criterion named is
   one of the spec's ids) is part of the builders' brief, built with exactly that
