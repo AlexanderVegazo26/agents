@@ -3914,6 +3914,21 @@ const RETURNED_CTX = '(?:\\b(?:items?|gaps?|questions?|decisions?|findings?|brec
 const RETURNED_MARKER_RE = new RegExp(`${RETURNED_CTX}[^.\\n]{0,100}${RETURNED_DEST}|${RETURNED_DEST}[^.\\n]{0,80}${RETURNED_CTX}`, 'i')
 function parseReturnedItems(text, knownCriterionIds) {
   const known = new Set((knownCriterionIds || []).map(x => String(x).trim().toUpperCase()))
+  // A designer often cites the short form of a prefixed id ("AC-12" for the spec's "HU20-AC-12"),
+  // or the other way round; HU 20 stopped on in-scope items that way. Each id answers to its last
+  // "<LETTERS>-<n>" segment too, but only when no other spec id shares that tail: an ambiguous
+  // short form still gates. Matched ids are rewritten to the spec's own form for the builders.
+  const tailOf = x => { const m = /([A-Z]+-\d+)$/.exec(x); return m ? m[1] : '' }
+  const byTail = new Map()
+  for (const k of known) { const t = tailOf(k); if (t && t !== k) byTail.set(t, byTail.has(t) && byTail.get(t) !== k ? null : k) }
+  for (const k of known) if (byTail.has(k)) byTail.set(k, null)
+  const canonical = c => {
+    if (known.has(c)) return c
+    if (byTail.get(c)) return byTail.get(c)
+    const t = tailOf(c)
+    if (t && t !== c && known.has(t) && !byTail.has(t)) return t
+    return c
+  }
   const out = { items: [], unparsed: false, why: '' }
   const bad = why => { out.unparsed = true; if (!out.why) out.why = why }
   const sectionLines = []
@@ -3982,7 +3997,7 @@ function parseReturnedItems(text, knownCriterionIds) {
     }
     if (!what) bad(`${id} says nothing about what is unsettled`)
     const fix = field.fix && !/^(none|n\/a|tbd|\?|[—–-])$/i.test(field.fix) ? field.fix : ''
-    const criteria = [...new Set(String(field.criteria || '').split(/[\s,;]+/).map(x => x.replace(/[^\w.-]/g, '').toUpperCase()).filter(Boolean))]
+    const criteria = [...new Set(String(field.criteria || '').split(/[\s,;]+/).map(x => x.replace(/[^\w.-]/g, '').toUpperCase()).filter(Boolean).map(canonical))]
     const scope = /^within\b/i.test(field.scope || '') ? 'within' : /^changes?\b/i.test(field.scope || '') ? 'changes' : ''
     let cls = 'build'
     let why = ''
@@ -4670,7 +4685,7 @@ ${handoffRef('spec.md', 'APPROVED SPEC', null)} If it has a section headed "## R
 Specify every interactive state — initial, loading, empty, success, error, permission-denied, degraded. State accessibility requirements as checkable targets (a WCAG level, a contrast ratio, a touch-target size), not aspirations; ui-engineer owns turning them into measured values. Flag any gap back rather than inventing behavior, and reconcile anything the plan constrains.
 
 RETURNED ITEMS. Every gap you cannot settle goes in a final section headed "## Returned items", one line each, in exactly this form:
-- **RET-1** — <what is unsettled> | fix: <your recommended fix, or none> | criteria: <the AC ids the fix serves, e.g. AC-1, AC-3> | scope: within
+- **RET-1** — <what is unsettled> | fix: <your recommended fix, or none> | criteria: <the ids of the acceptance criteria the fix serves, written exactly as the spec writes them${reqs.criteria.length ? `, e.g. ${reqs.criteria.slice(0, 2).map(c => c.id).join(', ')}` : ''}> | scope: within
 Write "scope: within" only when the fix needs no behaviour, criterion or plan change beyond what was approved; write "scope: changes" otherwise. The builders build each "within" item with exactly the fix you recommend, traced to the criteria you name, so make the fix concrete and checkable; an item that "changes" scope stops the run for a person to decide. An item with no fix is left for the architect — say "fix: none". Write "None." under the heading when there is nothing to return. Keep to this form: a line in the section that is not one of these items, or a RET-n named anywhere else, stops the run.
 
 Return the spec as markdown.${writeInstruction('design.md')}`),
