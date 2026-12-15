@@ -278,7 +278,7 @@ The most capable model is spent where a mistake costs the most to undo: the plan
 
 **Plan approval: in spec mode, the run stops after Plan and waits for a person.**
 
-1. Run with `specDir`. Plan writes `spec.md` and `plan.md` into the spec directory, and the run returns `status: "awaiting-plan-approval"` with a `next` line to relay. Design, Build and the rest don't run. `humanDecisionRequired` asks for the approval and lists the spec's open questions.
+1. Run with `specDir`. Plan writes `spec.md` and `plan.md` into the spec directory, and the run returns `status: "awaiting-plan-approval"` with a `next` line to relay. Design, Build and the rest don't run. `humanDecisionRequired` asks for the approval and lists the spec's open questions. With the opt-in `"pauseAfterDesign": true` (and a frontend surface) Design runs too and the run returns `status: "awaiting-design-approval"` instead, with design.md, the mock and the returned items; relay its `next` line in full — it carries both `approvedPlan: true` and `approvedDesign: true`, and the approved run adopts the committed design.md rather than designing again (see `USAGE.md`).
 2. The person reviews `spec.md` and `plan.md`, edits them if needed, and **commits them**.
 3. Start a **fresh** run with the args the `next` line gives: this run's args with `"approvedPlan": true` added, and `resume`, `pauseAfterPlan`, `replan`, `runtimeDir`, `policy` and `policyDefault` left out. The command supplies `runtimeDir` and `policyDefault` again; pass an explicit `policy` again yourself if the first run had one. That run starts at Design from exactly the committed files. No planner runs (not `product-analyst`, not `solution-architect`), and `spec.md` isn't re-rendered: the person's file is the spec.
 
