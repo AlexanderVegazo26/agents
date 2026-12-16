@@ -1214,7 +1214,8 @@ async function main() {
     for (const k of ['technical', 'product']) {
       const got = r.result.readiness[k]
       assert.deepStrictEqual({ verdict: got.verdict, reasons: got.reasons }, two[k], `${k}: verdict or reasons changed`)
-      assert.deepStrictEqual({ defectVerdict: got.defectVerdict, classification: got.classification, pending: got.pending, ciCovered: got.ciCovered }, { defectVerdict: two[k].verdict, classification: 'missing', pending: [], ciCovered: [] }, `${k}: ${JSON.stringify(got)}`)
+      // technical: this run has no stage commits (not a checkout build), so the evidence is bound to no commit and GO is out of reach
+      assert.deepStrictEqual({ defectVerdict: got.defectVerdict, classification: got.classification, pending: got.pending, ciCovered: got.ciCovered }, { defectVerdict: k === 'technical' ? 'conditional' : two[k].verdict, classification: 'missing', pending: [], ciCovered: [] }, `${k}: ${JSON.stringify(got)}`)
     }
     // The recommendation a caller relays verbatim stays prose: the report.
     assert.strictEqual(r.result.readinessRecommendation, BLOCKED_TEXT)
@@ -5088,6 +5089,38 @@ async function main() {
     })
     assert.strictEqual(r3.result.readiness.technical.defectVerdict, 'conditional', JSON.stringify(r3.result.readiness.technical))
     assert.ok(/re-check casos\.md/.test(JSON.stringify(r3.result.readiness.technical.blockers)), JSON.stringify(r3.result.readiness.technical.blockers))
+  })
+
+  await test('a run with stage commits off (or not a checkout build) can never reach GO: the evidence is bound to no commit', async () => {
+    const repo = gitSpecRepo()
+    const r = await withReadiness(readinessWith(HEALTHY_BUT_PENDING), { repo, args: { ciCovers: ['e2e'], commitStages: false } })
+    const t = r.result.readiness.technical
+    assert.strictEqual(t.defectVerdict, 'conditional', JSON.stringify(t))
+    assert.ok(t.blockers.some(b => b.source === 'code' && /not bound to a commit/.test(b.text)), JSON.stringify(t.blockers))
+  })
+
+  await test('the final refresh\'s own cases and mutation replace the Test stage\'s: repaired and passing is GO, still failing is No-Go, no cases returned keeps Conditional', async () => {
+    const PASS = [{ id: 'CP-01', criterion: 'AC-1', title: 'export', type: 'unit', test: 'test/export.test.ts', result: 'pass' }, { id: 'CP-02', criterion: 'AC-2', title: 'empty export', type: 'unit', test: 'test/export.test.ts', result: 'pass' }]
+    const TEST_QA = { ...FAILING_QA, mutation: { tool: 'stryker', score: 50, survived: 3, noCoverage: 0, measured: 6, skipped: 0 } }
+    const run = async refreshExtra => {
+      const repo = gitSpecRepo()
+      const r = await runScript('sdlc-feature.js', {
+        cwd: repo.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false, ciCovers: ['e2e'] },
+        onAgent: REPAIR_AGENTS(repo.cwd, { 'verify:qa': TEST_QA, 'reverify:qa': null, 'refresh:qa': QA_REFRESH(repo.d, refreshExtra), readiness: readinessWith(HEALTHY_BUT_PENDING) }),
+      })
+      assert.strictEqual(r.result.verification.evidenceRefresh.ran, true, JSON.stringify(r.result.verification.evidenceRefresh))
+      return r.result.readiness
+    }
+    const fixed = await run({ cases: PASS, mutation: { tool: 'stryker', score: 100, survived: 0, noCoverage: 0, measured: 6, skipped: 0 } })
+    assert.strictEqual(fixed.technical.defectVerdict, 'go', JSON.stringify(fixed.technical.blockers))
+    assert.strictEqual(fixed.product.defectVerdict, 'go', JSON.stringify(fixed.product.blockers))
+    const still = await run({ cases: [PASS[0], { ...PASS[1], result: 'fail' }], mutation: { tool: 'stryker', score: 100, survived: 0, noCoverage: 0, measured: 6, skipped: 0 } })
+    assert.strictEqual(still.technical.defectVerdict, 'no-go', JSON.stringify(still.technical))
+    assert.ok(/failing case in the final refresh: AC-2/.test(JSON.stringify(still.technical.blockers)), JSON.stringify(still.technical.blockers))
+    const none = await run({})
+    assert.strictEqual(none.technical.defectVerdict, 'conditional', JSON.stringify(none.technical))
+    const mut = await run({ cases: PASS, mutation: { tool: 'stryker', score: 60, survived: 2, noCoverage: 0, measured: 5, skipped: 0 } })
+    assert.strictEqual(mut.technical.defectVerdict, 'no-go', `live mutants still reported by the refresh: ${JSON.stringify(mut.technical.blockers)}`)
   })
 
   await test('a resumed run replays the final evidence refresh from its record: QA is not asked again and the report still names the delivered commit', async () => {

@@ -6513,6 +6513,7 @@ return Object.assign({ ok: true, bytes: data.length, sha256: crypto.createHash('
   // changed after the last measurement, and never claims a measurement it did not make: skipped (nothing changed, a refused
   // repair, uncommitted code that no commit names, args.refreshEvidence false) or dead, the seal says what was not re-run.
   const finalRefresh = { ran: false, on: null, measuredBefore: null, skipped: null }
+  let refreshRaw = null   // the final refresh's own result (cases, mutation) when it ran
   const FINAL_REFRESH_BENIGN = /nothing changed since|delivered code is the code the evidence was measured on/
   if (STAGE_COMMITS && evidenceDir && verification.commits.length) {
     const testRec0 = verification.commits.find(c => c.stage === 'Test')
@@ -6564,8 +6565,10 @@ return out`, TIERS.transcribe.model)
         const res = await dispatch(
           withPolicy(`You are re-running the QA evidence of a change whose code moved after it was measured. ${evidenceRefreshText({ why: `The code changed after the evidence was last measured on ${measured0} (${names0}), so the measurement does not describe what will be delivered.`, noun: 'delivered', commit: lastCode.commit, lines: `changed since ${measured0}` })}
 
+RETURN what you re-ran: in "cases", every case with the result of THIS re-run (id, criterion, title, type, test, result pass / fail / not-run), and in "mutation" what you re-measured (score, survived, noCoverage, measured, skipped, scope) when you re-ran it. A case or a mutation figure you did not re-run is left out, never copied from the earlier run.
+
 ACCEPTANCE CRITERIA:\n${criteriaText}`),
-          { agentType: qaLens.agentType, label: 'refresh:qa', phase: 'Re-verify', schema: FINDINGS_SCHEMA, ...tier(qaLens.tier) },
+          { agentType: qaLens.agentType, label: 'refresh:qa', phase: 'Re-verify', schema: QA_SCHEMA, ...tier(qaLens.tier) },
         )
         if (res && typeof res === 'object') meta.findings = (await refuteFindings(res, 'qa', criteriaText, 'Re-verify', [])) || []
         return { agents: [{ label: 'refresh:qa', result: res }, { label: 'refresh:meta', result: meta }], failed: res === null || res === undefined ? ['refresh:qa'] : [] }
@@ -6575,6 +6578,7 @@ ACCEPTANCE CRITERIA:\n${criteriaText}`),
       if (!meta) finalRefresh.skipped = 'the refresh record is unreadable'
       else if (meta.skipped) finalRefresh.skipped = meta.skipped
       else if (!qaRes || typeof qaRes !== 'object') finalRefresh.skipped = 'QA returned no result'
+      else refreshRaw = qaRes
       if (finalRefresh.skipped && FINAL_REFRESH_BENIGN.test(finalRefresh.skipped)) log(`final evidence refresh: ${finalRefresh.skipped}`)
       else if (finalRefresh.skipped) {
         verification.errors.push(`Evidence refresh: not re-run on ${String(lastCode.commit).slice(0, 12)} — ${finalRefresh.skipped}; the evidence stays on ${String(measured0).slice(0, 12)}`)
@@ -6869,6 +6873,7 @@ return out`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread', c
     }
     if (verification.deliveredMatchesVerified === false) add('unverified-claim', 'conditional', `Files changed after the last verification (${verification.verifiedStage}): ${verification.changedAfterVerification.join(', ').slice(0, 200)}.`)
     else if (STAGE_COMMITS && verification.deliveredMatchesVerified !== true) add('unverified-claim', 'conditional', 'Whether what is delivered is what was verified could not be established (the final commit check gave no answer).')
+    if (!STAGE_COMMITS) add('unverified-claim', 'conditional', 'Evidence is not bound to a commit (stage commits are off, or this is not a checkout build): nothing says what was verified.')
     if (STAGE_COMMITS && !verification.verifiedCommit) add('unverified-claim', 'conditional', 'No commit holds the verified code, so the evidence is not bound to one.')
     // The external round: a round that did not close is a control failure of this run, never "pending for a person".
     const ext = repairRounds && repairRounds.external
@@ -6898,12 +6903,16 @@ return out`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread', c
   // Measured before the repair loop: if nothing re-measured them after Test they are a defect (No-Go); if a refresh did,
   // the Test numbers may be stale and they cap at Conditional.
   const remeasured = finalRefresh.ran || !!evidenceLastRefreshedOn
+  // When the final refresh ran and returned its own cases (and mutation), the facts come from THAT measurement, on the delivered
+  // code: a failing case still failing is No-Go, a repaired one is cleared. Without them the Test-stage numbers stand.
   const testFacts = () => {
     const out = []
-    const t = traceability(testRaw, reqs.criteria)
-    if (t.failing.length) out.push({ kind: 'defect', blocks: remeasured ? 'conditional' : 'no-go', text: `Criteria with a failing case in the Test stage: ${t.failing.join(', ')}${remeasured ? ' (measured before a refresh: re-check casos.md)' : ''}.` })
-    const gap = liveMutantGap(testRaw && testRaw.mutation, testRaw && testRaw.findings)
-    if (gap) out.push({ kind: 'defect', blocks: remeasured ? 'conditional' : 'no-go', text: `Mutation:${gap.replace(/^;/, '')}${remeasured ? ' (measured before a refresh)' : ''}.` })
+    const rc = finalRefresh.ran && refreshRaw && Array.isArray(refreshRaw.cases) && refreshRaw.cases.length ? refreshRaw : null
+    const rm = finalRefresh.ran && refreshRaw && refreshRaw.mutation && typeof refreshRaw.mutation === 'object' ? refreshRaw : null
+    const failing = traceability(rc || testRaw, reqs.criteria).failing
+    if (failing.length) out.push({ kind: 'defect', blocks: rc || !remeasured ? 'no-go' : 'conditional', text: `Criteria with a failing case in the ${rc ? 'final refresh' : 'Test stage'}: ${failing.join(', ')}${!rc && remeasured ? ' (measured before a refresh: re-check casos.md)' : ''}.` })
+    const gap = liveMutantGap((rm || testRaw || {}).mutation, (rm || testRaw || {}).findings)
+    if (gap) out.push({ kind: 'defect', blocks: rm || !remeasured ? 'no-go' : 'conditional', text: `Mutation:${gap.replace(/^;/, '')}${!rm && remeasured ? ' (measured before a refresh)' : ''}.` })
     return out
   }
   const readinessRaw = readinessVerdicts(readinessResult)

@@ -436,8 +436,13 @@ workflow did not make, read from git). A criterion with a failing case in the Te
 their own, are also code blockers (No-Go when no refresh re-measured them, Conditional
 after one). **Code blockers apply to `technical`; the `product` verdict carries
 `advisory: true`: the code checks only failing criteria there and the rest rests on the
-model's classification.** A checkout run with stage commits or run recording off can
-never reach GO: the delivered-equals-verified check has no answer, which is a blocker. `humanDecisionRequired` gains `Pending for a person, ...` lines and
+model's classification.** A run with stage commits off (`commitStages: false`) or
+that is not a checkout build can never reach GO: its evidence is bound to no commit,
+which is a code blocker (a checkout run whose commits fail has no verified commit, the
+same). The Test-stage failing criteria and live mutants stand unless the final refresh ran
+and returned its own `cases` (and `mutation`): then those, measured on the delivered
+code, replace them (a repaired criterion is cleared, one still failing is No-Go); a
+refresh without `cases` keeps today's rule (No-Go with no refresh, Conditional after one). `humanDecisionRequired` gains `Pending for a person, ...` lines and
 the technical line says `judged on defects alone: GO`; its existing prefixes are
 unchanged. **A consumer that read `readiness.technical.verdict` still gets the same
 field with the same meaning; to benefit, read `defectVerdict` (falling back to
