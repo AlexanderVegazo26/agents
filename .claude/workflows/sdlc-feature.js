@@ -2791,7 +2791,7 @@ const REASON_KINDS = {
   defect:             { blocks: 'no-go',       what: 'a confirmed defect, a failing case or gate, a red CI, a finding the repair loop did not close' },
   'unverified-claim': { blocks: 'conditional', what: 'a claim nobody has verified that this run could have verified: a lens that did not run, a fix no lens re-checked, a gate with no result' },
   'stale-evidence':   { blocks: 'conditional', what: 'evidence measured on a commit that is not the one delivered (and not re-measured)' },
-  'human-only':       { blocks: null, pending: true, what: 'a task only a person can do: a real-model battery, a walkthrough in a browser or on a device, manual QA of docs, a rollback rehearsal or an ops review, authorising a merge or a deploy, a BLOCKED gate entry' },
+  'human-only':       { blocks: null, pending: true, what: 'a task only a person can do: a real-model battery, a walkthrough in a browser or on a device, manual QA of docs, a rollback rehearsal or an ops review, authorising a merge or a deploy that nobody pre-authorized (an autonomy-policy gate that names a real authorization). NEVER a BLOCKED entry that says "not an authorization gate": those are control failures of this run (an external round that did not close, a refused repair, a plan gap, drift), and the code counts them as blockers' },
   'product-decision': { blocks: null, pending: true, what: 'a decision for the product owner: an open question, a contradiction, a criterion that needs their approval' },
   'ci-covered':       { blocks: null, pending: true, what: 'a check the caller declared its CI runs (args.ciCovers) that this run could not execute locally' },
   confirmed:          { blocks: null, pending: false, what: 'a gate that is confirmed ready: a positive note' },
@@ -2858,16 +2858,24 @@ function splitReadiness(v, { ciCovers = [], hard = [] } = {}) {
   if (!v) return null
   const covers = new Set(ciCovers.map(c => String(c).toLowerCase()))
   const classified = Array.isArray(v.classified) ? v.classified : []
-  const complete = classified.length > 0 && classified.length >= v.reasons.length
+  const norm = x => String(x).toLowerCase().replace(/\s+/g, ' ').trim()
+  const key = x => norm(x).slice(0, 80)
+  let unknownKind = false
   const entries = classified.map(c => {
     let kind = REASON_KIND_NAMES.includes(c.kind) ? c.kind : 'unverified-claim'
     let note = kind === c.kind ? null : `kind "${String(c.kind).slice(0, 40)}" is not one of the known kinds`
+    if (note) unknownKind = true
     if (kind === 'ci-covered' && !(c.check && covers.has(c.check.toLowerCase()))) {
       kind = 'unverified-claim'
-      note = c.check ? `"${c.check}" is not a check the caller declared its CI runs (args.ciCovers)` : 'a ci-covered reason must name the check it covers'
+      note = c.check ? `"${c.check}" is not a check the caller declared its CI runs (args.ciCovers)` : 'a ci-covered reason must name a check it covers'
     }
     return { kind, text: c.text, ...(c.check ? { check: c.check } : {}), ...(note ? { reclassified: note } : {}) }
   })
+  // Every reason must have a classified entry (the same text, or one starting the same). A reason with none is an
+  // unverified claim: a model cannot drop a defect from the list by classifying other things.
+  const unmatched = v.reasons.filter(r => !classified.some(c => norm(c.text) === norm(r) || (key(r) && (norm(c.text).startsWith(key(r)) || norm(r).startsWith(key(c.text))))))
+  for (const r of unmatched) if (classified.length) entries.push({ kind: 'unverified-claim', text: String(r).slice(0, 700), reclassified: 'a reason with no classified entry' })
+  const complete = classified.length > 0 && !unmatched.length
   const blockers = []
   let defect = 'go'
   for (const e of entries) {
@@ -2875,7 +2883,7 @@ function splitReadiness(v, { ciCovers = [], hard = [] } = {}) {
     if (blocks) { blockers.push({ kind: e.kind, text: e.text, source: 'model' }); defect = worseVerdict(defect, blocks) }
   }
   for (const h of hard) { blockers.push({ kind: h.kind, text: h.text, source: 'code' }); defect = worseVerdict(defect, h.blocks) }
-  if (!complete) defect = worseVerdict(defect, v.verdict)
+  if (!complete || unknownKind) defect = worseVerdict(defect, v.verdict)
   const pending = entries.filter(e => REASON_KINDS[e.kind].pending).map(e => ({ kind: e.kind, text: e.text, ...(e.check ? { check: e.check } : {}) }))
   const ciCovered = [...new Set(entries.filter(e => e.kind === 'ci-covered').map(e => e.check))]
   return {
@@ -5604,7 +5612,7 @@ ${buildCommit ? `- The code under test is commit ${buildCommit.commit} on the cu
   // The brief QA gets to re-run its evidence, for a repair round and for the final refresh: one text, so the two cannot drift.
   // `why` says what changed after the cases ran, `noun` names the code ("repaired", "delivered"), `lines` which lines the
   // mutation is re-run on. QA is never told to write a commit it did not measure.
-  const evidenceRefreshText = ({ why, noun, commit, lines }) => `\n\nEVIDENCE REFRESH. ${why} Re-run every automated case in ${evidenceDir}/casos.md (through qa-runner) on the ${noun} code${commit ? `, commit ${commit}` : ''}, then rewrite each case's execution result — commit, date, result — and its evidence files under ${evidenceDir}/, and the tracker draft if there is one. If the repository has mutation testing and ${evidenceDir}/mutacion-resumen.md exists, re-run the mutation on the lines ${lines} and rewrite that file with a line "SHA medido: <commit>" naming the commit you measured; if you could not re-run it, leave the file as it is — never write a commit you did not measure. A case that now fails is a finding. Keep the cases themselves as they are.${(() => {
+  const evidenceRefreshText = ({ why, noun, commit, lines }) => `\n\nEVIDENCE REFRESH. ${why} Re-run every automated case in ${evidenceDir}/casos.md (through qa-runner) on the ${noun} code${commit ? `, commit ${commit}` : ''}, then rewrite each case's execution result — commit, date, result — and its evidence files under ${evidenceDir}/, and the tracker draft if there is one. If the repository has mutation testing and ${evidenceDir}/mutacion-resumen.md exists, re-run the mutation on the lines ${lines} and rewrite that file with a line "SHA medido: <commit>" naming the commit you measured; if you could not re-run it, leave the file as it is — never write a commit you did not measure. A case that now fails is a finding. Keep the cases themselves as they are. Write nothing outside ${evidenceDir}/: add or edit no code, test or configuration (a test that needs changing is a finding), and leave no tool output elsewhere in the tree (a mutation report or temp directory is removed once you have summarised it under ${evidenceDir}/), so the delivered commit stays what was verified.${(() => {
     const prior = confirmed.filter(f => f.lens === 'qa').map(f => `- ${f.severity}: ${f.summary}`)
     return prior.length ? `\n\nYOUR EARLIER FINDINGS, already recorded — do not report them again unless the repair changed them:\n${prior.join('\n')}` : ''
   })()}`
@@ -6489,6 +6497,7 @@ return Object.assign({ ok: true, bytes: data.length, sha256: crypto.createHash('
   // changed after the last measurement, and never claims a measurement it did not make: skipped (nothing changed, a refused
   // repair, uncommitted code that no commit names, args.refreshEvidence false) or dead, the seal says what was not re-run.
   const finalRefresh = { ran: false, on: null, measuredBefore: null, skipped: null }
+  const FINAL_REFRESH_BENIGN = /nothing changed since|delivered code is the code the evidence was measured on/
   if (STAGE_COMMITS && evidenceDir && verification.commits.length) {
     const testRec0 = verification.commits.find(c => c.stage === 'Test')
     const measured0 = evidenceLastRefreshedOn || (testRec0 ? testRec0.commit : buildCommit ? buildCommit.commit : null)
@@ -6506,15 +6515,30 @@ return Object.assign({ ok: true, bytes: data.length, sha256: crypto.createHash('
     else {
       const lastCode = verification.commits[verification.commits.length - 1]
       const names0 = later0.map(c => c.stage).join(', ')
+      // A recorded refresh is replayed only while it still describes this code: the commit it measured and the one it
+      // measured before must be the ones now, and a recorded skip is decided again (a tree that was dirty may be clean).
+      const recordedRefresh = RUN && RUN.resumed && Object.prototype.hasOwnProperty.call(RUN.resumed, 'Evidence refresh') ? RUN.resumed['Evidence refresh'] : null
+      if (recordedRefresh) {
+        const rm = ((recordedRefresh.agents || []).find(a => a.label === 'refresh:meta') || {}).result
+        if (!rm || rm.skipped || rm.on !== lastCode.commit || rm.measuredBefore !== measured0) {
+          log('the recorded evidence refresh does not describe the current code (or was a skip) — deciding it again')
+          await failRecordedPhase('Evidence refresh', 'it was recorded for other code, or as a skip, so it is decided again')
+          delete RUN.resumed['Evidence refresh']
+        }
+      }
       const art = await runPhase('Evidence refresh', 'Readiness', async () => {
-        const probe = await sealedBridge('evidence-refresh-probe', { root: repoRoot(), specDir: SPEC_DIR, since: measured0, exclude: ciExcludePaths }, `const { execFileSync } = require('child_process')
+        const probe = await sealedBridge('evidence-refresh-probe', { root: repoRoot(), specDir: SPEC_DIR, since: measured0, exclude: ciExcludePaths, claudeDeclared: claudeDeliverablesOf(PLAN_TEXT) }, `const { execFileSync } = require('child_process')
 const git = a => execFileSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false'].concat(a), { cwd: input.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 const NUL = String.fromCharCode(0)
 const ex = [':(exclude).claude/runs', ':(exclude).claude/memory', ':(exclude).claude/worktrees', ':(exclude).claude/settings.local.json'].concat(input.specDir ? [':(exclude)' + input.specDir] : []).concat(input.exclude.map(p => ':(exclude,literal)' + p))
 const out = { changed: null, dirty: null }
 try { out.changed = git(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', input.since, 'HEAD', '--', '.'].concat(ex)).split(NUL).filter(Boolean).slice(0, 30) } catch (e) { out.changed = null }
 // .claude/ is left out of the dirty check: a stage commit takes only the files the plan lists there, and the rest is a person's local state or this run's own output.
-try { out.dirty = git(['status', '--porcelain', '-z', '-uall', '--', '.', ':(exclude).claude'].concat(ex.slice(4))).split(NUL).filter(Boolean).slice(0, 30) } catch (e) { out.dirty = null }
+try {
+  out.dirty = git(['status', '--porcelain', '-z', '-uall', '--', '.', ':(exclude).claude'].concat(ex.slice(4))).split(NUL).filter(Boolean).slice(0, 30)
+  // ...except the files the plan lists there as deliverables, which a stage commit does take.
+  if (input.claudeDeclared.length) out.dirty = out.dirty.concat(git(['status', '--porcelain', '-z', '-uall', '--'].concat(input.claudeDeclared.map(d => ':(literal)' + d))).split(NUL).filter(Boolean)).slice(0, 30)
+} catch (e) { out.dirty = null }
 return out`, TIERS.transcribe.model)
         const meta = { measuredBefore: measured0, on: lastCode.commit, changed: probe && Array.isArray(probe.changed) ? probe.changed : null, dirty: probe && Array.isArray(probe.dirty) ? probe.dirty : null, skipped: null, findings: [] }
         if (!probe || meta.changed === null || meta.dirty === null) meta.skipped = 'the working tree could not be compared with the last measurement'
@@ -6535,7 +6559,8 @@ ACCEPTANCE CRITERIA:\n${criteriaText}`),
       if (!meta) finalRefresh.skipped = 'the refresh record is unreadable'
       else if (meta.skipped) finalRefresh.skipped = meta.skipped
       else if (!qaRes || typeof qaRes !== 'object') finalRefresh.skipped = 'QA returned no result'
-      if (finalRefresh.skipped) {
+      if (finalRefresh.skipped && FINAL_REFRESH_BENIGN.test(finalRefresh.skipped)) log(`final evidence refresh: ${finalRefresh.skipped}`)
+      else if (finalRefresh.skipped) {
         verification.errors.push(`Evidence refresh: not re-run on ${String(lastCode.commit).slice(0, 12)} — ${finalRefresh.skipped}; the evidence stays on ${String(measured0).slice(0, 12)}`)
         log(`final evidence refresh did not run — ${finalRefresh.skipped}`)
       } else {
@@ -6670,7 +6695,7 @@ ${MODE_APPROVED
 TRACEABILITY (test stage): ${repairRounds && repairRounds.rounds && repairRounds.rounds.length ? (evidenceRefreshedOn
     ? `MEASURED BEFORE THE REPAIR LOOP, then RE-RUN — QA re-ran its cases on the repaired commit ${evidenceRefreshedOn} and rewrote ${evidenceDir}/casos.md, so read that file for the current results; the counts below are the test stage's: `
     : `MEASURED BEFORE THE REPAIR LOOP — ${repairRounds.rounds.length} repair round(s) changed the code after these cases ran, so a "proven" criterion is Claimed-not-verified and a "failing" one may since be fixed: `) : ''}${traceabilityLine(testRaw, reqs.criteria)}. A criterion pending human QA or failing is not Confirmed.${finalRefresh.ran ? `
-FINAL EVIDENCE REFRESH — code changed after the evidence was measured on ${String(finalRefresh.measuredBefore).slice(0, 12)}, so QA re-ran its cases and the mutation on the delivered code, commit ${String(finalRefresh.on).slice(0, 12)}; casos.md and mutacion-resumen.md name it. Read them for the current results.` : finalRefresh.skipped && finalRefresh.measuredBefore && !/nothing changed/.test(finalRefresh.skipped) ? `\nFINAL EVIDENCE REFRESH — not run: ${finalRefresh.skipped}. The evidence stays on ${String(finalRefresh.measuredBefore).slice(0, 12)}; what changed after it was NOT re-run, so classify it stale-evidence.` : ''}
+FINAL EVIDENCE REFRESH — code changed after the evidence was measured on ${String(finalRefresh.measuredBefore).slice(0, 12)}, so QA re-ran its cases and the mutation on the delivered code, commit ${String(finalRefresh.on).slice(0, 12)}; casos.md and mutacion-resumen.md name it. Read them for the current results.` : finalRefresh.skipped && finalRefresh.measuredBefore && !FINAL_REFRESH_BENIGN.test(finalRefresh.skipped) ? `\nFINAL EVIDENCE REFRESH — not run: ${finalRefresh.skipped}. The evidence stays on ${String(finalRefresh.measuredBefore).slice(0, 12)}; what changed after it was NOT re-run, so classify it stale-evidence.` : ''}
 
 TEST STAGE: ${testDead.length ? `produced NO result (${testDead.join(', ')}) — nothing was exercised at runtime; no criterion may be classified Confirmed on test evidence.` : 'ran; its findings are among those above.'}
 
@@ -6827,9 +6852,29 @@ return out`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread', c
       if (/^(repair-(local|pushed|tampered|uncommitted)|post-unchecked)$/.test(String(ciRecord.branch))) add('unverified-claim', 'conditional', 'The CI repair is code no lens reviewed and nothing re-ran in CI.')
     }
     if (verification.deliveredMatchesVerified === false) add('unverified-claim', 'conditional', `Files changed after the last verification (${verification.verifiedStage}): ${verification.changedAfterVerification.join(', ').slice(0, 200)}.`)
+    else if (STAGE_COMMITS && verification.deliveredMatchesVerified !== true) add('unverified-claim', 'conditional', 'Whether what is delivered is what was verified could not be established (the final commit check gave no answer).')
+    if (STAGE_COMMITS && !verification.verifiedCommit) add('unverified-claim', 'conditional', 'No commit holds the verified code, so the evidence is not bound to one.')
+    // The external round: a round that did not close is a control failure of this run, never "pending for a person".
+    const ext = repairRounds && repairRounds.external
+    if (ext && ext.requested !== false) {
+      const openExt = Array.isArray(ext.open) ? ext.open.length : 0
+      if (openExt) add('defect', 'no-go', `The external round left ${openExt} blocking finding(s) open (outcome ${one(ext.outcome)}).`)
+      else if (!['closed', 'no-blocking-findings'].includes(String(ext.outcome))) add('unverified-claim', 'conditional', `The external round did not close (outcome ${one(ext.outcome)}).`)
+      if (ext.notAdmitted > 0) add('unverified-claim', 'conditional', `${ext.notAdmitted} external finding(s) were not repaired (over the cap).`)
+    }
+    // Every gate this workflow emits that says it is not an authorization gate is a failure of a check, not a decision
+    // for a person: plan gaps, drift, a refused or unchecked repair, an unfinished external round, a scope-widening gate.
+    const seenGates = new Set()
+    for (const o of OUTPUTS) {
+      if (typeof o !== 'string') continue
+      for (const part of o.split(/^(?=BLOCKED — )/m)) {
+        const m = /^BLOCKED — (\S+)/.exec(part)
+        if (m && /not an authorization gate/i.test(part) && !seenGates.has(m[1])) { seenGates.add(m[1]); add('unverified-claim', 'conditional', `A control gate was raised: ${m[1]} (not an authorization gate).`) }
+      }
+    }
     const ev = verification.evidence
-    if (ev && (ev.changedSince === null || (Array.isArray(ev.notRerunOn) && ev.notRerunOn.length) || /^other:/.test(String(ev.mutation)) || ev.casos === 'silent')) {
-      add('stale-evidence', 'conditional', `The evidence is not bound to the delivered code: ${ev.changedSince === null ? 'whether the code changed after it was measured is unknown' : (ev.notRerunOn || []).length ? `not re-run on ${ev.notRerunOn.map(c => c.stage).join(', ')}` : 'casos.md or the mutation summary names another commit'}${verification.evidenceRefresh && verification.evidenceRefresh.skipped && !/nothing changed|delivered code is the code/.test(verification.evidenceRefresh.skipped) ? ` (final refresh: ${verification.evidenceRefresh.skipped})` : ''}.`)
+    if (ev && (ev.changedSince === null || (Array.isArray(ev.changedSince) && ev.changedSince.length) || (Array.isArray(ev.notRerunOn) && ev.notRerunOn.length) || /^other:/.test(String(ev.mutation)) || ev.casos === 'silent')) {
+      add('stale-evidence', 'conditional', `The evidence is not bound to the delivered code: ${ev.changedSince === null ? 'whether the code changed after it was measured is unknown' : (ev.notRerunOn || []).length ? `not re-run on ${ev.notRerunOn.map(c => c.stage).join(', ')}` : Array.isArray(ev.changedSince) && ev.changedSince.length ? `code changed after it was measured (${ev.changedSince.slice(0, 4).join(', ')})` : 'casos.md or the mutation summary names another commit'}${verification.evidenceRefresh && verification.evidenceRefresh.skipped && !/nothing changed since|delivered code is the code the evidence was measured on/.test(verification.evidenceRefresh.skipped) ? ` (final refresh: ${verification.evidenceRefresh.skipped})` : ''}.`)
     }
     return out
   }
@@ -6844,8 +6889,9 @@ return out`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread', c
     ? `release-manager recommends ${v.verdict.toUpperCase()}${v.reasons.length ? ` (${v.reasons.slice(0, 3).join('; ').slice(0, 300)})` : ''}${v.defectVerdict && v.defectVerdict !== v.verdict ? `; judged on defects alone: ${v.defectVerdict.toUpperCase()}${v.pending.length ? `, ${v.pending.length} item(s) pending for a person listed below` : ''}` : ''}`
     : 'release-manager gave no verdict for it — decide from the report')
   const pendingLines = ['technical', 'product'].flatMap(k => ((readiness[k] && readiness[k].pending) || []).slice(0, NIT_LINES_MAX).map(p => `Pending for a person, ${k} (${p.kind}${p.check ? `: ${p.check}` : ''}) — does not lower the defect verdict: ${String(p.text).replace(/\s+/g, ' ').slice(0, 300)}`))
-  const ciCoveredLine = readiness.technical && readiness.technical.ciCovered.length
-    ? [`Covered by CI, not run locally: ${readiness.technical.ciCovered.join(', ')} — this run did not execute them and cannot vouch for the CI result: confirm it is green on the delivered commit before merging.`] : []
+  const ciUnion = [...new Set(['technical', 'product'].flatMap(k => (readiness[k] && readiness[k].ciCovered) || []))]
+  const ciCoveredLine = ciUnion.length
+    ? [`Covered by CI, not run locally: ${ciUnion.join(', ')} — this run did not execute them and cannot vouch for the CI result: confirm it is green on the delivered commit before merging.`] : []
   status = 'completed'
   return {
     initiative,

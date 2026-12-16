@@ -401,7 +401,7 @@ in the tree (no commit names what would be measured), when the Test stage produc
 QA evidence, or with `"refreshEvidence": false`. If the refresh returns nothing the
 report keeps the honest "NOT re-run on later code" list and
 `verification.errors` says why. A case the refresh finds failing is a finding like any
-other. The refresh runs before Readiness, so it sees fresh evidence.
+other. QA is told to write nothing outside the evidence directory, so the Readiness commit stays spec-only. A recorded refresh is replayed on a resume only while it still describes the current code; otherwise (or after a recorded skip) it is decided again. The uncommitted-code check ignores `.claude/` except files the plan lists there as deliverables. The refresh runs before Readiness, so it sees fresh evidence.
 
 **2. Every readiness reason has a kind, and the code (not the prose) decides what a
 kind does.** `readiness.technical` and `readiness.product` keep `verdict` and
@@ -419,15 +419,21 @@ included). Added beside them:
 
 Kinds that block: `defect` (No-Go), `unverified-claim` and `stale-evidence`
 (Conditional at best). Kinds that do not: `human-only` (a real-model battery, a
-browser walkthrough, manual QA of docs, a rollback rehearsal, authorising a merge),
+browser walkthrough, manual QA of docs, a rollback rehearsal, authorising a merge or deploy nobody pre-authorized: never a `BLOCKED` entry that says "not an authorization gate"),
 `product-decision` (an open question or a decision for the product owner),
 `ci-covered` and `confirmed`. Fail closed: an unknown kind is an `unverified-claim`;
 an unclassified or partly classified verdict keeps the release-manager's own verdict
-as the defect verdict; and the code adds blockers from the run's own record whatever
-the model wrote: an open confirmed blocking finding (No-Go), a confirmed Should Fix or
+as the defect verdict (and so does an unknown kind); a reason with no classified entry
+is an unverified claim; and the code adds blockers from the run's own record whatever
+the model wrote: an open confirmed blocking finding (No-Go), an external round that
+did not close (open findings: No-Go; any other outcome than closed or no blocking
+findings: Conditional), any raised gate that says "not an authorization gate" (plan
+gaps, drift, a refused or unchecked repair: control failures, never pending), a confirmed Should Fix or
 Medium finding, a finding no refuter checked, a lens or the Test stage that did not run,
-a red or unusable CI, code changed after the last verification, evidence not on the
-delivered commit. `humanDecisionRequired` gains `Pending for a person, ...` lines and
+a red or unusable CI, code changed after the last verification, or that check not answering, no commit
+holding the verified code, evidence not on the delivered commit (including commits the
+workflow did not make, read from git). **Code blockers apply to `technical` only: the
+`product` `defectVerdict` is advisory and rests on the model's classification.** `humanDecisionRequired` gains `Pending for a person, ...` lines and
 the technical line says `judged on defects alone: GO`; its existing prefixes are
 unchanged. **A consumer that read `readiness.technical.verdict` still gets the same
 field with the same meaning; to benefit, read `defectVerdict` (falling back to

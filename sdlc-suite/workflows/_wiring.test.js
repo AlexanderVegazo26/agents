@@ -4783,8 +4783,18 @@ async function main() {
     assert.strictEqual(t0.classification, 'missing')
     assert.deepStrictEqual(t0.pending, [])
     assert.strictEqual(missing.result.readiness.product.defectVerdict, 'go')
-    const partial = (await runReadiness({ verdict: 'no-go', classified: [cls('human-only', 'one of two')] })).result.readiness.technical
-    assert.strictEqual(partial.classification, 'complete')   // reasons are taken from the classified list by the helper, so they match
+    const matched = (await runReadiness({ verdict: 'no-go', classified: [cls('human-only', 'one of two')] })).result.readiness.technical
+    assert.strictEqual(matched.classification, 'complete')   // every reason has its classified entry (the helper builds both from one list)
+    // a reason with no classified entry is an unverified claim: classifying the others cannot drop it
+    const um = gitSpecRepo()
+    const unmatched = await runScript('sdlc-feature.js', {
+      cwd: um.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: stageAgents(um.cwd, { readiness: { technical: { verdict: 'go', reasons: ['a walkthrough is pending', 'checkout totals are wrong'], classified: [cls('human-only', 'a walkthrough is pending'), cls('confirmed', 'unit tests pass')] }, product: { verdict: 'go', reasons: [] }, report: BLOCKED_TEXT } }),
+    })
+    const tu = unmatched.result.readiness.technical
+    assert.strictEqual(tu.defectVerdict, 'conditional', JSON.stringify(tu))
+    assert.strictEqual(tu.classification, 'partial')
+    assert.ok(tu.blockers.some(b => /checkout totals are wrong/.test(b.text)), JSON.stringify(tu.blockers))
     const f = gitSpecRepo()
     const fewer = await runScript('sdlc-feature.js', {
       cwd: f.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
@@ -4796,6 +4806,8 @@ async function main() {
     const unknown = (await runReadiness({ verdict: 'go', classified: [{ kind: 'meh', text: 'something odd' }] })).result.readiness.technical
     assert.strictEqual(unknown.defectVerdict, 'conditional', JSON.stringify(unknown))
     assert.ok(/not one of the known kinds/.test(unknown.reclassified[0].why))
+    const unknownBad = (await runReadiness({ verdict: 'no-go', classified: [{ kind: 'meh', text: 'something odd' }] })).result.readiness.technical
+    assert.strictEqual(unknownBad.defectVerdict, 'no-go', `an unknown kind must not improve the release-manager's own verdict: ${JSON.stringify(unknownBad)}`)
   })
 
   await test('the code establishes blockers from the run itself: an open confirmed Must Fix keeps the defect verdict at No-Go however the reasons are classified', async () => {
@@ -4836,6 +4848,7 @@ async function main() {
     const repair = v.commits.find(c => c.stage === 'Repair 1')
     const refreshCalls = run.calls.filter(c => c.label === 'refresh:qa')
     assert.strictEqual(refreshCalls.length, 1, `QA was asked to refresh ${refreshCalls.length} times`)
+    assert.ok(/Write nothing outside .*evidencia\/: add or edit no code, test or configuration/.test(refreshCalls[0].prompt), 'QA is not told to write only under the evidence directory')
     assert.ok(refreshCalls[0].prompt.includes(`commit ${repair.commit}`) && /re-run the mutation on the lines changed since/.test(refreshCalls[0].prompt) && /EVIDENCE REFRESH/.test(refreshCalls[0].prompt), refreshCalls[0].prompt.slice(0, 600))
     assert.deepStrictEqual({ ran: v.evidenceRefresh.ran, on: v.evidenceRefresh.on }, { ran: true, on: repair.commit }, JSON.stringify(v.evidenceRefresh))
     const rep = reportOf(repo2.d)
@@ -4853,6 +4866,7 @@ async function main() {
     const pr = gitSpecRepo()
     const plain = await runScript('sdlc-feature.js', { cwd: pr.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false }, onAgent: stageAgents(pr.cwd) })
     assert.ok(!plain.calls.some(c => c.label === 'refresh:qa'), 'QA was dispatched on a run with no repair')
+    assert.ok(!plain.result.verification.errors.some(e => /Evidence refresh/.test(e)), 'a benign skip is reported as an error')
     assert.strictEqual(plain.result.verification.evidenceRefresh.ran, false)
     // a repair whose own QA refresh ran: the evidence is already on the delivered commit
     const repo = gitSpecRepo()
@@ -4934,6 +4948,101 @@ async function main() {
     assert.strictEqual(again.result.status, 'completed', JSON.stringify(again.result).slice(0, 300))
     assert.ok(reportOf(d).startsWith(`# test-report.md\n\nVerified on commit: ${repair.commit} (`), `the resumed run forgot the repair QA re-ran on:\n${reportOf(d).slice(0, 500)}`)
     assert.strictEqual(again.result.verification.evidence.refreshedAfterRepair, true, JSON.stringify(again.result.verification.evidence))
+  })
+
+  await test('code a lens committed after the evidence was measured (an unrecorded commit) keeps the defect verdict off GO: changedSince, not only notRerunOn', async () => {
+    const repo = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd: repo.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false, ciCovers: ['e2e'] },
+      onAgent: REPAIR_AGENTS(repo.cwd, {
+        'reverify:qa': QA_REFRESH(repo.d),
+        'reverify:review': () => { writeIn(repo.cwd, 'src/extra.ts', 'export const extra = 1\n'); gitIn(repo.cwd, 'add', 'src/extra.ts'); gitIn(repo.cwd, 'commit', '-q', '-m', 'self-commit'); return { verdict: 'fixed', findings: [] } },
+        readiness: readinessWith(HEALTHY_BUT_PENDING),
+      }),
+    })
+    const t = r.result.readiness.technical
+    assert.deepStrictEqual(r.result.verification.evidence.notRerunOn, [], JSON.stringify(r.result.verification.evidence))
+    assert.strictEqual(t.defectVerdict, 'conditional', JSON.stringify(t))
+    assert.ok(t.blockers.some(b => b.kind === 'stale-evidence' && /src\/extra\.ts/.test(b.text)), JSON.stringify(t.blockers))
+  })
+
+  await test('a plan gap raises a control gate ("not an authorization gate"): the code counts it as a blocker whatever the model classified', async () => {
+    const repo = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd: repo.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false, ciCovers: ['e2e'] },
+      onAgent: stageAgents(repo.cwd, { 'build:backend': () => { writeIn(repo.cwd, 'src/export.ts', 'export const csv = 1\n'); return { ...manifest('build:backend', BACKEND_FILES), planGaps: ['who owns the delimiter?'] } }, readiness: readinessWith({ verdict: 'go', classified: [cls('human-only', 'BLOCKED — plan.insufficient: a person answers the gap')] }) }),
+    })
+    const t = r.result.readiness.technical
+    assert.ok(r.result.blockedGates.some(g => g.gate === 'plan.insufficient'), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+    assert.strictEqual(t.defectVerdict, 'conditional', JSON.stringify(t))
+    assert.ok(t.blockers.some(b => b.source === 'code' && /plan\.insufficient/.test(b.text)), JSON.stringify(t.blockers))
+  })
+
+  await test('when no stage commit could be made, nothing is bound to a commit: the code blocks GO (verified commit unknown)', async () => {
+    const repo = gitSpecRepo()
+    writeIn(repo.cwd, '.git/hooks/pre-commit', '#!/bin/sh\nexit 1\n')
+    try { fs.chmodSync(path.join(repo.cwd, '.git/hooks/pre-commit'), 0o755) } catch (e) { /* windows */ }
+    const r = await runScript('sdlc-feature.js', {
+      cwd: repo.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false, ciCovers: ['e2e'] },
+      onAgent: stageAgents(repo.cwd, { readiness: readinessWith(HEALTHY_BUT_PENDING) }),
+    })
+    const t = r.result.readiness.technical
+    assert.ok(!r.result.verification.verifiedCommit, JSON.stringify(r.result.verification.commits))
+    assert.strictEqual(t.defectVerdict, 'conditional', JSON.stringify(t))
+    assert.ok(t.blockers.some(b => b.source === 'code' && /No commit holds the verified code|could not be established/.test(b.text)), JSON.stringify(t.blockers))
+  })
+
+  await test('a recorded evidence refresh is not replayed for other code: a resume re-decides it when the recorded commit is not the current one, or it was a skip', async () => {
+    const { cwd, d } = gitSpecRepo()
+    const agents = REPAIR_AGENTS(cwd, { 'reverify:qa': null, 'refresh:qa': QA_REFRESH(d) })
+    const args0 = { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false }
+    const first = await runScript('sdlc-feature.js', { cwd, args: args0, onAgent: agents })
+    assert.strictEqual(first.result.verification.evidenceRefresh.ran, true)
+    const file = fs.readdirSync(first.result.runDir.replace(/\\/g, '/')).find(f => /evidence-refresh/.test(f))
+    assert.ok(file, 'no phase record for the refresh')
+    const rec = path.join(first.result.runDir, file)
+    fs.writeFileSync(rec, fs.readFileSync(rec, 'utf8').replace(/("on": ?")[0-9a-f]{40}/, `$1${'0'.repeat(40)}`))
+    const again = await runScript('sdlc-feature.js', { cwd, args: { ...args0, resume: first.result.runId }, onAgent: agents })
+    assert.strictEqual(again.result.status, 'completed', JSON.stringify(again.result).slice(0, 300))
+    assert.ok(again.calls.some(c => c.label === 'refresh:qa'), 'a refresh recorded for other code was replayed')
+    assert.ok(again.logs.some(l => /does not describe the current code/.test(l)), again.logs.join('\n').slice(0, 300))
+    // a recorded skip (uncommitted code) is decided again once the tree is clean
+    const u = gitSpecRepo()
+    let loose = true
+    const ag2 = REPAIR_AGENTS(u.cwd, {
+      'reverify:qa': null, 'refresh:qa': QA_REFRESH(u.d),
+      'reverify:review': () => { if (loose) writeIn(u.cwd, 'src/loose.ts', 'export const loose = 1\n'); return { verdict: 'fixed', findings: [] } },
+    })
+    const f1 = await runScript('sdlc-feature.js', { cwd: u.cwd, args: args0, onAgent: ag2 })
+    assert.ok(/uncommitted code changes/.test(f1.result.verification.evidenceRefresh.skipped), JSON.stringify(f1.result.verification.evidenceRefresh))
+    loose = false
+    gitIn(u.cwd, 'checkout', '-q', '--', 'src/loose.ts')   // the Readiness commit took the loose file; restore it so the tree is clean
+    const f2 = await runScript('sdlc-feature.js', { cwd: u.cwd, args: { ...args0, resume: f1.result.runId }, onAgent: ag2 })
+    assert.strictEqual(f2.result.verification.evidenceRefresh.ran, true, JSON.stringify(f2.result.verification.evidenceRefresh))
+  })
+
+  await test('a file the plan lists under .claude/ and a lens left uncommitted stops the final refresh (a stage commit takes it); other .claude/ files do not', async () => {
+    const repo = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd: repo.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: REPAIR_AGENTS(repo.cwd, {
+        architecture: prompt => `${planFor(prompt)}\n| .claude/runbook.md | build:backend |`,
+        'build:backend': () => { writeIn(repo.cwd, 'src/export.ts', 'export const csv = 1\n'); writeIn(repo.cwd, '.claude/runbook.md', 'v1\n'); return manifest('build:backend', BACKEND_FILES) },
+        'reverify:qa': null, 'refresh:qa': QA_REFRESH(repo.d),
+        'reverify:review': () => { writeIn(repo.cwd, '.claude/runbook.md', 'v2: left by a lens\n'); return { verdict: 'fixed', findings: [] } },
+      }),
+    })
+    assert.ok(!r.calls.some(c => c.label === 'refresh:qa'), 'QA measured a tree with an uncommitted deliverable')
+    assert.ok(/uncommitted code changes \(.*\.claude\/runbook\.md/.test(r.result.verification.evidenceRefresh.skipped), JSON.stringify(r.result.verification.evidenceRefresh))
+  })
+
+  await test('ci-covered in the product verdict feeds the "Covered by CI" line too', async () => {
+    const repo = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd: repo.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false, ciCovers: ['e2e', 'visual'] },
+      onAgent: stageAgents(repo.cwd, { readiness: readinessWith({ verdict: 'go', classified: [cls('confirmed', 'ok')] }, { verdict: 'conditional', reasons: ['the visual baseline did not run here'], classified: [cls('ci-covered', 'the visual baseline did not run here', 'visual')] }) }),
+    })
+    assert.ok(r.result.humanDecisionRequired.some(l => /^Covered by CI, not run locally: visual/.test(l)), r.result.humanDecisionRequired.join('\n'))
   })
 
   await test('a resumed run replays the final evidence refresh from its record: QA is not asked again and the report still names the delivered commit', async () => {
@@ -7105,6 +7214,20 @@ async function main() {
     const g = r.result.blockedGates.find(y => y.gate === 'external.exhausted')
     assert.ok(g && /widened the approved scope/.test(g.whyGated), JSON.stringify(gates(r)))
     assert.ok(/scope widened:/.test(byLabel(r, 'reverify:review').prompt), 'the re-verifiers are not told how to report a widened scope')
+  })
+
+  await test('an external round that does not close is a code blocker, never "human-only": open findings only in repairRounds.external keep the defect verdict at No-Go', async () => {
+    const cwd = ciRepo()
+    putFile(cwd, 'review.json', JSON.stringify([EXT_MUST]))
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: extArgs({ findingsFile: 'review.json' }, { ciCovers: ['e2e'] }),
+      onAgent: EXT_AGENTS(cwd, { 'reverify:review': null, readiness: readinessWith({ verdict: 'go', classified: [cls('human-only', 'BLOCKED — external.exhausted: a person decides'), cls('confirmed', 'unit tests pass')] }) }),
+    })
+    assert.strictEqual(extOf(r).outcome, 'exhausted', JSON.stringify(extOf(r)))
+    assert.ok(extOf(r).open.length > 0 && !r.result.findings.confirmed.some(f => /last row/.test(f.summary)), 'the open findings are expected only in repairRounds.external')
+    const t = r.result.readiness.technical
+    assert.strictEqual(t.defectVerdict, 'no-go', JSON.stringify(t))
+    assert.ok(t.blockers.some(b => b.source === 'code' && b.kind === 'defect' && /external round left/.test(b.text)), JSON.stringify(t.blockers))
   })
 
   await test('a repair that produces no manifest is reported, not read as fixed', async () => {
