@@ -10,9 +10,9 @@ export const meta = {
     { title: 'Review', detail: 'review tier (Opus/high) code review and performance, security tier (Opus/high) security — handed the test report' },
     { title: 'Cross-check', detail: 'every Must and Should finding handed to a refuter before it is reported; a Nit is listed, not cross-checked' },
     { title: 'Repair', detail: 'the builder fixes confirmed blocking findings in its own change — at most 2 rounds, plus one opt-in extra round for late findings (args.externalRound), never a new plan' },
-    { title: 'Re-verify', detail: 'the lenses that raised a blocking finding re-check the repair, then the refuter; QA also re-runs its cases when the run writes evidence' },
+    { title: 'Re-verify', detail: 'the lenses that raised a blocking finding re-check the repair, then the refuter; QA also re-runs its cases when the run writes evidence, and once more on the delivered commit when code changed after its last measurement' },
     { title: 'CI', detail: 'opt-in, checkout builds only (args.ciCommand): the caller\'s own command runs after the repair loop; a red result gets one CI repair, committed locally and never pushed or re-run by the workflow — unless args.externalRound.fromCi sends it to the reviewed extra round as a finding; the workflow never runs the command again, re-running it is the caller\'s job' },
-    { title: 'Readiness', detail: 'release-manager recommends go/no-go for HUMAN approval; technical-writer drafts docs' },
+    { title: 'Readiness', detail: 'release-manager recommends go/no-go for HUMAN approval, every reason classified: defects decide the defect verdict, what is pending for a person is listed; technical-writer drafts docs' },
     { title: 'Runtime', detail: 'bridge steps that reach the recorder, the policy loader and the brief builder' },
   ],
 }
@@ -1667,6 +1667,7 @@ const verification = {
   finalCommit: null,
   deliveredMatchesVerified: null,
   evidence: null,            // the evidence seal: the commit test-report.md names, and what was not re-run on later code
+  evidenceRefresh: null,     // the final refresh: { ran, on, measuredBefore, skipped } — QA re-running its cases on the delivered code
   changedAfterVerification: [],
   errors: [],
 }
@@ -2778,12 +2779,45 @@ const AUTOMATED_TYPES = ['unit', 'component', 'integration', 'e2e', 'visual']
 // and whether the change does what the HU asks are decided by different people
 // on different evidence; one Go/No-Go let a clean build hide an unanswered
 // product question, and the other way round.
+//
+// DEFECTS DECIDE, PENDING IS LISTED. Measured on 18 real verdicts (2026-12-15), none was "go": the verdict mixed what
+// is wrong with the code with what this workflow cannot do (a real-model battery, a browser walkthrough, a product
+// owner's decision, an e2e run the machine cannot host while the repository's CI can). So every reason carries a KIND,
+// from the list below, and the code — not the model's prose — decides what each kind does to the verdict:
+//   blocks 'no-go' / 'conditional': a real defect or a claim nobody verified. It caps the defect verdict.
+//   blocks null: pending for a person (listed for the PR) or a positive note. It never lowers the defect verdict.
+// Anything unknown, missing or inconsistent falls to the blocking side (fail closed).
+const REASON_KINDS = {
+  defect:             { blocks: 'no-go',       what: 'a confirmed defect, a failing case or gate, a red CI, a finding the repair loop did not close' },
+  'unverified-claim': { blocks: 'conditional', what: 'a claim nobody has verified that this run could have verified: a lens that did not run, a fix no lens re-checked, a gate with no result' },
+  'stale-evidence':   { blocks: 'conditional', what: 'evidence measured on a commit that is not the one delivered (and not re-measured)' },
+  'human-only':       { blocks: null, pending: true, what: 'a task only a person can do: a real-model battery, a walkthrough in a browser or on a device, manual QA of docs, a rollback rehearsal or an ops review, authorising a merge or a deploy that nobody pre-authorized (an autonomy-policy gate that names a real authorization). NEVER a BLOCKED entry that says "not an authorization gate": those are control failures of this run (an external round that did not close, a refused repair, a plan gap, drift), and the code counts them as blockers' },
+  'product-decision': { blocks: null, pending: true, what: 'a decision for the product owner: an open question, a contradiction, a criterion that needs their approval' },
+  'ci-covered':       { blocks: null, pending: true, what: 'a check the caller declared its CI runs (args.ciCovers) that this run could not execute locally' },
+  confirmed:          { blocks: null, pending: false, what: 'a gate that is confirmed ready: a positive note' },
+}
+const REASON_KIND_NAMES = Object.keys(REASON_KINDS)
+const VERDICT_RANK = { go: 0, conditional: 1, 'no-go': 2 }
+const worseVerdict = (a, b) => (VERDICT_RANK[b] > VERDICT_RANK[a] ? b : a)
 const READINESS_VERDICT = {
   type: 'object',
   required: ['verdict', 'reasons'],
   properties: {
     verdict: { enum: ['go', 'no-go', 'conditional'] },
     reasons: { type: 'array', items: { type: 'string' }, description: 'the gates behind the verdict, each with its classification' },
+    classified: {
+      type: 'array',
+      description: 'the same reasons, one entry each, tagged with a kind. The code reads the kinds to split defects from what is pending for a person.',
+      items: {
+        type: 'object',
+        required: ['kind', 'text'],
+        properties: {
+          kind: { enum: REASON_KIND_NAMES },
+          text: { type: 'string', description: 'the reason, as in "reasons"' },
+          check: { type: 'string', description: 'only for kind "ci-covered": the exact name of the check, as listed in the CI COVERS section of the prompt' },
+        },
+      },
+    },
   },
 }
 const READINESS_SCHEMA = {
@@ -2796,12 +2830,88 @@ const READINESS_SCHEMA = {
   },
 }
 const VERDICTS = ['go', 'no-go', 'conditional']
-/** The two verdicts, or null for one that is missing or malformed — never a guess. */
+/** The two verdicts, or null for one that is missing or malformed — never a guess. `classified` is kept, normalised, for splitReadiness. */
 function readinessVerdicts(r) {
-  const one = v => (v && typeof v === 'object' && VERDICTS.includes(v.verdict)
-    ? { verdict: v.verdict, reasons: Array.isArray(v.reasons) ? v.reasons.map(String) : [] }
-    : null)
+  const one = v => {
+    if (!(v && typeof v === 'object' && VERDICTS.includes(v.verdict))) return null
+    const out = { verdict: v.verdict, reasons: Array.isArray(v.reasons) ? v.reasons.map(String) : [] }
+    if (Array.isArray(v.classified)) {
+      out.classified = v.classified.filter(c => c && typeof c === 'object' && typeof c.text === 'string' && c.text.trim()).map(c => ({
+        kind: typeof c.kind === 'string' ? c.kind : '', text: c.text.trim().slice(0, 700), ...(typeof c.check === 'string' && c.check.trim() ? { check: c.check.trim().slice(0, 60) } : {}),
+      }))
+    }
+    return out
+  }
   return { technical: one(r && r.technical), product: one(r && r.product) }
+}
+
+/**
+ * Split one verdict into what is wrong (defects, unverified claims, stale evidence) and what is pending for a person, and
+ * derive the DEFECT verdict from the first only. Pure: `verdict` and `reasons` are returned as the release-manager gave
+ * them (the whole picture, pending included, for a consumer that reads only those); the new fields are added beside them.
+ *   hard:     blockers the CODE established from the run's own record, whatever the model wrote: { kind, blocks, text }.
+ *   ciCovers: the checks the caller declared its CI runs. A 'ci-covered' reason naming anything else is an unverified claim.
+ * Fail closed: with no classification, or one that has fewer entries than the reasons it classifies, the defect verdict is
+ * the release-manager's own verdict (never better), and the hard blockers still apply.
+ */
+function splitReadiness(v, { ciCovers = [], hard = [] } = {}) {
+  if (!v) return null
+  const covers = new Set(ciCovers.map(c => String(c).toLowerCase()))
+  const classified = Array.isArray(v.classified) ? v.classified : []
+  const norm = x => String(x).toLowerCase().replace(/\s+/g, ' ').trim()
+  let unknownKind = false
+  const entries = classified.map(c => {
+    let kind = REASON_KIND_NAMES.includes(c.kind) ? c.kind : 'unverified-claim'
+    let note = kind === c.kind ? null : `kind "${String(c.kind).slice(0, 40)}" is not one of the known kinds`
+    if (note) unknownKind = true
+    if (kind === 'ci-covered' && !(c.check && covers.has(c.check.toLowerCase()))) {
+      kind = 'unverified-claim'
+      note = c.check ? `"${c.check}" is not a check the caller declared its CI runs (args.ciCovers)` : 'a ci-covered reason must name a check it covers'
+    }
+    return { kind, text: c.text, ...(c.check ? { check: c.check } : {}), ...(note ? { reclassified: note } : {}) }
+  })
+  // Every reason must have its OWN classified entry: one-to-one (an entry covers at most one reason), exact text first, then
+  // a prefix only when the shorter text is long enough to be the same sentence (40 characters, or 80% of the longer).
+  // A reason with none is an unverified claim: classifying other things, or one vague entry, cannot drop it.
+  const cn = classified.map(c => norm(c.text))
+  const rn = v.reasons.map(norm)
+  const used = new Set()
+  const got = new Array(rn.length).fill(false)
+  rn.forEach((r, i) => { const j = cn.findIndex((c, k) => !used.has(k) && c === r); if (j >= 0) { used.add(j); got[i] = true } })
+  rn.forEach((r, i) => {
+    if (got[i]) return
+    let best = -1
+    let bestLen = 0
+    cn.forEach((c, k) => {
+      if (used.has(k)) return
+      const [sh, lo] = c.length <= r.length ? [c, r] : [r, c]
+      if (sh.length > bestLen && lo.startsWith(sh) && (sh.length >= 40 || sh.length >= 0.8 * lo.length)) { best = k; bestLen = sh.length }
+    })
+    if (best >= 0) { used.add(best); got[i] = true }
+  })
+  const unmatched = v.reasons.filter((r, i) => !got[i])
+  for (const r of unmatched) if (classified.length) entries.push({ kind: 'unverified-claim', text: String(r).slice(0, 700), reclassified: 'a reason with no classified entry of its own' })
+  const complete = classified.length > 0 && !unmatched.length
+  const blockers = []
+  let defect = 'go'
+  for (const e of entries) {
+    const blocks = REASON_KINDS[e.kind].blocks
+    if (blocks) { blockers.push({ kind: e.kind, text: e.text, source: 'model' }); defect = worseVerdict(defect, blocks) }
+  }
+  for (const h of hard) { blockers.push({ kind: h.kind, text: h.text, source: 'code' }); defect = worseVerdict(defect, h.blocks) }
+  if (!complete || unknownKind) defect = worseVerdict(defect, v.verdict)
+  const pending = entries.filter(e => REASON_KINDS[e.kind].pending).map(e => ({ kind: e.kind, text: e.text, ...(e.check ? { check: e.check } : {}) }))
+  const ciCovered = [...new Set(entries.filter(e => e.kind === 'ci-covered').map(e => e.check))]
+  return {
+    verdict: v.verdict,
+    reasons: v.reasons,
+    defectVerdict: defect,
+    classification: complete ? 'complete' : classified.length ? 'partial' : 'missing',
+    blockers,
+    pending,
+    ciCovered,
+    reclassified: entries.filter(e => e.reclassified).map(e => ({ text: e.text.slice(0, 200), why: e.reclassified })),
+  }
 }
 
 const QA_SCHEMA = {
@@ -3194,6 +3304,29 @@ const CI_TIMEOUT_MINUTES = (() => {
 const CI_ACTIVE = !!CI_COMMAND && STAGE_COMMITS
 // The phase the verification stages hand on to.
 const AFTER_LOOP = CI_ACTIVE ? 'CI' : 'Readiness'
+
+// ---------------------------------------------------------------------------
+// CHECKS THE CALLER'S CI COVERS (opt-in, default none). `args.ciCovers: ["e2e", "visual"]` declares checks the
+// caller's own CI runs on the branch and this machine may not be able to (an e2e suite that needs Linux, a visual
+// baseline). When the run could not execute one locally, Readiness reports it as "covered by CI, not run locally" and
+// lists it for the person who merges, instead of counting it as an unverified claim. It never blocks a verdict by
+// itself, and it never vouches for the CI: the pass is the caller's to confirm. A name Readiness did not get from this
+// list cannot use the kind (splitReadiness). Without the argument the behaviour is the one before it existed.
+// ---------------------------------------------------------------------------
+const CI_COVERS_MAX = 12
+const CI_COVERS = (() => {
+  const v = args && typeof args === 'object' ? args.ciCovers : undefined
+  if (v === undefined || v === null) return []
+  if (!Array.isArray(v)) { log(`args.ciCovers ignored — expected an array of check names, got ${typeof v}`); return [] }
+  const out = []
+  for (const x of v) {
+    const t = typeof x === 'string' ? x.trim() : ''
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._:\/+-]{0,39}$/.test(t)) { log(`args.ciCovers: ignored ${JSON.stringify(x).slice(0, 60)} — a check name is 1 to 40 letters, digits, spaces or . _ : / + -`); continue }
+    if (!out.some(y => y.toLowerCase() === t.toLowerCase())) out.push(t)
+  }
+  if (out.length > CI_COVERS_MAX) log(`args.ciCovers: only the first ${CI_COVERS_MAX} names are used`)
+  return out.slice(0, CI_COVERS_MAX)
+})()
 
 // ---------------------------------------------------------------------------
 // EXTERNAL ROUND (opt-in, off by default): ONE extra repair round for findings that arrive
@@ -4487,7 +4620,7 @@ function ownersProblemOf(planText, surfaces) {
 async function runWorkflow() {
   // A run recorded under the older layout (Requirements, Verify) is refused by
   // openRun itself, before its record is touched (code review S-C, QA D2).
-  const opened = await openRun('Plan', '^(Plan|Design|Build|Test|Review|CI|CI repair|Readiness|Repair \\d+|Re-verify \\d+|Repair X-[0-9a-f]{8}|Re-verify X-[0-9a-f]{8})$')
+  const opened = await openRun('Plan', '^(Plan|Design|Build|Test|Review|CI|CI repair|Evidence refresh|Readiness|Repair \\d+|Re-verify \\d+|Repair X-[0-9a-f]{8}|Re-verify X-[0-9a-f]{8})$')
   if (opened && opened.fatal) {
     status = 'stopped'
     return { status: 'stopped', reason: opened.fatal }
@@ -5492,6 +5625,13 @@ ${buildCommit ? `- The code under test is commit ${buildCommit.commit} on the cu
   let evidenceRefreshedOn = null   // the repair commit QA last re-ran its cases on, as of the LAST round (null again when that round's QA died)
   let evidenceLastRefreshedOn = null   // the last repair commit any round's QA re-ran its cases on: never cleared by a later round
   const seenFindings = [...allFindings]   // every finding any lens raised, all rounds
+  // The brief QA gets to re-run its evidence, for a repair round and for the final refresh: one text, so the two cannot drift.
+  // `why` says what changed after the cases ran, `noun` names the code ("repaired", "delivered"), `lines` which lines the
+  // mutation is re-run on. QA is never told to write a commit it did not measure.
+  const evidenceRefreshText = ({ why, noun, commit, lines }) => `\n\nEVIDENCE REFRESH. ${why} Re-run every automated case in ${evidenceDir}/casos.md (through qa-runner) on the ${noun} code${commit ? `, commit ${commit}` : ''}, then rewrite each case's execution result — commit, date, result — and its evidence files under ${evidenceDir}/, and the tracker draft if there is one. If the repository has mutation testing and ${evidenceDir}/mutacion-resumen.md exists, re-run the mutation on the lines ${lines} and rewrite that file with a line "SHA medido: <commit>" naming the commit you measured; if you could not re-run it, leave the file as it is — never write a commit you did not measure. A case that now fails is a finding. Keep the cases themselves as they are. Write nothing outside ${evidenceDir}/: add or edit no code, test or configuration (a test that needs changing is a finding), and leave no tool output elsewhere in the tree (delete only UNTRACKED output, such as a mutation report or temp directory, once you have summarised it under ${evidenceDir}/; restore a tracked file you changed with git, never delete one), so the delivered commit stays what was verified.${(() => {
+    const prior = confirmed.filter(f => f.lens === 'qa').map(f => `- ${f.severity}: ${f.summary}`)
+    return prior.length ? `\n\nYOUR EARLIER FINDINGS, already recorded — do not report them again unless the repair changed them:\n${prior.join('\n')}` : ''
+  })()}`
   let open = confirmed.filter(isBlocking)
   if (open.length && args?.repair === false) repairRounds.outcome = 'disabled'
   // Findings from a source outside this workflow, as a repair builder or a re-verifier reads them: data, in a
@@ -5674,10 +5814,7 @@ Report a BUILD MANIFEST of the repair, with the same rules as the build: every f
     // repaired code and rewriting their execution results.
     const refreshEvidence = !!evidenceDir && !lensKeys.includes('qa') && LENSES.some(l => l.key === 'qa')
     const refreshBrief = evidenceDir
-      ? `\n\nEVIDENCE REFRESH. The repair changed the code after the QA cases ran. Re-run every automated case in ${evidenceDir}/casos.md (through qa-runner) on the repaired code${verification.verifiedStage === `Repair ${k}` && verification.verifiedCommit ? `, commit ${verification.verifiedCommit}` : ''}, then rewrite each case's execution result — commit, date, result — and its evidence files under ${evidenceDir}/, and the tracker draft if there is one. If the repository has mutation testing and ${evidenceDir}/mutacion-resumen.md exists, re-run the mutation on the lines the repair changed and rewrite that file with a line "SHA medido: <commit>" naming the commit you measured; if you could not re-run it, leave the file as it is — never write a commit you did not measure. A case that now fails is a finding. Keep the cases themselves as they are.${(() => {
-        const prior = confirmed.filter(f => f.lens === 'qa').map(f => `- ${f.severity}: ${f.summary}`)
-        return prior.length ? `\n\nYOUR EARLIER FINDINGS, already recorded — do not report them again unless the repair changed them:\n${prior.join('\n')}` : ''
-      })()}`
+      ? evidenceRefreshText({ why: 'The repair changed the code after the QA cases ran.', noun: 'repaired', commit: verification.verifiedStage === `Repair ${k}` ? verification.verifiedCommit : null, lines: 'the repair changed' })
       : ''
     // A repair can edit plan.md too.
     await recheckPlan(`Re-verify ${k}`)
@@ -6367,6 +6504,103 @@ return Object.assign({ ok: true, bytes: data.length, sha256: crypto.createHash('
     }
   }
 
+  // FINAL EVIDENCE REFRESH. The cases and the mutation are measured once in Test and then re-run per repair round only: a
+  // CI repair, the external round and a round whose QA died leave the delivered commit ahead of the evidence, and
+  // Readiness counted that as unverified on 7 of the 18 real results measured on 2026-12-15 (the seal below names what
+  // was not re-run; it never re-ran it). So when the code changed after the last measurement, QA re-runs its cases and the
+  // mutation ONCE on the code actually delivered, and the seal names that commit. It reuses the machinery of the per-round
+  // refresh (evidenceRefreshText, evidenceLastRefreshedOn, the seal below), costs one QA dispatch and only when code
+  // changed after the last measurement, and never claims a measurement it did not make: skipped (nothing changed, a refused
+  // repair, uncommitted code that no commit names, args.refreshEvidence false) or dead, the seal says what was not re-run.
+  const finalRefresh = { ran: false, on: null, measuredBefore: null, skipped: null }
+  let refreshRaw = null   // the final refresh's own result (cases, mutation) when it ran
+  const FINAL_REFRESH_BENIGN = /nothing changed since|delivered code is the code the evidence was measured on/
+  if (STAGE_COMMITS && evidenceDir && verification.commits.length) {
+    const testRec0 = verification.commits.find(c => c.stage === 'Test')
+    const measured0 = evidenceLastRefreshedOn || (testRec0 ? testRec0.commit : buildCommit ? buildCommit.commit : null)
+    let at0 = -1
+    verification.commits.forEach((c, i) => { if (c.commit === measured0) at0 = i })
+    const later0 = at0 < 0 ? [] : verification.commits.slice(at0 + 1).filter(c => !c.empty && c.stage !== 'Readiness')
+    const refused0 = (!!ciRecord && ciRecord.branch === 'repair-tampered') || (!!repairRounds && !!repairRounds.external && ['tampered', 'denied'].includes(repairRounds.external.outcome))
+    const qaLens = LENSES.find(l => l.key === 'qa')
+    finalRefresh.measuredBefore = measured0
+    if (!measured0 || !later0.length) finalRefresh.skipped = 'nothing changed since the last measurement'
+    else if (args && typeof args === 'object' && args.refreshEvidence === false) finalRefresh.skipped = 'args.refreshEvidence is false'
+    else if (!qaLens || testDead.includes('verify:qa')) finalRefresh.skipped = 'the Test stage produced no QA evidence to refresh'
+    else if (refused0) finalRefresh.skipped = 'a repair was refused (tampered or denied) and sits in the working tree, so no commit names what would be measured'
+    if (finalRefresh.skipped) log(`final evidence refresh: skipped — ${finalRefresh.skipped}`)
+    else {
+      const lastCode = verification.commits[verification.commits.length - 1]
+      const names0 = later0.map(c => c.stage).join(', ')
+      // A recorded refresh is replayed only while it still describes this code: the commit it measured and the one it
+      // measured before must be the ones now, and a recorded skip is decided again (a tree that was dirty may be clean).
+      const recordedRefresh = RUN && RUN.resumed && Object.prototype.hasOwnProperty.call(RUN.resumed, 'Evidence refresh') ? RUN.resumed['Evidence refresh'] : null
+      if (recordedRefresh) {
+        const rm = ((recordedRefresh.agents || []).find(a => a.label === 'refresh:meta') || {}).result
+        if (!rm || rm.skipped || rm.on !== lastCode.commit || rm.measuredBefore !== measured0) {
+          log('the recorded evidence refresh does not describe the current code (or was a skip) — deciding it again')
+          await failRecordedPhase('Evidence refresh', 'it was recorded for other code, or as a skip, so it is decided again')
+          delete RUN.resumed['Evidence refresh']
+        }
+      }
+      const art = await runPhase('Evidence refresh', 'Readiness', async () => {
+        const probe = await sealedBridge('evidence-refresh-probe', { root: repoRoot(), specDir: SPEC_DIR, since: measured0, exclude: ciExcludePaths, claudeDeclared: claudeDeliverablesOf(PLAN_TEXT) }, `const { execFileSync } = require('child_process')
+const git = a => execFileSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false'].concat(a), { cwd: input.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+const NUL = String.fromCharCode(0)
+const ex = [':(exclude).claude/runs', ':(exclude).claude/memory', ':(exclude).claude/worktrees', ':(exclude).claude/settings.local.json'].concat(input.specDir ? [':(exclude)' + input.specDir] : []).concat(input.exclude.map(p => ':(exclude,literal)' + p))
+const out = { changed: null, dirty: null }
+try { out.changed = git(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', input.since, 'HEAD', '--', '.'].concat(ex)).split(NUL).filter(Boolean).slice(0, 30) } catch (e) { out.changed = null }
+// .claude/ is left out of the dirty check: a stage commit takes only the files the plan lists there, and the rest is a person's local state or this run's own output.
+try {
+  out.dirty = git(['status', '--porcelain', '-z', '-uall', '--', '.', ':(exclude).claude'].concat(ex.slice(4))).split(NUL).filter(Boolean).slice(0, 30)
+  // ...except the files the plan lists there as deliverables, which a stage commit does take.
+  if (input.claudeDeclared.length) out.dirty = out.dirty.concat(git(['status', '--porcelain', '-z', '-uall', '--'].concat(input.claudeDeclared.map(d => ':(literal)' + d))).split(NUL).filter(Boolean)).slice(0, 30)
+} catch (e) { out.dirty = null }
+return out`, TIERS.transcribe.model)
+        const meta = { measuredBefore: measured0, on: lastCode.commit, changed: probe && Array.isArray(probe.changed) ? probe.changed : null, dirty: probe && Array.isArray(probe.dirty) ? probe.dirty : null, skipped: null, findings: [] }
+        if (!probe || meta.changed === null || meta.dirty === null) meta.skipped = 'the working tree could not be compared with the last measurement'
+        else if (!meta.changed.length) meta.skipped = 'the delivered code is the code the evidence was measured on'
+        else if (meta.dirty.length) meta.skipped = `uncommitted code changes (${meta.dirty.slice(0, 4).join(', ')}) are in the working tree, so no commit names what would be measured`
+        if (meta.skipped) return { agents: [{ label: 'refresh:meta', result: meta }] }
+        const res = await dispatch(
+          withPolicy(`You are re-running the QA evidence of a change whose code moved after it was measured. ${evidenceRefreshText({ why: `The code changed after the evidence was last measured on ${measured0} (${names0}), so the measurement does not describe what will be delivered.`, noun: 'delivered', commit: lastCode.commit, lines: `changed since ${measured0}` })}
+
+RETURN what you re-ran: in "cases", every case with the result of THIS re-run (id, criterion, title, type, test, result pass / fail / not-run), and in "mutation" what you re-measured (score, survived, noCoverage, measured, skipped, scope) when you re-ran it. A case or a mutation figure you did not re-run is left out, never copied from the earlier run.
+
+ACCEPTANCE CRITERIA:\n${criteriaText}`),
+          { agentType: qaLens.agentType, label: 'refresh:qa', phase: 'Re-verify', schema: QA_SCHEMA, ...tier(qaLens.tier) },
+        )
+        if (res && typeof res === 'object') meta.findings = (await refuteFindings(res, 'qa', criteriaText, 'Re-verify', [])) || []
+        return { agents: [{ label: 'refresh:qa', result: res }, { label: 'refresh:meta', result: meta }], failed: res === null || res === undefined ? ['refresh:qa'] : [] }
+      }, 'Re-verify')
+      const meta = ((art.agents || []).find(a => a.label === 'refresh:meta') || {}).result || null
+      const qaRes = ((art.agents || []).find(a => a.label === 'refresh:qa') || {}).result
+      if (!meta) finalRefresh.skipped = 'the refresh record is unreadable'
+      else if (meta.skipped) finalRefresh.skipped = meta.skipped
+      else if (!qaRes || typeof qaRes !== 'object') finalRefresh.skipped = 'QA returned no result'
+      else refreshRaw = qaRes
+      if (finalRefresh.skipped && FINAL_REFRESH_BENIGN.test(finalRefresh.skipped)) log(`final evidence refresh: ${finalRefresh.skipped}`)
+      else if (finalRefresh.skipped) {
+        verification.errors.push(`Evidence refresh: not re-run on ${String(lastCode.commit).slice(0, 12)} — ${finalRefresh.skipped}; the evidence stays on ${String(measured0).slice(0, 12)}`)
+        log(`final evidence refresh did not run — ${finalRefresh.skipped}`)
+      } else {
+        finalRefresh.ran = true
+        finalRefresh.on = meta.on
+        evidenceLastRefreshedOn = meta.on
+        evidenceRefreshedOn = meta.on
+        // A case that now fails is a finding like any other: it goes into the record readiness reads, flagged as not
+        // refuted by the loop (no repair round is left to take it).
+        const fresh = (meta.findings || []).filter(f => f && !f.refuted)
+        seenFindings.push(...(meta.findings || []))
+        refutations = refutations.concat((meta.findings || []).map(f => ({ lens: f.lens, severity: f.severity, summary: f.summary, refuted: f.refuted === true, why: f.why ?? null, ...(f.crossChecked === false ? { crossChecked: false } : {}) })))
+        const known = new Set(confirmed.map(findingKey))
+        confirmed = confirmed.concat(fresh.filter(f => !known.has(findingKey(f))))
+        log(`final evidence refresh: QA re-ran its cases on ${String(meta.on).slice(0, 12)} (${meta.changed.length} file(s) changed since ${String(measured0).slice(0, 12)})${fresh.length ? ` — ${fresh.length} finding(s)` : ''}`)
+      }
+    }
+  }
+  verification.evidenceRefresh = { ran: finalRefresh.ran, on: finalRefresh.on, measuredBefore: finalRefresh.measuredBefore, skipped: finalRefresh.skipped }
+
   // Recorded here, after repair, so gaps a repair escalated are included. Through
   // the same reducer as every autonomy gate, so it cannot vanish from a run
   // whose verification otherwise looks clean.
@@ -6451,6 +6685,12 @@ Give TWO verdicts, not one — different people decide them, on different eviden
 - "product": does the change do what the HU asks? Each acceptance criterion proven or pending human QA, open questions and contradictions for the product owner, plan gaps. The product owner decides.
 A clean technical verdict never answers an open product question, and the other way round. Put the full gate-by-gate assessment in "report".
 
+CLASSIFY EVERY REASON. "reasons" stays the prose you have always given, and the verdict in each of the two is still your whole-picture call. Besides them, give "classified" in each: one entry per reason, {kind, text}, kind being one of these and only these — the code reads the kind, so a reason in the wrong kind is a wrong verdict:
+${REASON_KIND_NAMES.map(k => `- ${k}: ${REASON_KINDS[k].what}. ${REASON_KINDS[k].blocks ? `It keeps the change from Go${REASON_KINDS[k].blocks === 'no-go' ? ' (No-Go)' : ' (Conditional at best)'}.` : REASON_KINDS[k].pending ? 'Pending for a person: listed for the PR, it does not lower the defect verdict.' : 'A positive note: it lowers nothing.'}`).join('\n')}
+A defect, an unverified claim or evidence on another commit is never "human-only", "product-decision" or "ci-covered" to make the verdict better: the code derives blockers from this run's own record too (open findings, lenses that did not run, a red CI, evidence not on the delivered commit), whatever you write. A task a person must do that this workflow cannot (a real-model battery, a browser walkthrough, a rollback rehearsal) is human-only; the criterion it would prove stays unproven in "product", and that does not make the CODE worse. If a gate is Missing because the workflow could have run it and did not, it is an unverified-claim, not human-only.
+${CI_COVERS.length ? `CI COVERS — the caller declared (args.ciCovers) that its own CI runs: ${CI_COVERS.join(', ')}. When this run could not execute one of those locally (an e2e suite or a visual baseline the machine cannot host), the reason is kind "ci-covered" with "check" set to that exact name, and says it is covered by CI and not run locally; it is not an unverified claim, and the code never lets it block by itself. You do not know the CI result: never say the check passed. A check not in this list cannot be "ci-covered".` : 'CI COVERS — the caller declared no check as run by its CI, so a check this run could not execute is an unverified-claim (or human-only when only a person can do it); never "ci-covered".'}
+Put the full gate-by-gate assessment in "report".
+
 The autonomy policy in force is stated at the top of this prompt — you do not need to go and find it. Reproduce every BLOCKED gate entry from the evidence below verbatim in your output, each with what was prepared so a human can execute it in one step. Do not drop a blocked gate because the recommendation is otherwise a Go.
 
 VERIFICATION COVERAGE — every lens of this run and what it did. A lens marked RAN looked at the change even when none of its findings survived; never report it as missing or as not having run. A PARTIAL brief means that lens may have missed part of the change — say so where it matters:
@@ -6474,7 +6714,8 @@ ${MODE_APPROVED
 
 TRACEABILITY (test stage): ${repairRounds && repairRounds.rounds && repairRounds.rounds.length ? (evidenceRefreshedOn
     ? `MEASURED BEFORE THE REPAIR LOOP, then RE-RUN — QA re-ran its cases on the repaired commit ${evidenceRefreshedOn} and rewrote ${evidenceDir}/casos.md, so read that file for the current results; the counts below are the test stage's: `
-    : `MEASURED BEFORE THE REPAIR LOOP — ${repairRounds.rounds.length} repair round(s) changed the code after these cases ran, so a "proven" criterion is Claimed-not-verified and a "failing" one may since be fixed: `) : ''}${traceabilityLine(testRaw, reqs.criteria)}. A criterion pending human QA or failing is not Confirmed.
+    : `MEASURED BEFORE THE REPAIR LOOP — ${repairRounds.rounds.length} repair round(s) changed the code after these cases ran, so a "proven" criterion is Claimed-not-verified and a "failing" one may since be fixed: `) : ''}${traceabilityLine(testRaw, reqs.criteria)}. A criterion pending human QA or failing is not Confirmed.${finalRefresh.ran ? `
+FINAL EVIDENCE REFRESH — code changed after the evidence was measured on ${String(finalRefresh.measuredBefore).slice(0, 12)}, so QA re-ran its cases and the mutation on the delivered code, commit ${String(finalRefresh.on).slice(0, 12)}; casos.md and mutacion-resumen.md name it. Read them for the current results.` : finalRefresh.skipped && finalRefresh.measuredBefore && !FINAL_REFRESH_BENIGN.test(finalRefresh.skipped) ? `\nFINAL EVIDENCE REFRESH — not run: ${finalRefresh.skipped}. The evidence stays on ${String(finalRefresh.measuredBefore).slice(0, 12)}; what changed after it was NOT re-run, so classify it stale-evidence.` : ''}
 
 TEST STAGE: ${testDead.length ? `produced NO result (${testDead.join(', ')}) — nothing was exercised at runtime; no criterion may be classified Confirmed on test evidence.` : 'ran; its findings are among those above.'}
 
@@ -6609,10 +6850,106 @@ return out`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread', c
   // A CI result that may change on a resume (a CI step that returned nothing) was written into
   // this verdict: a resume must recompute it, not replay it.
   if (ciReadinessStale) await failRecordedPhase('Readiness', 'the CI result it was written from can change on a resume')
-  const readiness = readinessVerdicts(readinessResult)
+  // BLOCKERS THE CODE ESTABLISHES FROM THE RUN'S OWN RECORD, whatever the release-manager classified. They cap the
+  // technical defect verdict (splitReadiness) and cannot be reclassified away: a model that calls an open finding
+  // "human-only" does not make it pending. `blocks` is the verdict cap: a finding the repair loop treats as blocking is
+  // No-Go; the rest is a confirmed or unverified claim that keeps the change from Go.
+  const hardBlockers = () => {
+    const out = []
+    const one = x => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, 160)
+    const add = (kind, blocks, text) => out.push({ kind, blocks, text })
+    if (testDead.length) add('unverified-claim', 'conditional', `The Test stage produced no result (${testDead.join(', ')}): nothing was exercised at runtime.`)
+    if (reviewDead.length) add('unverified-claim', 'conditional', `A review lens did not run (${reviewDead.join(', ')}).`)
+    const open = confirmed.filter(isBlocking)
+    if (open.length) add('defect', 'no-go', `${open.length} confirmed blocking finding(s) still open after the repair loop (first: ${one(open[0].summary)}).`)
+    const should = verified.filter(f => !isBlocking(f) && !demotedByBasis(f) && /\b(?:should|medium)\b/i.test(String(f.severity || '')))
+    if (should.length) add('defect', 'conditional', `${should.length} confirmed Should Fix / Medium finding(s) open (first: ${one(should[0].summary)}).`)
+    if (unverified.length) add('unverified-claim', 'conditional', `${unverified.length} finding(s) no refuter confirmed or dismissed (first: ${one(unverified[0].summary)}).`)
+    if (ciRecord) {
+      if (ciRecord.outcome === 'red') add('defect', 'no-go', 'The CI command (args.ciCommand) was red or timed out.')
+      else if (ciRecord.outcome === 'unverified' || ciRecord.outcome === 'skipped') add('unverified-claim', 'conditional', `The CI command gave no usable result (${one(ciRecord.reason || ciRecord.outcome)}).`)
+      if (ciRecord.coversDeliveredCommit === false) add('unverified-claim', 'conditional', 'The delivered commit has no CI result: a repair landed after the last CI run.')
+      if (/^(repair-(local|pushed|tampered|uncommitted)|post-unchecked)$/.test(String(ciRecord.branch))) add('unverified-claim', 'conditional', 'The CI repair is code no lens reviewed and nothing re-ran in CI.')
+    }
+    if (verification.deliveredMatchesVerified === false) add('unverified-claim', 'conditional', `Files changed after the last verification (${verification.verifiedStage}): ${verification.changedAfterVerification.join(', ').slice(0, 200)}.`)
+    else if (STAGE_COMMITS && verification.deliveredMatchesVerified !== true) add('unverified-claim', 'conditional', 'Whether what is delivered is what was verified could not be established (the final commit check gave no answer).')
+    if (!STAGE_COMMITS) add('unverified-claim', 'conditional', 'Evidence is not bound to a commit (stage commits are off, or this is not a checkout build): nothing says what was verified.')
+    if (STAGE_COMMITS && !verification.verifiedCommit) add('unverified-claim', 'conditional', 'No commit holds the verified code, so the evidence is not bound to one.')
+    // The external round: a round that did not close is a control failure of this run, never "pending for a person".
+    const ext = repairRounds && repairRounds.external
+    if (ext && ext.requested !== false) {
+      const openExt = Array.isArray(ext.open) ? ext.open.length : 0
+      if (openExt) add('defect', 'no-go', `The external round left ${openExt} blocking finding(s) open (outcome ${one(ext.outcome)}).`)
+      else if (!['closed', 'no-blocking-findings'].includes(String(ext.outcome))) add('unverified-claim', 'conditional', `The external round did not close (outcome ${one(ext.outcome)}).`)
+      if (ext.notAdmitted > 0) add('unverified-claim', 'conditional', `${ext.notAdmitted} external finding(s) were not repaired (over the cap).`)
+    }
+    // Every gate this workflow emits that says it is not an authorization gate is a failure of a check, not a decision
+    // for a person: plan gaps, drift, a refused or unchecked repair, an unfinished external round, a scope-widening gate.
+    const seenGates = new Set()
+    for (const o of OUTPUTS) {
+      if (typeof o !== 'string') continue
+      for (const part of o.split(/^(?=BLOCKED — )/m)) {
+        const m = /^BLOCKED — (\S+)/.exec(part)
+        if (m && /not an authorization gate/i.test(part) && !seenGates.has(m[1])) { seenGates.add(m[1]); add('unverified-claim', 'conditional', `A control gate was raised: ${m[1]} (not an authorization gate).`) }
+      }
+    }
+    const ev = verification.evidence
+    if (ev && (ev.changedSince === null || (Array.isArray(ev.changedSince) && ev.changedSince.length) || (Array.isArray(ev.notRerunOn) && ev.notRerunOn.length) || /^other:/.test(String(ev.mutation)) || ev.casos === 'silent')) {
+      add('stale-evidence', 'conditional', `The evidence is not bound to the delivered code: ${ev.changedSince === null ? 'whether the code changed after it was measured is unknown' : (ev.notRerunOn || []).length ? `not re-run on ${ev.notRerunOn.map(c => c.stage).join(', ')}` : Array.isArray(ev.changedSince) && ev.changedSince.length ? `code changed after it was measured (${ev.changedSince.slice(0, 4).join(', ')})` : 'casos.md or the mutation summary names another commit'}${verification.evidenceRefresh && verification.evidenceRefresh.skipped && !/nothing changed since|delivered code is the code the evidence was measured on/.test(verification.evidenceRefresh.skipped) ? ` (final refresh: ${verification.evidenceRefresh.skipped})` : ''}.`)
+    }
+    return out
+  }
+  // Facts the test stage already computed: a criterion with a FAILING case, and live mutants with no finding of their own.
+  // Measured before the repair loop: if nothing re-measured them after Test they are a defect (No-Go); if a refresh did,
+  // the Test numbers may be stale and they cap at Conditional.
+  const remeasured = finalRefresh.ran || !!evidenceLastRefreshedOn
+  // When the final refresh ran and returned its own cases (and mutation), they are merged with the Test stage's per criterion,
+  // never substituted: a criterion that failed in Test is cleared only when the refresh returned an automated case for it and
+  // every one of its cases passes (a refresh may leave out what it did not re-run); one the refresh did not re-run stays a
+  // blocker (Conditional), and one still failing is No-Go. The mutation gap of the refresh stands alone only when its
+  // measurement covers the Test one (same scope, at least as many mutants measured); otherwise the worse of the two applies.
+  const testFacts = () => {
+    const out = []
+    const rc = finalRefresh.ran && refreshRaw && Array.isArray(refreshRaw.cases) && refreshRaw.cases.length ? refreshRaw : null
+    const rm = finalRefresh.ran && refreshRaw && refreshRaw.mutation && typeof refreshRaw.mutation === 'object' ? refreshRaw : null
+    const tFail = traceability(testRaw, reqs.criteria).failing
+    if (!rc) {
+      if (tFail.length) out.push({ kind: 'defect', blocks: remeasured ? 'conditional' : 'no-go', text: `Criteria with a failing case in the Test stage: ${tFail.join(', ')}${remeasured ? ' (measured before a refresh: re-check casos.md)' : ''}.` })
+    } else {
+      const rt = traceability(rc, reqs.criteria)
+      if (rt.failing.length) out.push({ kind: 'defect', blocks: 'no-go', text: `Criteria with a failing case in the final refresh: ${rt.failing.join(', ')}.` })
+      const notCleared = tFail.filter(id => !rt.failing.includes(id) && !rt.proven.includes(id))
+      if (notCleared.length) out.push({ kind: 'defect', blocks: 'conditional', text: `Criteria that failed in the Test stage and were not re-run in the final refresh (no automated case, or not all passing): ${notCleared.join(', ')}.` })
+    }
+    const tm = testRaw && testRaw.mutation && typeof testRaw.mutation === 'object' ? testRaw.mutation : null
+    const gapT = liveMutantGap(tm, testRaw && testRaw.findings)
+    if (!rm) {
+      if (gapT) out.push({ kind: 'defect', blocks: remeasured ? 'conditional' : 'no-go', text: `Mutation:${gapT.replace(/^;/, '')}${remeasured ? ' (measured before a refresh)' : ''}.` })
+    } else {
+      const gapR = liveMutantGap(rm.mutation, rm.findings)
+      const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+      const covers = !tm || (String(rm.mutation.scope || '').trim() === String(tm.scope || '').trim() && num(rm.mutation.measured) >= num(tm.measured))
+      if (gapR) out.push({ kind: 'defect', blocks: 'no-go', text: `Mutation (final refresh):${gapR.replace(/^;/, '')}.` })
+      if (gapT && !covers) out.push({ kind: 'defect', blocks: gapR ? 'no-go' : 'conditional', text: `Mutation:${gapT.replace(/^;/, '')} (the final refresh measured a narrower scope, so the Test stage's live mutants are not cleared).` })
+    }
+    return out
+  }
+  const readinessRaw = readinessVerdicts(readinessResult)
+  // `verdict` and `reasons` are the release-manager's, as before. Added beside them: defectVerdict (decided by defects
+  // and unverified claims only), blockers, pending (for a person; never lowers it), ciCovered and classification.
+  const readiness = {
+    technical: splitReadiness(readinessRaw.technical, { ciCovers: CI_COVERS, hard: hardBlockers().concat(testFacts()) }),
+    product: splitReadiness(readinessRaw.product, { ciCovers: CI_COVERS, hard: testFacts().filter(h => /^Criteria /.test(h.text)) }),
+  }
+  // The code checks only failing criteria for the product verdict: the rest of it is the model's call, and says so.
+  if (readiness.product) readiness.product.advisory = true
   const verdictLine = v => (v
-    ? `release-manager recommends ${v.verdict.toUpperCase()}${v.reasons.length ? ` (${v.reasons.slice(0, 3).join('; ').slice(0, 300)})` : ''}`
+    ? `release-manager recommends ${v.verdict.toUpperCase()}${v.reasons.length ? ` (${v.reasons.slice(0, 3).join('; ').slice(0, 300)})` : ''}${v.defectVerdict && v.defectVerdict !== v.verdict ? `; judged on defects alone: ${v.defectVerdict.toUpperCase()}${v.pending.length ? `, ${v.pending.length} item(s) pending for a person listed below` : ''}` : ''}`
     : 'release-manager gave no verdict for it — decide from the report')
+  const pendingLines = ['technical', 'product'].flatMap(k => ((readiness[k] && readiness[k].pending) || []).slice(0, NIT_LINES_MAX).map(p => `Pending for a person, ${k} (${p.kind}${p.check ? `: ${p.check}` : ''}) — does not lower the defect verdict: ${String(p.text).replace(/\s+/g, ' ').slice(0, 300)}`))
+  const ciUnion = [...new Set(['technical', 'product'].flatMap(k => (readiness[k] && readiness[k].ciCovered) || []))]
+  const ciCoveredLine = ciUnion.length
+    ? [`Covered by CI, not run locally: ${ciUnion.join(', ')} — this run did not execute them and cannot vouch for the CI result: confirm it is green on the delivered commit before merging.`] : []
   status = 'completed'
   return {
     initiative,
@@ -6646,10 +6983,14 @@ return out`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread', c
       readinessResult && typeof readinessResult === 'object' && typeof readinessResult.report === 'string' ? readinessResult.report : readinessResult),
     // Two verdicts, decided by different people (Alexander's review, 4.2).
     readiness,
+    // The checks the caller declared its CI runs (args.ciCovers), as accepted: [] when none.
+    ciCovers: CI_COVERS,
     documentation: agentResult(readinessArtifact, 'docs'),
     humanDecisionRequired: [
       `Technical go/no-go (engineering) — ${verdictLine(readiness.technical)}; it never commits.`,
-      `Product go/no-go (product owner) — ${verdictLine(readiness.product)}; it never commits.`,
+      `Product go/no-go (product owner) — ${verdictLine(readiness.product)} (advisory: the code checks only failing criteria); it never commits.`,
+      ...pendingLines,
+      ...ciCoveredLine,
       ...planGaps.map(g => `Plan gap escalated by ${g.builder}: ${g.gap}`),
       ...(ciRecord && /^(red|unverified)$/.test(String(ciRecord.outcome)) ? [ciDecisionLine(ciRecord)] : []),
       ...(ciRecord && ciRecord.outcome === 'passed' && ciRecord.coversDeliveredCommit === false

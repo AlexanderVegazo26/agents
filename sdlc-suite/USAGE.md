@@ -380,6 +380,90 @@ loop and before Readiness:
   `NoDefaultCurrentDirectoryInExePath` set on Windows, so never from the
   repository directory).
 
+### A verdict that can say GO: defects decide, the rest is pending (`/sdlc-feature`)
+
+Measured on 18 real Hay Mesa results (2026-12-15) none was `go`: the readiness
+verdict mixed what is wrong with the code with what the workflow cannot do. Three
+things now separate them.
+
+**1. Evidence is re-measured on the delivered commit.** QA measures the cases and
+the mutation in Test and re-runs them per repair round. A CI repair, the external
+round or a round whose QA died left the delivered commit ahead of the evidence, and
+Readiness counted it as unverified. Now, when the code changed after the last
+measurement (read from the stage commits), **one** extra QA dispatch (label
+`refresh:qa`, phase record `Evidence refresh`) re-runs the cases and the mutation on
+the changed lines and `test-report.md` is sealed with that commit
+(`Verified on commit:`; `SHA medido:` in the mutation summary). It reuses the
+per-round refresh and the seal; it adds no parallel path. It is skipped, with the
+reason in `verification.evidenceRefresh.skipped`, when nothing changed after the last
+measurement, when a repair was refused (tampered or denied), when code is uncommitted
+in the tree (no commit names what would be measured), when the Test stage produced no
+QA evidence, or with `"refreshEvidence": false`. If the refresh returns nothing the
+report keeps the honest "NOT re-run on later code" list and
+`verification.errors` says why. A case the refresh finds failing is a finding like any
+other. QA is told to write nothing outside the evidence directory, so the Readiness commit stays spec-only. A recorded refresh is replayed on a resume only while it still describes the current code; otherwise (or after a recorded skip) it is decided again. The uncommitted-code check ignores `.claude/` except files the plan lists there as deliverables. The refresh runs before Readiness, so it sees fresh evidence.
+
+**2. Every readiness reason has a kind, and the code (not the prose) decides what a
+kind does.** `readiness.technical` and `readiness.product` keep `verdict` and
+`reasons` exactly as the release-manager gives them (the whole-picture call, pending
+included). Added beside them:
+
+| Field | Meaning |
+|---|---|
+| `defectVerdict` | `go` / `conditional` / `no-go`, decided by defects and unverified claims only |
+| `classification` | `complete`, `partial` (fewer entries than reasons) or `missing` |
+| `blockers` | what keeps it off GO: `{kind, text, source: 'model' or 'code'}` |
+| `pending` | for a person, never lowers `defectVerdict`: `{kind, text, check?}` |
+| `ciCovered` | the checks reported as covered by CI and not run locally |
+| `reclassified` | reasons the code moved to a blocking kind, and why |
+
+Kinds that block: `defect` (No-Go), `unverified-claim` and `stale-evidence`
+(Conditional at best). Kinds that do not: `human-only` (a real-model battery, a
+browser walkthrough, manual QA of docs, a rollback rehearsal, authorising a merge or deploy nobody pre-authorized: never a `BLOCKED` entry that says "not an authorization gate"),
+`product-decision` (an open question or a decision for the product owner),
+`ci-covered` and `confirmed`. Fail closed: an unknown kind is an `unverified-claim`;
+an unclassified or partly classified verdict keeps the release-manager's own verdict
+as the defect verdict (and so does an unknown kind); a reason with no classified entry
+is an unverified claim (entries cover reasons one-to-one; a prefix counts only when it is at least 40 characters or 80% of the reason); and the code adds blockers from the run's own record whatever
+the model wrote: an open confirmed blocking finding (No-Go), an external round that
+did not close (open findings: No-Go; any other outcome than closed or no blocking
+findings: Conditional), any raised gate that says "not an authorization gate" (plan
+gaps, drift, a refused or unchecked repair: control failures, never pending), a confirmed Should Fix or
+Medium finding, a finding no refuter checked, a lens or the Test stage that did not run,
+a red or unusable CI, code changed after the last verification, or that check not answering, no commit
+holding the verified code, evidence not on the delivered commit (including commits the
+workflow did not make, read from git). A criterion with a failing case in the Test stage, and live mutants with no finding of
+their own, are also code blockers (No-Go when no refresh re-measured them, Conditional
+after one). **Code blockers apply to `technical`; the `product` verdict carries
+`advisory: true`: the code checks only failing criteria there and the rest rests on the
+model's classification.** A run with stage commits off (`commitStages: false`) or
+that is not a checkout build can never reach GO: its evidence is bound to no commit,
+which is a code blocker (a checkout run whose commits fail has no verified commit, the
+same). The Test-stage failing criteria and live mutants stand unless the final refresh ran
+and returned its own `cases` (and `mutation`): then they are merged with the Test stage's
+per criterion. A criterion that failed in Test is cleared only when the refresh returned an
+automated case for it and all its cases pass (one the refresh left out stays a Conditional
+blocker, "not re-run in the final refresh"; one still failing is No-Go). The refresh's
+mutation gap stands alone only when it covers the Test one (same scope, at least as many
+mutants measured); otherwise the worse of the two applies. A refresh without `cases` keeps
+today's rule (No-Go with no refresh, Conditional after one). `humanDecisionRequired` gains `Pending for a person, ...` lines and
+the technical line says `judged on defects alone: GO`; its existing prefixes are
+unchanged. **A consumer that read `readiness.technical.verdict` still gets the same
+field with the same meaning; to benefit, read `defectVerdict` (falling back to
+`verdict` when absent) and list `pending`.**
+
+**3. `args.ciCovers`: checks your CI runs.** `"ciCovers": ["e2e", "visual"]` declares
+checks the caller's own CI runs on the branch and this machine may not be able to
+host (e2e on Windows, a visual baseline). When the run could not execute one, the
+reason is `ci-covered` with that check's name and the result says `Covered by CI, not
+run locally: e2e, visual`, with a reminder to confirm the CI result on the delivered
+commit before merging; it never blocks by itself, and the workflow does not vouch for
+the CI. A `ci-covered` reason naming a check that was not declared is an
+`unverified-claim`. Names are 1 to 40 characters of letters, digits, spaces and
+`. _ : / + -`, at most 12; anything else is ignored with a log line. Without the
+argument nothing changes: such a check is unverified, as before. The result carries
+the accepted list as `ciCovers`.
+
 ### Design-returned items (`/sdlc-feature`, always on)
 
 The UX designer flags what it cannot settle and often recommends the fix. Those
