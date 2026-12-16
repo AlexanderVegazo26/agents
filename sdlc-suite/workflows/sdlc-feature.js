@@ -2859,7 +2859,6 @@ function splitReadiness(v, { ciCovers = [], hard = [] } = {}) {
   const covers = new Set(ciCovers.map(c => String(c).toLowerCase()))
   const classified = Array.isArray(v.classified) ? v.classified : []
   const norm = x => String(x).toLowerCase().replace(/\s+/g, ' ').trim()
-  const key = x => norm(x).slice(0, 80)
   let unknownKind = false
   const entries = classified.map(c => {
     let kind = REASON_KIND_NAMES.includes(c.kind) ? c.kind : 'unverified-claim'
@@ -2871,10 +2870,27 @@ function splitReadiness(v, { ciCovers = [], hard = [] } = {}) {
     }
     return { kind, text: c.text, ...(c.check ? { check: c.check } : {}), ...(note ? { reclassified: note } : {}) }
   })
-  // Every reason must have a classified entry (the same text, or one starting the same). A reason with none is an
-  // unverified claim: a model cannot drop a defect from the list by classifying other things.
-  const unmatched = v.reasons.filter(r => !classified.some(c => norm(c.text) === norm(r) || (key(r) && (norm(c.text).startsWith(key(r)) || norm(r).startsWith(key(c.text))))))
-  for (const r of unmatched) if (classified.length) entries.push({ kind: 'unverified-claim', text: String(r).slice(0, 700), reclassified: 'a reason with no classified entry' })
+  // Every reason must have its OWN classified entry: one-to-one (an entry covers at most one reason), exact text first, then
+  // a prefix only when the shorter text is long enough to be the same sentence (40 characters, or 80% of the longer).
+  // A reason with none is an unverified claim: classifying other things, or one vague entry, cannot drop it.
+  const cn = classified.map(c => norm(c.text))
+  const rn = v.reasons.map(norm)
+  const used = new Set()
+  const got = new Array(rn.length).fill(false)
+  rn.forEach((r, i) => { const j = cn.findIndex((c, k) => !used.has(k) && c === r); if (j >= 0) { used.add(j); got[i] = true } })
+  rn.forEach((r, i) => {
+    if (got[i]) return
+    let best = -1
+    let bestLen = 0
+    cn.forEach((c, k) => {
+      if (used.has(k)) return
+      const [sh, lo] = c.length <= r.length ? [c, r] : [r, c]
+      if (sh.length > bestLen && lo.startsWith(sh) && (sh.length >= 40 || sh.length >= 0.8 * lo.length)) { best = k; bestLen = sh.length }
+    })
+    if (best >= 0) { used.add(best); got[i] = true }
+  })
+  const unmatched = v.reasons.filter((r, i) => !got[i])
+  for (const r of unmatched) if (classified.length) entries.push({ kind: 'unverified-claim', text: String(r).slice(0, 700), reclassified: 'a reason with no classified entry of its own' })
   const complete = classified.length > 0 && !unmatched.length
   const blockers = []
   let defect = 'go'
@@ -5612,7 +5628,7 @@ ${buildCommit ? `- The code under test is commit ${buildCommit.commit} on the cu
   // The brief QA gets to re-run its evidence, for a repair round and for the final refresh: one text, so the two cannot drift.
   // `why` says what changed after the cases ran, `noun` names the code ("repaired", "delivered"), `lines` which lines the
   // mutation is re-run on. QA is never told to write a commit it did not measure.
-  const evidenceRefreshText = ({ why, noun, commit, lines }) => `\n\nEVIDENCE REFRESH. ${why} Re-run every automated case in ${evidenceDir}/casos.md (through qa-runner) on the ${noun} code${commit ? `, commit ${commit}` : ''}, then rewrite each case's execution result — commit, date, result — and its evidence files under ${evidenceDir}/, and the tracker draft if there is one. If the repository has mutation testing and ${evidenceDir}/mutacion-resumen.md exists, re-run the mutation on the lines ${lines} and rewrite that file with a line "SHA medido: <commit>" naming the commit you measured; if you could not re-run it, leave the file as it is — never write a commit you did not measure. A case that now fails is a finding. Keep the cases themselves as they are. Write nothing outside ${evidenceDir}/: add or edit no code, test or configuration (a test that needs changing is a finding), and leave no tool output elsewhere in the tree (a mutation report or temp directory is removed once you have summarised it under ${evidenceDir}/), so the delivered commit stays what was verified.${(() => {
+  const evidenceRefreshText = ({ why, noun, commit, lines }) => `\n\nEVIDENCE REFRESH. ${why} Re-run every automated case in ${evidenceDir}/casos.md (through qa-runner) on the ${noun} code${commit ? `, commit ${commit}` : ''}, then rewrite each case's execution result — commit, date, result — and its evidence files under ${evidenceDir}/, and the tracker draft if there is one. If the repository has mutation testing and ${evidenceDir}/mutacion-resumen.md exists, re-run the mutation on the lines ${lines} and rewrite that file with a line "SHA medido: <commit>" naming the commit you measured; if you could not re-run it, leave the file as it is — never write a commit you did not measure. A case that now fails is a finding. Keep the cases themselves as they are. Write nothing outside ${evidenceDir}/: add or edit no code, test or configuration (a test that needs changing is a finding), and leave no tool output elsewhere in the tree (delete only UNTRACKED output, such as a mutation report or temp directory, once you have summarised it under ${evidenceDir}/; restore a tracked file you changed with git, never delete one), so the delivered commit stays what was verified.${(() => {
     const prior = confirmed.filter(f => f.lens === 'qa').map(f => `- ${f.severity}: ${f.summary}`)
     return prior.length ? `\n\nYOUR EARLIER FINDINGS, already recorded — do not report them again unless the repair changed them:\n${prior.join('\n')}` : ''
   })()}`
@@ -6878,13 +6894,27 @@ return out`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread', c
     }
     return out
   }
+  // Facts the test stage already computed: a criterion with a FAILING case, and live mutants with no finding of their own.
+  // Measured before the repair loop: if nothing re-measured them after Test they are a defect (No-Go); if a refresh did,
+  // the Test numbers may be stale and they cap at Conditional.
+  const remeasured = finalRefresh.ran || !!evidenceLastRefreshedOn
+  const testFacts = () => {
+    const out = []
+    const t = traceability(testRaw, reqs.criteria)
+    if (t.failing.length) out.push({ kind: 'defect', blocks: remeasured ? 'conditional' : 'no-go', text: `Criteria with a failing case in the Test stage: ${t.failing.join(', ')}${remeasured ? ' (measured before a refresh: re-check casos.md)' : ''}.` })
+    const gap = liveMutantGap(testRaw && testRaw.mutation, testRaw && testRaw.findings)
+    if (gap) out.push({ kind: 'defect', blocks: remeasured ? 'conditional' : 'no-go', text: `Mutation:${gap.replace(/^;/, '')}${remeasured ? ' (measured before a refresh)' : ''}.` })
+    return out
+  }
   const readinessRaw = readinessVerdicts(readinessResult)
   // `verdict` and `reasons` are the release-manager's, as before. Added beside them: defectVerdict (decided by defects
   // and unverified claims only), blockers, pending (for a person; never lowers it), ciCovered and classification.
   const readiness = {
-    technical: splitReadiness(readinessRaw.technical, { ciCovers: CI_COVERS, hard: hardBlockers() }),
-    product: splitReadiness(readinessRaw.product, { ciCovers: CI_COVERS }),
+    technical: splitReadiness(readinessRaw.technical, { ciCovers: CI_COVERS, hard: hardBlockers().concat(testFacts()) }),
+    product: splitReadiness(readinessRaw.product, { ciCovers: CI_COVERS, hard: testFacts().filter(h => /^Criteria with/.test(h.text)) }),
   }
+  // The code checks only failing criteria for the product verdict: the rest of it is the model's call, and says so.
+  if (readiness.product) readiness.product.advisory = true
   const verdictLine = v => (v
     ? `release-manager recommends ${v.verdict.toUpperCase()}${v.reasons.length ? ` (${v.reasons.slice(0, 3).join('; ').slice(0, 300)})` : ''}${v.defectVerdict && v.defectVerdict !== v.verdict ? `; judged on defects alone: ${v.defectVerdict.toUpperCase()}${v.pending.length ? `, ${v.pending.length} item(s) pending for a person listed below` : ''}` : ''}`
     : 'release-manager gave no verdict for it — decide from the report')
@@ -6930,7 +6960,7 @@ return out`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread', c
     documentation: agentResult(readinessArtifact, 'docs'),
     humanDecisionRequired: [
       `Technical go/no-go (engineering) — ${verdictLine(readiness.technical)}; it never commits.`,
-      `Product go/no-go (product owner) — ${verdictLine(readiness.product)}; it never commits.`,
+      `Product go/no-go (product owner) — ${verdictLine(readiness.product)} (advisory: the code checks only failing criteria); it never commits.`,
       ...pendingLines,
       ...ciCoveredLine,
       ...planGaps.map(g => `Plan gap escalated by ${g.builder}: ${g.gap}`),

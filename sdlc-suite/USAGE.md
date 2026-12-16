@@ -424,7 +424,7 @@ browser walkthrough, manual QA of docs, a rollback rehearsal, authorising a merg
 `ci-covered` and `confirmed`. Fail closed: an unknown kind is an `unverified-claim`;
 an unclassified or partly classified verdict keeps the release-manager's own verdict
 as the defect verdict (and so does an unknown kind); a reason with no classified entry
-is an unverified claim; and the code adds blockers from the run's own record whatever
+is an unverified claim (entries cover reasons one-to-one; a prefix counts only when it is at least 40 characters or 80% of the reason); and the code adds blockers from the run's own record whatever
 the model wrote: an open confirmed blocking finding (No-Go), an external round that
 did not close (open findings: No-Go; any other outcome than closed or no blocking
 findings: Conditional), any raised gate that says "not an authorization gate" (plan
@@ -432,8 +432,12 @@ gaps, drift, a refused or unchecked repair: control failures, never pending), a 
 Medium finding, a finding no refuter checked, a lens or the Test stage that did not run,
 a red or unusable CI, code changed after the last verification, or that check not answering, no commit
 holding the verified code, evidence not on the delivered commit (including commits the
-workflow did not make, read from git). **Code blockers apply to `technical` only: the
-`product` `defectVerdict` is advisory and rests on the model's classification.** `humanDecisionRequired` gains `Pending for a person, ...` lines and
+workflow did not make, read from git). A criterion with a failing case in the Test stage, and live mutants with no finding of
+their own, are also code blockers (No-Go when no refresh re-measured them, Conditional
+after one). **Code blockers apply to `technical`; the `product` verdict carries
+`advisory: true`: the code checks only failing criteria there and the rest rests on the
+model's classification.** A checkout run with stage commits or run recording off can
+never reach GO: the delivered-equals-verified check has no answer, which is a blocker. `humanDecisionRequired` gains `Pending for a person, ...` lines and
 the technical line says `judged on defects alone: GO`; its existing prefixes are
 unchanged. **A consumer that read `readiness.technical.verdict` still gets the same
 field with the same meaning; to benefit, read `defectVerdict` (falling back to

@@ -5045,6 +5045,51 @@ async function main() {
     assert.ok(r.result.humanDecisionRequired.some(l => /^Covered by CI, not run locally: visual/.test(l)), r.result.humanDecisionRequired.join('\n'))
   })
 
+  const withReadiness = async (readiness, { args = {}, agents = {}, repo = gitSpecRepo(), mk = stageAgents } = {}) => {
+    const r = await runScript('sdlc-feature.js', { cwd: repo.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false, ...args }, onAgent: mk(repo.cwd, { readiness, ...agents }) })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 300))
+    return r
+  }
+  const LONG = 'checkout totals: the order total does not add the tax for'
+
+  await test('classified entries cover reasons one-to-one, and a prefix only when it is most of the sentence: a short entry or one entry for two reasons leaves a reason unmatched and blocking', async () => {
+    const shortPrefix = await withReadiness({ technical: { verdict: 'go', reasons: ['the checkout total is wrong'], classified: [cls('confirmed', 'the')] }, product: { verdict: 'go', reasons: [] }, report: BLOCKED_TEXT })
+    const t1 = shortPrefix.result.readiness.technical
+    assert.strictEqual(t1.defectVerdict, 'conditional', JSON.stringify(t1))
+    assert.ok(t1.blockers.some(b => /checkout total is wrong/.test(b.text)), JSON.stringify(t1.blockers))
+    const two = await withReadiness({ technical: { verdict: 'go', reasons: [`${LONG} a CP-03 case that fails`, `${LONG} a CP-03 case that needs a walkthrough`], classified: [cls('human-only', LONG)] }, product: { verdict: 'go', reasons: [] }, report: BLOCKED_TEXT })
+    const t2 = two.result.readiness.technical
+    assert.strictEqual(t2.defectVerdict, 'conditional', JSON.stringify(t2))
+    assert.strictEqual(t2.blockers.filter(b => b.kind === 'unverified-claim').length, 1, JSON.stringify(t2.blockers))
+    // control: a near-complete prefix (more than 80%) and an exact match both cover their reasons
+    const ok = await withReadiness({ technical: { verdict: 'go', reasons: ['unit tests pass on the delivered commit', 'the walkthrough is pending'], classified: [cls('confirmed', 'unit tests pass on the delivered'), cls('human-only', 'the walkthrough is pending')] }, product: { verdict: 'go', reasons: [] }, report: BLOCKED_TEXT })
+    assert.strictEqual(ok.result.readiness.technical.defectVerdict, 'go', JSON.stringify(ok.result.readiness.technical))
+  })
+
+  const FAILING_QA = { verdict: 'one failing', findings: [], cases: [{ id: 'CP-01', criterion: 'AC-1', title: 'export', type: 'unit', test: 'test/export.test.ts', result: 'pass' }, { id: 'CP-02', criterion: 'AC-2', title: 'empty export', type: 'unit', test: 'test/export.test.ts', result: 'fail' }] }
+
+  await test('a criterion with a failing case, and live mutants with no finding of their own, are code blockers: No-Go when nothing re-measured them, Conditional after a refresh; the failing criterion blocks the product verdict too', async () => {
+    const r1 = await withReadiness(readinessWith(HEALTHY_BUT_PENDING), { args: { ciCovers: ['e2e'] }, agents: { 'verify:qa': FAILING_QA } })
+    const t = r1.result.readiness.technical
+    assert.strictEqual(t.defectVerdict, 'no-go', JSON.stringify(t))
+    assert.ok(t.blockers.some(b => b.source === 'code' && /failing case.*AC-2/.test(b.text)), JSON.stringify(t.blockers))
+    assert.strictEqual(r1.result.readiness.product.defectVerdict, 'no-go', JSON.stringify(r1.result.readiness.product))
+    assert.strictEqual(r1.result.readiness.product.advisory, true)
+    assert.ok(r1.result.humanDecisionRequired.some(l => /^Product go\/no-go \(product owner\).*\(advisory: the code checks only failing criteria\)/.test(l)), r1.result.humanDecisionRequired.join('\n'))
+    const r2 = await withReadiness(readinessWith(HEALTHY_BUT_PENDING), { args: { ciCovers: ['e2e'] }, agents: { 'verify:qa': { verdict: 'mutants', findings: [], cases: [], mutation: { tool: 'stryker', score: 50, survived: 3, noCoverage: 0, measured: 6, skipped: 0 } } } })
+    assert.strictEqual(r2.result.readiness.technical.defectVerdict, 'no-go', JSON.stringify(r2.result.readiness.technical))
+    assert.ok(r2.result.readiness.technical.blockers.some(b => /live mutant/.test(b.text)), JSON.stringify(r2.result.readiness.technical.blockers))
+    assert.ok(!r2.result.readiness.product.blockers.some(b => /live mutant/.test(b.text)), 'the mutation gap is a code question, not a product one')
+    // after a refresh re-measured the evidence the Test numbers may be stale: Conditional, not No-Go
+    const repo = gitSpecRepo()
+    const r3 = await runScript('sdlc-feature.js', {
+      cwd: repo.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false, ciCovers: ['e2e'] },
+      onAgent: REPAIR_AGENTS(repo.cwd, { 'verify:qa': FAILING_QA, 'reverify:qa': QA_REFRESH(repo.d), readiness: readinessWith(HEALTHY_BUT_PENDING) }),
+    })
+    assert.strictEqual(r3.result.readiness.technical.defectVerdict, 'conditional', JSON.stringify(r3.result.readiness.technical))
+    assert.ok(/re-check casos\.md/.test(JSON.stringify(r3.result.readiness.technical.blockers)), JSON.stringify(r3.result.readiness.technical.blockers))
+  })
+
   await test('a resumed run replays the final evidence refresh from its record: QA is not asked again and the report still names the delivered commit', async () => {
     const { cwd, d } = gitSpecRepo()
     const agents = REPAIR_AGENTS(cwd, { 'reverify:qa': null, 'refresh:qa': QA_REFRESH(d) })
