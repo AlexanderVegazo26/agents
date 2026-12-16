@@ -351,8 +351,24 @@ function bridgeSource(prompt, calls) {
   return `${text}\n${unscramble(text, hex)}`
 }
 
+// Every scratch directory this run made. Removed when the run exits green;
+// kept (and listed) when it fails, so the failing case's tree can be read.
+// Without this each run left ~800 dirs (~0.5 GB) in /tmp, and on a tmpfs /tmp
+// that pushed free space under video_pipeline's 2 GB guard, so its end-to-end
+// cases failed in the same test-agent run for a reason unrelated to video.
+const TMP_DIRS = []
+process.on('exit', code => {
+  if (code !== 0 || process.env.WIRING_KEEP_TMP) {
+    if (TMP_DIRS.length) console.error(`kept ${TMP_DIRS.length} scratch dirs under ${os.tmpdir()}/wiring-*`)
+    return
+  }
+  for (const d of TMP_DIRS) fs.rmSync(d, { recursive: true, force: true, maxRetries: 2 })
+})
+
 function tmpdir(tag) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `wiring-${tag}-`))
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), `wiring-${tag}-`))
+  TMP_DIRS.push(d)
+  return d
 }
 
 function runDirs(cwd) {
