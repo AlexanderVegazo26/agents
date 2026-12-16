@@ -6903,16 +6903,35 @@ return out`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread', c
   // Measured before the repair loop: if nothing re-measured them after Test they are a defect (No-Go); if a refresh did,
   // the Test numbers may be stale and they cap at Conditional.
   const remeasured = finalRefresh.ran || !!evidenceLastRefreshedOn
-  // When the final refresh ran and returned its own cases (and mutation), the facts come from THAT measurement, on the delivered
-  // code: a failing case still failing is No-Go, a repaired one is cleared. Without them the Test-stage numbers stand.
+  // When the final refresh ran and returned its own cases (and mutation), they are merged with the Test stage's per criterion,
+  // never substituted: a criterion that failed in Test is cleared only when the refresh returned an automated case for it and
+  // every one of its cases passes (a refresh may leave out what it did not re-run); one the refresh did not re-run stays a
+  // blocker (Conditional), and one still failing is No-Go. The mutation gap of the refresh stands alone only when its
+  // measurement covers the Test one (same scope, at least as many mutants measured); otherwise the worse of the two applies.
   const testFacts = () => {
     const out = []
     const rc = finalRefresh.ran && refreshRaw && Array.isArray(refreshRaw.cases) && refreshRaw.cases.length ? refreshRaw : null
     const rm = finalRefresh.ran && refreshRaw && refreshRaw.mutation && typeof refreshRaw.mutation === 'object' ? refreshRaw : null
-    const failing = traceability(rc || testRaw, reqs.criteria).failing
-    if (failing.length) out.push({ kind: 'defect', blocks: rc || !remeasured ? 'no-go' : 'conditional', text: `Criteria with a failing case in the ${rc ? 'final refresh' : 'Test stage'}: ${failing.join(', ')}${!rc && remeasured ? ' (measured before a refresh: re-check casos.md)' : ''}.` })
-    const gap = liveMutantGap((rm || testRaw || {}).mutation, (rm || testRaw || {}).findings)
-    if (gap) out.push({ kind: 'defect', blocks: rm || !remeasured ? 'no-go' : 'conditional', text: `Mutation:${gap.replace(/^;/, '')}${!rm && remeasured ? ' (measured before a refresh)' : ''}.` })
+    const tFail = traceability(testRaw, reqs.criteria).failing
+    if (!rc) {
+      if (tFail.length) out.push({ kind: 'defect', blocks: remeasured ? 'conditional' : 'no-go', text: `Criteria with a failing case in the Test stage: ${tFail.join(', ')}${remeasured ? ' (measured before a refresh: re-check casos.md)' : ''}.` })
+    } else {
+      const rt = traceability(rc, reqs.criteria)
+      if (rt.failing.length) out.push({ kind: 'defect', blocks: 'no-go', text: `Criteria with a failing case in the final refresh: ${rt.failing.join(', ')}.` })
+      const notCleared = tFail.filter(id => !rt.failing.includes(id) && !rt.proven.includes(id))
+      if (notCleared.length) out.push({ kind: 'defect', blocks: 'conditional', text: `Criteria that failed in the Test stage and were not re-run in the final refresh (no automated case, or not all passing): ${notCleared.join(', ')}.` })
+    }
+    const tm = testRaw && testRaw.mutation && typeof testRaw.mutation === 'object' ? testRaw.mutation : null
+    const gapT = liveMutantGap(tm, testRaw && testRaw.findings)
+    if (!rm) {
+      if (gapT) out.push({ kind: 'defect', blocks: remeasured ? 'conditional' : 'no-go', text: `Mutation:${gapT.replace(/^;/, '')}${remeasured ? ' (measured before a refresh)' : ''}.` })
+    } else {
+      const gapR = liveMutantGap(rm.mutation, rm.findings)
+      const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+      const covers = !tm || (String(rm.mutation.scope || '').trim() === String(tm.scope || '').trim() && num(rm.mutation.measured) >= num(tm.measured))
+      if (gapR) out.push({ kind: 'defect', blocks: 'no-go', text: `Mutation (final refresh):${gapR.replace(/^;/, '')}.` })
+      if (gapT && !covers) out.push({ kind: 'defect', blocks: gapR ? 'no-go' : 'conditional', text: `Mutation:${gapT.replace(/^;/, '')} (the final refresh measured a narrower scope, so the Test stage's live mutants are not cleared).` })
+    }
     return out
   }
   const readinessRaw = readinessVerdicts(readinessResult)
@@ -6920,7 +6939,7 @@ return out`, TIERS.transcribe.model) || { casos: 'unread', mutation: 'unread', c
   // and unverified claims only), blockers, pending (for a person; never lowers it), ciCovered and classification.
   const readiness = {
     technical: splitReadiness(readinessRaw.technical, { ciCovers: CI_COVERS, hard: hardBlockers().concat(testFacts()) }),
-    product: splitReadiness(readinessRaw.product, { ciCovers: CI_COVERS, hard: testFacts().filter(h => /^Criteria with/.test(h.text)) }),
+    product: splitReadiness(readinessRaw.product, { ciCovers: CI_COVERS, hard: testFacts().filter(h => /^Criteria /.test(h.text)) }),
   }
   // The code checks only failing criteria for the product verdict: the rest of it is the model's call, and says so.
   if (readiness.product) readiness.product.advisory = true

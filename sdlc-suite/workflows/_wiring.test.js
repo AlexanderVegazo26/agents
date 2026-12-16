@@ -5117,6 +5117,15 @@ async function main() {
     const still = await run({ cases: [PASS[0], { ...PASS[1], result: 'fail' }], mutation: { tool: 'stryker', score: 100, survived: 0, noCoverage: 0, measured: 6, skipped: 0 } })
     assert.strictEqual(still.technical.defectVerdict, 'no-go', JSON.stringify(still.technical))
     assert.ok(/failing case in the final refresh: AC-2/.test(JSON.stringify(still.technical.blockers)), JSON.stringify(still.technical.blockers))
+    // a refresh that returns only SOME cases does not clear the criterion that failed in Test and was left out
+    const partial = await run({ cases: [PASS[0]], mutation: { tool: 'stryker', score: 100, survived: 0, noCoverage: 0, measured: 6, skipped: 0 } })
+    assert.strictEqual(partial.technical.defectVerdict, 'conditional', JSON.stringify(partial.technical))
+    assert.ok(/not re-run in the final refresh.*AC-2/.test(JSON.stringify(partial.technical.blockers)), JSON.stringify(partial.technical.blockers))
+    assert.strictEqual(partial.product.defectVerdict, 'conditional', JSON.stringify(partial.product))
+    // a refresh that measured a narrower mutation scope leaves the Test stage's unfiled live mutants standing
+    const narrow = await run({ cases: PASS, mutation: { tool: 'stryker', score: 100, survived: 0, noCoverage: 0, measured: 2, skipped: 0, scope: 'src/export.ts:1-3' } })
+    assert.strictEqual(narrow.technical.defectVerdict, 'conditional', JSON.stringify(narrow.technical))
+    assert.ok(/narrower scope/.test(JSON.stringify(narrow.technical.blockers)), JSON.stringify(narrow.technical.blockers))
     const none = await run({})
     assert.strictEqual(none.technical.defectVerdict, 'conditional', JSON.stringify(none.technical))
     const mut = await run({ cases: PASS, mutation: { tool: 'stryker', score: 60, survived: 2, noCoverage: 0, measured: 5, skipped: 0 } })

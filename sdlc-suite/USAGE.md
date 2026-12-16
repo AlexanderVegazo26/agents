@@ -440,9 +440,13 @@ model's classification.** A run with stage commits off (`commitStages: false`) o
 that is not a checkout build can never reach GO: its evidence is bound to no commit,
 which is a code blocker (a checkout run whose commits fail has no verified commit, the
 same). The Test-stage failing criteria and live mutants stand unless the final refresh ran
-and returned its own `cases` (and `mutation`): then those, measured on the delivered
-code, replace them (a repaired criterion is cleared, one still failing is No-Go); a
-refresh without `cases` keeps today's rule (No-Go with no refresh, Conditional after one). `humanDecisionRequired` gains `Pending for a person, ...` lines and
+and returned its own `cases` (and `mutation`): then they are merged with the Test stage's
+per criterion. A criterion that failed in Test is cleared only when the refresh returned an
+automated case for it and all its cases pass (one the refresh left out stays a Conditional
+blocker, "not re-run in the final refresh"; one still failing is No-Go). The refresh's
+mutation gap stands alone only when it covers the Test one (same scope, at least as many
+mutants measured); otherwise the worse of the two applies. A refresh without `cases` keeps
+today's rule (No-Go with no refresh, Conditional after one). `humanDecisionRequired` gains `Pending for a person, ...` lines and
 the technical line says `judged on defects alone: GO`; its existing prefixes are
 unchanged. **A consumer that read `readiness.technical.verdict` still gets the same
 field with the same meaning; to benefit, read `defectVerdict` (falling back to
