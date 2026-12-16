@@ -1209,7 +1209,13 @@ async function main() {
     const c = r.calls.find(k => k.label === 'readiness')
     assert.deepStrictEqual(c.opts.schema && c.opts.schema.required, ['technical', 'product', 'report'], 'readiness is not asked for two verdicts')
     assert.ok(/Give TWO verdicts/.test(c.prompt) && /"technical"/.test(c.prompt) && /"product"/.test(c.prompt), 'the prompt does not ask for both verdicts')
-    assert.deepStrictEqual(r.result.readiness, { technical: two.technical, product: two.product })
+    // `verdict` and `reasons` reach the result exactly as given (a consumer that reads only them is unaffected); the split
+    // fields are added beside them. With no `classified` the defect verdict falls back to the release-manager's own.
+    for (const k of ['technical', 'product']) {
+      const got = r.result.readiness[k]
+      assert.deepStrictEqual({ verdict: got.verdict, reasons: got.reasons }, two[k], `${k}: verdict or reasons changed`)
+      assert.deepStrictEqual({ defectVerdict: got.defectVerdict, classification: got.classification, pending: got.pending, ciCovered: got.ciCovered }, { defectVerdict: two[k].verdict, classification: 'missing', pending: [], ciCovered: [] }, `${k}: ${JSON.stringify(got)}`)
+    }
     // The recommendation a caller relays verbatim stays prose: the report.
     assert.strictEqual(r.result.readinessRecommendation, BLOCKED_TEXT)
     const hd = r.result.humanDecisionRequired
