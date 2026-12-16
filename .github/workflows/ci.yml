@@ -64,7 +64,9 @@ jobs:
     # 10-minute cap: on 2026-12-03 the job was cancelled at 10 minutes with
     # the first pass just finishing and nothing failed. Each wiring check has
     # its own 30-minute hang timeout (WIRING_TIMEOUT); this cap is the job's.
-    timeout-minutes: 45
+    # 2026-12-15: with #37, #38 and #39 each pass takes ~15 min, so three passes
+    # no longer fit 45: the job was cancelled in the third pass with nothing failed.
+    timeout-minutes: 60
     steps:
       - name: Check out the working tree
         # Default fetch-depth of 1 is deliberate: every check in this job reads

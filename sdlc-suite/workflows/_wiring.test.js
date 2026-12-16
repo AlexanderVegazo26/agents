@@ -6344,6 +6344,247 @@ async function main() {
     assert.ok(/## Rejected design items/.test(p) && p.includes(`${SPEC}/spec.md`), 'the designer is not pointed at the spec\'s rejected section')
   })
 
+  // ------------------------------------------------ pauseAfterDesign / approvedDesign
+  const RET_CHANGES = '- **RET-1** — export history | fix: a new page | criteria: AC-2 | scope: changes'
+  const pdArgs = extra => ({ initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, ...extra })
+  async function designPausedRun(ux = uxWith([RET_CHANGES]), requirements) {
+    const { cwd, d } = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ pauseAfterDesign: true }), onAgent: featureAgents({ 'ux-spec': ux, ...(requirements ? { requirements } : {}) }) })
+    return { cwd, d, r }
+  }
+
+  await test('pauseAfterDesign: Design runs, nothing is built, and the result carries design.md and the returned items', async () => {
+    const { d, r } = await designPausedRun()
+    assert.strictEqual(r.result.status, 'awaiting-design-approval', JSON.stringify(r.result).slice(0, 400))
+    assert.ok(byLabel(r, 'ux-spec') && byLabel(r, 'mock'), 'Design did not run')
+    assert.ok(!r.calls.some(c => c.label.startsWith('build:')), 'the run built before the design was approved')
+    assert.ok(fs.existsSync(path.join(d, 'design.md')) && r.result.handoff.files['design.md'], 'design.md is not reported')
+    assert.deepStrictEqual(r.result.returnedItems.map(i => i.id), ['RET-1'])
+    assert.ok(r.result.humanDecisionRequired.some(x => /^Decide RET-1/.test(x)), JSON.stringify(r.result.humanDecisionRequired))
+    assert.ok(/design\.md/.test(r.result.next) && /"approvedPlan":true/.test(r.result.next) && /"approvedDesign":true/.test(r.result.next) && !/pauseAfterDesign/.test(r.result.next), r.result.next)
+  })
+
+  await test('the approved run adopts the committed design.md: no Design agent, and the person\'s edit is what Build reads', async () => {
+    const { cwd, d } = await designPausedRun()
+    fs.writeFileSync(path.join(d, 'design.md'), fs.readFileSync(path.join(d, 'design.md'), 'utf8').replace('scope: changes', 'scope: within').replace('a new page', 'a link to the history page'))
+    commitAll(cwd, 'approve plan and design')
+    const a = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents() })
+    assert.strictEqual(a.result.status, 'completed', JSON.stringify(a.result).slice(0, 400))
+    assert.ok(!a.calls.some(c => c.label === 'ux-spec' || c.label === 'mock'), 'Design ran again')
+    const fe = byLabel(a, 'build:frontend').prompt
+    assert.ok(/UX SPEC: read \S*design\.md — written or approved by a person and committed/.test(fe), 'the frontend builder is not told design.md is the person\'s approved copy')
+    assert.ok(/DESIGN-RETURNED ITEMS/.test(fe) && fe.includes('a link to the history page') && !fe.includes('a new page'), 'the builder did not get the edited item')
+  })
+
+  await test('the approved run keeps the gates: an item still "scope: changes" in the committed design.md stops it before Build', async () => {
+    const { cwd } = await designPausedRun()
+    commitAll(cwd, 'approve without settling')
+    const a = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents() })
+    assert.strictEqual(a.result.status, 'stopped', JSON.stringify(a.result).slice(0, 300))
+    assert.ok(a.result.blockedGates.some(g => g.gate === 'design.scopeChange') && /approvedDesign: true/.test(a.result.reason), a.result.reason)
+    assert.ok(!a.calls.some(c => c.label === 'ux-spec' || c.label.startsWith('build:')), 'Design re-ran or Build started')
+  })
+
+  await test('an item listed under "## Rejected design items" in spec.md is not gated or built by the approved run', async () => {
+    const { cwd, d } = await designPausedRun()
+    fs.appendFileSync(path.join(d, 'spec.md'), NL + '## Rejected design items' + NL + NL + '- RET-1 — out of scope for this HU' + NL)
+    commitAll(cwd, 'approve, rejecting RET-1')
+    const a = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents() })
+    assert.strictEqual(a.result.status, 'completed', JSON.stringify(a.result).slice(0, 300))
+    assert.ok(!/DESIGN-RETURNED ITEMS/.test(byLabel(a, 'build:frontend').prompt), 'a rejected item reached the builder')
+    assert.ok(a.logs.some(l => /listed under "Rejected design items"/.test(l)), a.logs.join(NL))
+  })
+
+  await test('approvedDesign needs approvedPlan, and needs design.md committed', async () => {
+    const lone = await runScript('sdlc-feature.js', { cwd: gitSpecRepo().cwd, args: pdArgs({ approvedDesign: true }), onAgent: featureAgents() })
+    assert.strictEqual(lone.result.status, 'stopped')
+    assert.ok(/approvedDesign needs args\.approvedPlan/.test(lone.result.reason), lone.result.reason)
+    const { cwd, d } = await designPausedRun(uxWith(['None.']))
+    commitAll(cwd, 'plan only')
+    fs.appendFileSync(path.join(d, 'design.md'), NL + 'EDITED-NOT-COMMITTED' + NL)
+    const a = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents() })
+    assert.strictEqual(a.result.status, 'stopped', JSON.stringify(a.result).slice(0, 300))
+    assert.ok(/approvedDesign: design\.md .* must be committed/.test(a.result.reason), a.result.reason)
+  })
+
+  await test('without approvedDesign an approved run still designs again (default unchanged); without a frontend pauseAfterDesign is the plan pause', async () => {
+    const { cwd } = await designPausedRun(uxWith(['None.']))
+    commitAll(cwd, 'approve')
+    const a = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true }), onAgent: featureAgents({ 'ux-spec': uxWith(['None.']) }) })
+    assert.ok(byLabel(a, 'ux-spec'), 'approvedPlan alone no longer runs Design')
+    const b = await designPausedRun(undefined, { ...REQS, surfaces: ['backend'] })
+    assert.strictEqual(b.r.result.status, 'awaiting-plan-approval', JSON.stringify(b.r.result).slice(0, 300))
+    assert.ok(!b.r.calls.some(c => c.label === 'ux-spec'), 'Design ran without a frontend surface')
+  })
+
+  const RET_WITHIN = '- **RET-1** — empty-state copy | fix: show "No rows to export" | criteria: AC-2 | scope: within'
+  const stripFrom = (cwd, runId, titles) => {
+    const f = path.join(cwd, '.claude', 'runs', runId, 'manifest.json')
+    const m = JSON.parse(fs.readFileSync(f, 'utf8'))
+    m.phases = m.phases.filter(x => !titles.includes(x.title))
+    fs.writeFileSync(f, JSON.stringify(m, null, 2))
+  }
+  async function adoptedCrashedAtBuild(ux, specExtra) {
+    const { cwd, d } = await designPausedRun(ux)
+    // Three surfaces, so three dead builders trip the breaker and Build is not recorded as done.
+    fs.writeFileSync(path.join(d, 'spec.md'), fs.readFileSync(path.join(d, 'spec.md'), 'utf8').replace(/## Surfaces\n\n[^\n]*/, '## Surfaces\n\nbackend, frontend, data'))
+    if (specExtra) fs.appendFileSync(path.join(d, 'spec.md'), NL + specExtra + NL)
+    commitAll(cwd, 'approve plan and design')
+    const r1 = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents({ 'build:backend': null, 'build:frontend': null, 'build:data': null }) })
+    return { cwd, d, r1 }
+  }
+
+  await test('F1: a resume of an adopted run still drops the rejected item: a rejected "within" item is never built', async () => {
+    const { cwd, r1 } = await adoptedCrashedAtBuild(uxWith([RET_WITHIN]), '## Rejected design items' + NL + NL + '- RET-1 — not for this HU')
+    assert.strictEqual(r1.result.status, 'stopped', JSON.stringify(r1.result).slice(0, 300))
+    const r2 = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, resume: r1.result.runId }, onAgent: featureAgents() })
+    assert.strictEqual(r2.result.status, 'completed', JSON.stringify(r2.result).slice(0, 300))
+    const fe = byLabel(r2, 'build:frontend').prompt
+    assert.ok(!/DESIGN-RETURNED ITEMS —/.test(fe) && /REJECTED BY A PERSON — do not build[^\n]*RET-1/.test(fe), fe.slice(0, 1500))
+  })
+
+  await test('F2: a resume with Plan recorded and no Design record re-adopts the committed design.md, never redesigns', async () => {
+    const { cwd, d, r1 } = await adoptedCrashedAtBuild(uxWith(['None.']))
+    const before = fs.readFileSync(path.join(d, 'design.md'), 'utf8')
+    stripFrom(cwd, r1.result.runId, ['Design', 'Build'])
+    const r2 = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, resume: r1.result.runId }, onAgent: featureAgents({ 'ux-spec': 'REDESIGNED OVER THE APPROVED FILE' }) })
+    assert.ok(!r2.calls.some(c => c.label === 'ux-spec' || c.label === 'mock'), 'the designer ran over the approved design')
+    assert.strictEqual(fs.readFileSync(path.join(d, 'design.md'), 'utf8'), before, 'design.md was overwritten')
+    assert.strictEqual(r2.result.status, 'completed', JSON.stringify(r2.result).slice(0, 300))
+  })
+
+  await test('F2: approved-mode stops carry approvedDesign in the suggested args; F3: resuming a design-paused run names both flags', async () => {
+    const { cwd, d, r1 } = await adoptedCrashedAtBuild(uxWith(['None.']))
+    fs.appendFileSync(path.join(d, 'plan.md'), NL + 'EDITED' + NL)
+    commitAll(cwd, 'edit plan')
+    const r2 = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, resume: r1.result.runId }, onAgent: featureAgents() })
+    assert.strictEqual(r2.result.status, 'stopped')
+    assert.ok(/approvedPlan: true and approvedDesign: true/.test(r2.result.reason), r2.result.reason)
+    const p = await designPausedRun()
+    const r3 = await runScript('sdlc-feature.js', { cwd: p.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, resume: p.r.result.runId }, onAgent: featureAgents() })
+    assert.strictEqual(r3.result.status, 'stopped')
+    assert.ok(/approvedPlan: true and approvedDesign: true/.test(r3.result.reason), r3.result.reason)
+  })
+
+  await test('F6: mock.html under approvedDesign must be committed and unchanged (untracked, modified, deleted); skipMock ignores it', async () => {
+    const run = async (prep, extra = {}) => {
+      const { cwd, d } = await designPausedRun(uxWith(['None.']))
+      fs.writeFileSync(path.join(d, 'mock.html'), '<html>mock</html>')
+      prep(cwd, d)
+      return runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true, ...extra }), onAgent: featureAgents() })
+    }
+    const untracked = await run((cwd, d) => { gitIn(cwd, 'add', '--', SPEC + '/spec.md', SPEC + '/plan.md', SPEC + '/design.md'); gitIn(cwd, 'commit', '-q', '-m', 'x') })
+    assert.ok(/mock\.html .* must be committed .* untracked/.test(untracked.result.reason || ''), JSON.stringify(untracked.result).slice(0, 300))
+    const modified = await run((cwd, d) => { commitAll(cwd, 'x'); fs.appendFileSync(path.join(d, 'mock.html'), ' edited') })
+    assert.ok(/mock\.html .* must be committed .* modified/.test(modified.result.reason || ''), JSON.stringify(modified.result).slice(0, 300))
+    const deleted = await run((cwd, d) => { commitAll(cwd, 'x'); fs.unlinkSync(path.join(d, 'mock.html')) })
+    assert.ok(/mock\.html .* missing or empty/.test(deleted.result.reason || ''), JSON.stringify(deleted.result).slice(0, 300))
+    const skipped = await run((cwd, d) => { commitAll(cwd, 'x'); fs.appendFileSync(path.join(d, 'mock.html'), ' edited') }, { skipMock: true })
+    assert.strictEqual(skipped.result.status, 'completed', JSON.stringify(skipped.result).slice(0, 300))
+  })
+
+  await test('F6: a design.md changed after the Design record is not handed on to Build', async () => {
+    const { cwd, d, r1 } = await adoptedCrashedAtBuild(uxWith(['None.']))
+    fs.appendFileSync(path.join(d, 'design.md'), NL + 'CHANGED-AFTER' + NL)
+    commitAll(cwd, 'edit design')
+    const r2 = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, resume: r1.result.runId }, onAgent: featureAgents() })
+    assert.ok(r2.logs.some(l => /design\.md CHANGED since phase "Design"/.test(l)), r2.logs.join(NL))
+    assert.strictEqual(r2.result.status, 'stopped', JSON.stringify(r2.result).slice(0, 300))
+    assert.ok(!r2.calls.some(c => c.label.startsWith('build:')), 'Build started on a design nobody approved')
+  })
+
+  await test('F4: the rejected-items section is read strictly: leading ids (bare, bullet, numbered), section bounds, fences, word boundaries, RET-01, no id mentioned elsewhere', () => {
+    const src = fs.readFileSync(path.join(SRC, 'sdlc-feature.js'), 'utf8')
+    const a = src.indexOf('const normRet = ')
+    const b = src.indexOf('\n}\n', src.indexOf('function parseRejectedIds')) + 3
+    const parse = new Function(`${src.slice(a, b)}; return parseRejectedIds`)()
+    const doc = ['# Spec', '## Rejected design items  ', '', '- RET-1 — no, because RET-3 covers it', '* **RET-02** — also no', '- XRET-7 — not an id', '  - RET-8 nested', 'RET-9 — a bare line', '3) RET-11 — numbered', '```', '- RET-10 in a fence', '```', '### Sub', '- RET-4 deeper heading stays', '## Next', '- RET-5 other section'].join(NL)
+    assert.deepStrictEqual(parse(doc), { ids: ['RET-1', 'RET-2', 'RET-8', 'RET-9', 'RET-11', 'RET-4'], bad: [] })
+    assert.deepStrictEqual(parse('## Rejected design items\n1. RET-2 — x\nsee RET-12 above\nwe reject RET-13'), { ids: ['RET-2'], bad: ['see RET-12 above', 'we reject RET-13'] })
+    assert.deepStrictEqual(parse('## Rejected design items\n- RET-1\n# Top\n- RET-2'), { ids: ['RET-1'], bad: [] })
+    assert.deepStrictEqual(parse('## Other\n- RET-1'), { ids: [], bad: [] })
+    assert.deepStrictEqual(parse('```\n## Rejected design items\n- RET-1\n```'), { ids: [], bad: [] })
+  })
+
+  await test('H1: a rejected "within" item written as a bare or numbered line is not built; a line that only mentions an id stops the run', async () => {
+    const { cwd } = await adoptedCrashedAtBuild(uxWith([RET_WITHIN]), '## Rejected design items' + NL + NL + 'RET-1 — not wanted')
+    const ok = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true, replan: false }), onAgent: featureAgents() })
+    // the first call in the helper already ran and crashed at Build; a fresh approved run builds
+    assert.ok(!/DESIGN-RETURNED ITEMS —/.test((byLabel(ok, 'build:frontend') || { prompt: '' }).prompt), 'a bare-line rejection was ignored')
+    const bad = await adoptedCrashedAtBuild(uxWith([RET_WITHIN]), '## Rejected design items' + NL + NL + 'we do not want RET-1')
+    assert.strictEqual(bad.r1.result.status, 'stopped')
+    assert.ok(/cannot read/.test(bad.r1.result.reason) && /RET-1/.test(bad.r1.result.reason) && bad.r1.result.blockedGates.some(g => g.gate === 'design.rejected.unparsed'), JSON.stringify(bad.r1.result).slice(0, 400))
+  })
+
+  await test('H2: a resume that replays an approved Design and stops at a gate still names both flags', async () => {
+    const { cwd, d } = await designPausedRun()
+    commitAll(cwd, 'approve without settling')
+    const r1 = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents() })
+    assert.ok(/approvedDesign: true/.test(r1.result.reason), r1.result.reason)
+    const r2 = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, resume: r1.result.runId }, onAgent: featureAgents() })
+    assert.strictEqual(r2.result.status, 'stopped', JSON.stringify(r2.result).slice(0, 300))
+    assert.ok(/approvedPlan: true AND approvedDesign: true/.test(r2.result.reason), r2.result.reason)
+  })
+
+  await test('H3: strayChanges includes .claude/ paths and files already dirty before Design whose content changed', async () => {
+    const { cwd } = gitSpecRepo()
+    fs.mkdirSync(path.join(cwd, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(cwd, 'src', 'pre.ts'), 'a')
+    fs.writeFileSync(path.join(cwd, 'src', 'same.ts'), 'same')
+    const r = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ pauseAfterDesign: true }), onAgent: featureAgents({ 'ux-spec': () => {
+      fs.writeFileSync(path.join(cwd, 'src', 'pre.ts'), 'b')
+      fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true })
+      fs.writeFileSync(path.join(cwd, '.claude', 'commands-x.md'), '{}')
+      return uxWith(['None.'])
+    } }) })
+    assert.strictEqual(r.result.status, 'awaiting-design-approval', JSON.stringify(r.result).slice(0, 300))
+    assert.deepStrictEqual([...r.result.strayChanges].sort(), ['.claude/commands-x.md', 'src/pre.ts'], JSON.stringify(r.result.strayChanges))
+  })
+
+  await test('N3/F5: a missing UX spec is not an approval request; files Design left outside the spec directory are listed', async () => {
+    const none = await designPausedRun(null)
+    assert.notStrictEqual(none.r.result.status, 'awaiting-design-approval', JSON.stringify(none.r.result).slice(0, 300))
+    assert.strictEqual(none.r.result.status, 'stopped')
+    const { cwd } = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ pauseAfterDesign: true }), onAgent: featureAgents({ 'ux-spec': () => { fs.mkdirSync(path.join(cwd, 'src'), { recursive: true }); fs.writeFileSync(path.join(cwd, 'src', 'stray.ts'), 'x'); return uxWith(['None.']) } }) })
+    assert.strictEqual(r.result.status, 'awaiting-design-approval', JSON.stringify(r.result).slice(0, 300))
+    assert.ok((r.result.strayChanges || []).includes('src/stray.ts') && r.result.humanDecisionRequired.some(x => /src\/stray\.ts/.test(x)), JSON.stringify(r.result.strayChanges))
+  })
+
+  await test('G1: a resume that re-adopts design.md refuses one that differs from the approved design', async () => {
+    const { cwd, d, r1 } = await adoptedCrashedAtBuild(uxWith(['None.']))
+    stripFrom(cwd, r1.result.runId, ['Design', 'Build'])
+    fs.appendFileSync(path.join(d, 'design.md'), NL + 'A DIFFERENT DESIGN, COMMITTED LATER' + NL)
+    commitAll(cwd, 'edit design after the crash')
+    const r2 = await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, resume: r1.result.runId }, onAgent: featureAgents() })
+    assert.strictEqual(r2.result.status, 'stopped', JSON.stringify(r2.result).slice(0, 300))
+    assert.ok(/design\.md .* is not the one run .* adopted/.test(r2.result.reason) && /approvedDesign: true/.test(r2.result.reason), r2.result.reason)
+    assert.ok(!r2.calls.some(c => c.label === 'ux-spec' || c.label.startsWith('build:')), 'a different design was adopted or redesigned')
+  })
+
+  await test('G2: strayChanges also lists new files inside the spec directory besides the design documents', async () => {
+    const { cwd } = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', { cwd, args: pdArgs({ pauseAfterDesign: true }), onAgent: featureAgents({ mock: () => { fs.writeFileSync(path.join(cwd, SPEC, 'mock-notes.txt'), 'x'); return 'mock built' } }) })
+    assert.strictEqual(r.result.status, 'awaiting-design-approval', JSON.stringify(r.result).slice(0, 300))
+    assert.deepStrictEqual(r.result.strayChanges, [`${SPEC}/mock-notes.txt`], JSON.stringify(r.result.strayChanges))
+    const clean = await designPausedRun(uxWith(['None.']))
+    assert.ok(!clean.r.result.strayChanges, JSON.stringify(clean.r.result.strayChanges))
+  })
+
+  await test('J1: only the check after Design scans and hashes dirty paths; every default spec-mode preflight does main\'s work', async () => {
+    const scans = r => r.calls.filter(c => c.label === 'bridge:spec-preflight').map(c => /"strayScan":(true|false)/.exec(c.prompt) && /"strayScan":(true|false)/.exec(c.prompt)[1])
+    const { cwd } = gitSpecRepo()
+    const plain = await runScript('sdlc-feature.js', { cwd, args: pdArgs(), onAgent: featureAgents() })
+    assert.deepStrictEqual(scans(plain), ['false'], JSON.stringify(scans(plain)))
+    const g = gitSpecRepo()
+    const paused = await runScript('sdlc-feature.js', { cwd: g.cwd, args: pdArgs({ pauseAfterDesign: true }), onAgent: featureAgents() })
+    assert.deepStrictEqual(scans(paused), ['false', 'true', 'true'], JSON.stringify(scans(paused)))
+    const h = await designPausedRun(uxWith(['None.']))
+    commitAll(h.cwd, 'approve')
+    const approved = await runScript('sdlc-feature.js', { cwd: h.cwd, args: pdArgs({ approvedPlan: true, approvedDesign: true }), onAgent: featureAgents() })
+    assert.ok(scans(approved).every(x => x === 'false'), JSON.stringify(scans(approved)))
+  })
+
   await test('a returned item with no fix goes to the plan gaps; "None." and a RET token inside a code fence change nothing', async () => {
     const nofix = await runScript('sdlc-feature.js', { cwd: tmpdir('ret-nofix'), args: { initiative: 'x', policy: POLICY_JSON }, onAgent: featureAgents({ 'ux-spec': uxWith(['- **RET-2** — which locale formats the date? | fix: none | criteria: AC-1 | scope: within']) }) })
     noStop(nofix)

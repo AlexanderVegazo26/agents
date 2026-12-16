@@ -1624,6 +1624,12 @@ const ACCEPT_SPEC_CHANGE = !!(args && typeof args === 'object' && args.acceptSpe
 let SPEC_CHANGE_ACCEPTED = null
 // Pausing hands the person durable files to approve, so it exists only in spec mode.
 const PAUSE = !!SPEC_DIR && (args && typeof args === 'object' && typeof args.pauseAfterPlan === 'boolean' ? args.pauseAfterPlan : true)
+// pauseAfterDesign (opt-in, default off): on a run that would pause after Plan and whose change has a
+// frontend surface, Design runs too and the run stops after it, so a person approves the plan AND the
+// design together and the approved run only builds. approvedDesign: that approved run adopts the
+// committed design.md (and mock.html) instead of running Design again; it needs approvedPlan.
+const PAUSE_DESIGN = PAUSE && !!(args && typeof args === 'object' && args.pauseAfterDesign === true)
+const APPROVED_DESIGN = !!(args && typeof args === 'object' && args.approvedDesign === true)
 // WHERE BUILDERS WORK. 'worktrees': one isolated worktree per builder, in
 // parallel. 'checkout': one after another (data, backend, frontend) in the
 // checkout the run started in — the default in spec mode. On the first live
@@ -2192,11 +2198,11 @@ return out`, TIERS.transcribe.model)
  * document's hash and git state (committed / modified / untracked / absent);
  * and, for approvedPlan, reads the committed spec.md back.
  */
-async function specPreflight(approvedCheck, wantPlan = false) {
+async function specPreflight(approvedCheck, wantPlan = false, approvedDesign = false, strayScan = false) {
   return sealedBridge('spec-preflight', null, `// What this step inspects, in the clear.
 const CFG = ${JSON.stringify({
     root: repoRoot(), specDir: SPEC_DIR, intentRel: INTENT_ARG.value,
-    names: ['spec.md', 'plan.md', 'design.md', 'mock.html', 'test-report.md'], approved: approvedCheck, wantPlan,
+    names: ['spec.md', 'plan.md', 'design.md', 'mock.html', 'test-report.md'], approved: approvedCheck, wantPlan, approvedDesign, skipMock: SKIP_MOCK, strayScan,
   })}
 const fs = require('fs')
 const { execFileSync } = require('child_process')
@@ -2258,6 +2264,27 @@ if (CFG.approved && dir && !errors.length) {
   }
   if (!errors.length) specText = fs.readFileSync(path.join(dir, 'spec.md'), 'utf8').slice(0, 200000)
 }
+// approvedDesign: the person approved design.md (and mock.html, when there is one) together with the
+// plan, so they must be committed and unchanged since, exactly like spec.md and plan.md.
+let designText = null
+if (CFG.approvedDesign && dir && !errors.length) {
+  if (!files['design.md'] || files['design.md'].state !== 'committed') errors.push('approvedDesign: design.md in ' + CFG.specDir + ' must be committed and unchanged since (it is ' + (files['design.md'] ? files['design.md'].state : 'absent') + ').')
+  if (!CFG.skipMock && files['mock.html']) {
+    if (files['mock.html'].state !== 'absent' && files['mock.html'].state !== 'committed') errors.push('approvedDesign: mock.html in ' + CFG.specDir + ' must be committed and unchanged since (it is ' + files['mock.html'].state + ').')
+    // A tracked mock.html deleted from the working tree reads as absent: that is a change, not "no mock".
+    if (files['mock.html'].state === 'absent') {
+      let tracked = false
+      try { git('ls-files', '--error-unmatch', '--', CFG.specDir + '/mock.html'); tracked = true } catch (e) { tracked = false }
+      if (tracked) errors.push('approvedDesign: mock.html in ' + CFG.specDir + ' is committed but missing or empty on disk — restore it, or remove it in a commit.')
+    }
+  }
+  if (!errors.length) {
+    const t = fs.readFileSync(path.join(dir, 'design.md'), 'utf8')
+    if (t.length > 200000) errors.push('approvedDesign: design.md is larger than 200000 characters — its returned items cannot be read in full.')
+    else designText = t
+    if (!specText && files['spec.md'] && files['spec.md'].state !== 'absent') specText = fs.readFileSync(path.join(dir, 'spec.md'), 'utf8').slice(0, 200000)
+  }
+}
 // The plan's text, only when it will be used (an approved run, or a resume
 // that may be one): its Owners table is checked before Build, and the plan
 // checks get it inline when the file is not handed on. Relayed back in chunks,
@@ -2274,6 +2301,10 @@ if (CFG.wantPlan && dir && !errors.length && files['plan.md'] && files['plan.md'
 let head = null
 try { head = git('rev-parse', 'HEAD') } catch (e) { head = null }
 let dirty = []
+let specDirty = []
+let allDirty = null
+let allDirtyTruncated = false
+const dirtyHash = {}
 try {
   // -z: paths are never quoted, and a rename or copy carries BOTH paths — the
   // destination, then the source — so moving a file out of the spec directory
@@ -2289,11 +2320,17 @@ try {
     if (/[RC]/.test(xy) && tok[i + 1]) paths.push(tok[++i])
   }
   dirty = paths.filter(x => !(spec && x.startsWith(spec)) && !x.startsWith('.claude/'))
+  specDirty = spec ? paths.filter(x => x.startsWith(spec)) : []
+  // Only for the check after Design (strayScan): every other run does no extra reading or hashing.
+  if (CFG.strayScan) { allDirty = paths.slice(0, 400); allDirtyTruncated = paths.length > 400 }
+  for (const x of allDirty || []) {
+    try { const st = fs.lstatSync(path.join(root, x)); dirtyHash[x] = st.isFile() ? crypto.createHash('sha256').update(fs.readFileSync(path.join(root, x))).digest('hex') : 'not-a-file' } catch (e) { dirtyHash[x] = null }
+  }
 } catch (e) { dirty = null }
 // The branch stage commits land on; null when HEAD is detached.
 let branch = null
 try { branch = git('symbolic-ref', '--quiet', '--short', 'HEAD') || null } catch (e) { branch = null }
-return { errors, files, intent, specText, planText, head, dirty, branch }`, TIERS.transcribe.model)
+return { errors, files, intent, specText, planText, designText, head, dirty, specDirty, allDirty, allDirtyTruncated, dirtyHash, branch }`, TIERS.transcribe.model)
 }
 
 /** Criteria, surfaces, assumptions and questions back out of a spec.md in renderSpec's layout. */
@@ -4164,6 +4201,35 @@ function parseReturnedItems(text, knownCriterionIds) {
 // file (when one is confirmed on disk) and the reply, as a union. A shortened reply cannot hide an item the file
 // holds; a file that is confirmed but cannot be read in full is `unparsed`, never silently skipped.
 const DESIGN_READ_MAX = 512 * 1024
+/**
+ * The RET ids a person rejected: the leading id of each list item under "## Rejected design items" in spec.md,
+ * ending at a heading of the same or a higher level, ignoring fenced blocks. Ids are normalised (RET-01 = RET-1).
+ */
+const normRet = id => 'RET-' + String(id).replace(/^RET-0*/i, '')
+function parseRejectedIds(specText) {
+  const ids = []
+  const bad = []
+  let fence = null, level = 0
+  for (const raw of String(specText || '').split(/\r?\n/)) {
+    const l = raw.trim()
+    const f = /^(`{3,}|~{3,})/.exec(l)
+    if (f) { fence = fence === null ? f[1][0] : (fence === f[1][0] ? null : fence); continue }
+    if (fence !== null) continue
+    const h = /^(#{1,6})\s+(.*?)\s*#*$/.exec(l)
+    if (h) {
+      if (level) { if (h[1].length <= level) level = 0; else continue }
+      if (!level && /^rejected design items$/i.test(h[2].trim())) level = h[1].length
+      continue
+    }
+    if (!level || !l) continue
+    // A line STARTS with its id, bare or as a bullet or numbered item. Any other line that names a RET-n is
+    // not readable: guessing which id it rejects would build a rejected item or drop a wanted one.
+    const m = /^(?:[-*+]|\d+[.)])?\s*[*_`]*(RET-\d+)\b/i.exec(l)
+    if (m) { if (!ids.includes(normRet(m[1]))) ids.push(normRet(m[1])) }
+    else if (/\bRET-\d+/i.test(l)) bad.push(l.slice(0, 160))
+  }
+  return { ids, bad }
+}
 async function readReturnedItems(replyText, knownCriterionIds) {
   const fromReply = parseReturnedItems(replyText, knownCriterionIds)
   const p = HANDOFF_FILES['design.md']
@@ -4441,6 +4507,10 @@ async function runWorkflow() {
   // written by the planners; approving it means a fresh run that adopts the
   // committed files, so resuming it "as approved" is refused rather than
   // building the person's spec while tracing the planners' criteria.
+  if (APPROVED_DESIGN && !APPROVED) {
+    status = 'stopped'
+    return { status: 'stopped', reason: 'args.approvedDesign needs args.approvedPlan: the committed design.md is adopted together with the approved spec.md and plan.md.' }
+  }
   const planReplays = !!(RUN && RUN.resumed && Object.prototype.hasOwnProperty.call(RUN.resumed, 'Plan'))
   const recordedApproved = planReplays && !!(RUN.resumed.Plan && RUN.resumed.Plan.approved === true)
   if (planReplays && APPROVED && !recordedApproved) {
@@ -4448,6 +4518,13 @@ async function runWorkflow() {
     return { status: 'stopped', reason: `run ${RUN.runId} recorded a Plan written by the planners, not an approved one. To build from the committed spec.md and plan.md, start a FRESH run with approvedPlan: true (no resume).` }
   }
   const MODE_APPROVED = planReplays ? recordedApproved : APPROVED
+  // An approved run that adopted the committed design.md says so in its Plan record, so a resume that
+  // reaches Design without a Design record adopts it again instead of designing over the approved file.
+  const designReplays = !!(RUN && RUN.resumed && Object.prototype.hasOwnProperty.call(RUN.resumed, 'Design'))
+  const recordedDesignApproved = planReplays && !!(RUN.resumed.Plan && RUN.resumed.Plan.designApproved)
+  const ADOPT_ON_RESUME = recordedDesignApproved && !designReplays
+  const ADOPT_NOW = (APPROVED_DESIGN && !planReplays) || ADOPT_ON_RESUME
+  const APPROVE_FLAGS = APPROVED_DESIGN || recordedDesignApproved ? 'approvedPlan: true and approvedDesign: true' : 'approvedPlan: true'
   if (SPEC_DIR || INTENT_ARG.value || STRICT) {
     if (!RUN || !repoRoot()) {
       status = 'stopped'
@@ -4466,7 +4543,7 @@ async function runWorkflow() {
   // -------------------------------------------------------------------------
   let pre = null
   if (SPEC_DIR || INTENT_ARG.value) {
-    pre = await specPreflight(APPROVED && !planReplays, APPROVED || planReplays)
+    pre = await specPreflight(APPROVED && !planReplays, APPROVED || planReplays, ADOPT_NOW)
     if (!pre) {
       status = 'stopped'
       return { status: 'stopped', reason: 'the spec-directory preflight did not run, so the spec directory could not be confirmed safe to write. Nothing was planned.' }
@@ -4474,6 +4551,17 @@ async function runWorkflow() {
     if (pre.errors.length) {
       status = 'stopped'
       return { status: 'stopped', reason: pre.errors.join(' ') }
+    }
+    // A resume that adopts design.md again must adopt the design that was approved, not another one.
+    if (ADOPT_ON_RESUME) {
+      const rec = RUN.resumed.Plan.designApproved
+      const nowMock = (pre.files['mock.html'] && pre.files['mock.html'].sha) || 'absent'
+      const designOk = rec && typeof rec === 'object' && pre.files['design.md'] && pre.files['design.md'].sha === rec.design
+      const mockOk = SKIP_MOCK || !rec || rec.mock === 'skipped' || rec.mock === nowMock
+      if (!designOk || !mockOk) {
+        status = 'stopped'
+        return { status: 'stopped', reason: `${!designOk ? 'design.md' : 'mock.html'} in ${handoffDir()} is not the one run ${RUN.runId} adopted when the plan and design were approved (recorded ${String(!designOk ? (rec && rec.design) : rec.mock).slice(0, 12)}, now ${String(!designOk ? (pre.files['design.md'] && pre.files['design.md'].sha) : nowMock).slice(0, 12)}). A resume never adopts a design that was not the approved one: restore the file, or review and commit it and start a FRESH run with approvedPlan: true and approvedDesign: true.` }
+      }
     }
     if (BUILD_TREE === 'checkout') {
       // On a resume whose Build already ran, the recorded base wins (set after
@@ -4524,7 +4612,7 @@ async function runWorkflow() {
     // approvedPlan, spec.md and plan.md are the approval itself, but design.md
     // and mock.html are still overwritten by Design.
     if (!planReplays && !REPLAN) {
-      const guarded = (APPROVED ? ['design.md', 'mock.html'] : ['spec.md', 'plan.md', 'design.md', 'mock.html']).filter(n => !(SKIP_MOCK && n === 'mock.html'))
+      const guarded = (APPROVED ? (APPROVED_DESIGN ? [] : ['design.md', 'mock.html']) : ['spec.md', 'plan.md', 'design.md', 'mock.html']).filter(n => !(SKIP_MOCK && n === 'mock.html'))
       const edited = guarded.filter(n => pre.files[n] && /^(modified|untracked)$/.test(pre.files[n].state))
       if (edited.length) {
         status = 'stopped'
@@ -4561,6 +4649,13 @@ async function runWorkflow() {
   if (APPROVED && !planReplays) {
     for (const n of ['spec.md', 'plan.md']) if (pre.files[n] && pre.files[n].sha) HANDOFF_FILES[n] = handoffPath(n)
   }
+  // An approved design is the person's too: its files are the committed ones, Design runs no agent.
+  const DESIGN_ADOPTED = ADOPT_NOW && !!pre && !!pre.files['design.md'] && !!pre.files['design.md'].sha
+  if (DESIGN_ADOPTED) {
+    for (const n of ['design.md', 'mock.html']) {
+      if (pre.files[n] && pre.files[n].sha && !(SKIP_MOCK && n === 'mock.html')) { HANDOFF_FILES[n] = handoffPath(n); HANDOFF_ORIGIN[n] = 'person' }
+    }
+  }
   const before = {}
   if (pre) for (const [n, f] of Object.entries(pre.files)) before[n] = f.sha || null
   const planArtifact = await runPhase('Plan', 'Design', async () => {
@@ -4577,6 +4672,7 @@ async function runWorkflow() {
         ],
         files,
         approved: true,
+        designApproved: APPROVED_DESIGN ? { design: pre.files['design.md'] ? pre.files['design.md'].sha : null, mock: SKIP_MOCK ? 'skipped' : ((pre.files['mock.html'] && pre.files['mock.html'].sha) || 'absent') } : false,
       }
     }
     let intent = null
@@ -4612,7 +4708,7 @@ OPEN QUESTIONS. Start each with "BLOCKS BUILD:" when a builder cannot proceed wi
     ]
     // No criteria -> nothing for an architect to plan against. Not dispatched,
     // so not recorded as a failure either; the stop below says why.
-    if (!reqs || !reqs.criteria?.length) return { agents, files, pauseRequired: PAUSE }
+    if (!reqs || !reqs.criteria?.length) return { agents, files, pauseRequired: PAUSE, pauseDesign: PAUSE_DESIGN }
     let architecture = await dispatch(
       withPolicy(`Write the implementation PLAN for these requirements — plan.md, the document a cheaper build tier executes WITHOUT redesigning anything.
 
@@ -4655,7 +4751,7 @@ ${asText(architecture)}`),
       { 'intent.md': asText(intent), 'plan.md': asText(architecture) },
       before,
     ))
-    return { agents, files, pauseRequired: PAUSE }
+    return { agents, files, pauseRequired: PAUSE, pauseDesign: PAUSE_DESIGN }
   })
   await adoptFiles('Plan', planArtifact.files)
   if (MODE_APPROVED && planReplays) {
@@ -4683,8 +4779,8 @@ ${asText(architecture)}`),
       status = 'stopped'
       const specPath = SPEC_DIR ? `${SPEC_DIR}/spec.md` : 'spec.md'
       const go = changed.includes('plan.md')
-        ? 'A changed plan.md is not accepted on a resume — start a fresh run with approvedPlan: true.'
-        : `Read the change (git log -p -- ${specPath}), then either restore the file, or resume with acceptSpecChange: true to go on from it as it is now (its criteria are read again), or start a fresh run with approvedPlan: true.`
+        ? `A changed plan.md is not accepted on a resume — start a fresh run with ${APPROVE_FLAGS}.`
+        : `Read the change (git log -p -- ${specPath}), then either restore the file, or resume with acceptSpecChange: true to go on from it as it is now (its criteria are read again), or start a fresh run with ${APPROVE_FLAGS}.`
       return { status: 'stopped', reason: `${changed.join(' and ')} changed since run ${RUN.runId} approved ${changed.length > 1 ? 'them' : 'it'}. A resume builds only what was approved. ${go}` }
     }
   }
@@ -4733,7 +4829,7 @@ ${asText(architecture)}`),
     return {
       status: 'stopped',
       reason: MODE_APPROVED
-        ? `the approved plan.md is not confirmed in ${handoffDir()} — commit it there and start a fresh run with approvedPlan: true.`
+        ? `the approved plan.md is not confirmed in ${handoffDir()} — commit it there and start a fresh run with ${APPROVE_FLAGS}.`
         : `solution-architect produced no plan. The build tier executes plan.md and is not allowed to design — running it without a plan would move every design decision to the cheapest tier, unreviewed.${TIERS.plan.model !== 'inherit' ? ` If this account cannot use ${TIERS.plan.model}, re-run with args.tiers: 'inherit'.` : ''}`,
       requirements: reqs,
     }
@@ -4785,10 +4881,17 @@ ${asText(architecture)}`),
     status = 'stopped'
     return {
       status: 'stopped',
-      reason: `run ${RUN.runId} is waiting for its plan to be approved — resuming would build a plan nobody approved. Review and commit spec.md and plan.md in ${handoffDir()}, then start a FRESH run with approvedPlan: true.`,
+      reason: RUN.resumed.Plan && RUN.resumed.Plan.pauseDesign === true
+        ? `run ${RUN.runId} is waiting for its plan and design to be approved — resuming would build what nobody approved. Review and commit spec.md, plan.md and design.md (and mock.html) in ${handoffDir()}, then start a FRESH run with approvedPlan: true and approvedDesign: true (the args in the paused run's \`next\`, in full). If the run paused after Plan only, approvedPlan: true alone.`
+        : `run ${RUN.runId} is waiting for its plan to be approved — resuming would build a plan nobody approved. Review and commit spec.md and plan.md in ${handoffDir()}, then start a FRESH run with approvedPlan: true.`,
     }
   }
-  if (PAUSE && !MODE_APPROVED && !planReplays) {
+  // pauseAfterDesign: with a frontend surface and a plan nobody has to fix first (an unowned
+  // deliverable means plan.md changes, which would void the design), Design runs and the run pauses
+  // AFTER it instead — see "Design approval" below. Otherwise it is the plan pause, as before.
+  const PAUSE_AFTER_DESIGN = PAUSE_DESIGN && !MODE_APPROVED && !planReplays && reqs.surfaces.includes('frontend') && !ownersProblem
+  if (PAUSE_DESIGN && !PAUSE_AFTER_DESIGN && !MODE_APPROVED && !planReplays) log(`args.pauseAfterDesign: ${!reqs.surfaces.includes('frontend') ? 'no frontend surface, so there is no design to approve' : 'plan.md has an owner problem to fix first'} — pausing after Plan`)
+  if (PAUSE && !MODE_APPROVED && !planReplays && !PAUSE_AFTER_DESIGN) {
     // Never ask a person to approve files that are not this run's (security R4-2).
     const stop = missingInputs('Plan approval', ['spec.md', 'plan.md'])
     if (stop) return stop
@@ -4796,7 +4899,7 @@ ${asText(architecture)}`),
     // intentPath, tiers and strict carry over (code review round 4).
     const nextArgs = {}
     for (const [k, v] of Object.entries(args && typeof args === 'object' ? args : {})) {
-      if (!['resume', 'approvedPlan', 'pauseAfterPlan', 'replan', 'runtimeDir', 'policyDefault'].includes(k)) nextArgs[k] = v
+      if (!['resume', 'approvedPlan', 'approvedDesign', 'pauseAfterPlan', 'pauseAfterDesign', 'replan', 'runtimeDir', 'policyDefault'].includes(k)) nextArgs[k] = v
     }
     nextArgs.approvedPlan = true
     status = 'awaiting-plan-approval'
@@ -4819,7 +4922,7 @@ ${asText(architecture)}`),
     status = 'stopped'
     return {
       status: 'stopped',
-      reason: `plan.md does not give every deliverable an owner (${ownersProblem}). Nothing was built: an unowned deliverable is what left the docs and e2e of an earlier run unwritten. Add the "## Owners" table to plan.md${MODE_APPROVED ? ', commit it' : ''} and start a fresh run${MODE_APPROVED ? ' with approvedPlan: true' : ''}.`,
+      reason: `plan.md does not give every deliverable an owner (${ownersProblem}). Nothing was built: an unowned deliverable is what left the docs and e2e of an earlier run unwritten. Add the "## Owners" table to plan.md${MODE_APPROVED ? ', commit it' : ''} and start a fresh run${MODE_APPROVED ? ' with ' + APPROVE_FLAGS : ''}.`,
       requirements: reqs,
       handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT },
     }
@@ -4838,8 +4941,25 @@ ${asText(architecture)}`),
     const stop = missingInputs('Design', ['spec.md', 'plan.md'])
     if (stop) return stop
   }
+  // The checkout as it is just before Design, so what Design changes can be told from what was already there.
+  const preDesign = PAUSE_AFTER_DESIGN && needsUx && pre ? await specPreflight(false, false, false, true) : null
   const designArtifact = await runPhase('Design', 'Build', async () => {
     if (!needsUx) return { agents: [] }
+    if (DESIGN_ADOPTED) {
+      // The approved design is adopted as it was committed (a person may have edited it since the
+      // pause); no designer and no mock builder run. Recorded like any phase, so a resume replays it.
+      const files = { 'design.md': pre.files['design.md'].sha }
+      if (HANDOFF_FILES['mock.html']) files['mock.html'] = pre.files['mock.html'].sha
+      const rej = parseRejectedIds(pre.specText)
+      const rejectedItems = rej.ids
+      return {
+        agents: [{ label: 'ux-spec', result: pre.designText }, ...(HANDOFF_FILES['mock.html'] ? [{ label: 'mock', result: '(approved design — mock.html as committed with it)' }] : [])],
+        files,
+        approved: true,
+        rejectedItems,
+        ...(rej.bad.length ? { rejectedUnreadable: rej.bad } : {}),
+      }
+    }
     const ux = await dispatch(
       withPolicy(`Produce the UX specification for these requirements:\n${criteriaText}
 
@@ -4887,6 +5007,7 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
     return { agents, files }
   })
   await adoptFiles('Design', designArtifact.files)
+  if (designArtifact.approved === true) for (const n of ['design.md', 'mock.html']) if (HANDOFF_FILES[n]) HANDOFF_ORIGIN[n] = 'person'
 
   const uxSpec = needsUx ? agentResult(designArtifact, 'ux-spec') : null
   const mockNote = needsUx ? agentResult(designArtifact, 'mock') : null
@@ -4894,11 +5015,98 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
   // What the designer returned is read here, before anything is built: an item that came with a
   // recommended fix is either built with it (the builders' brief, below) or stops the run for a
   // person — it is never left to be found in the human review.
-  const returned = needsUx ? await readReturnedItems(asText(uxSpec), reqs.criteria.map(c => c.id)) : { items: [], unparsed: false }
+  // An approved design is read from the text recorded when it was adopted (the committed file as the
+  // preflight read it), not from the disk again: an edit after that must not change what is gated.
+  const designApprovedMode = needsUx && designArtifact.approved === true
+  const returned = needsUx
+    ? (designApprovedMode ? parseReturnedItems(asText(uxSpec), reqs.criteria.map(c => c.id)) : await readReturnedItems(asText(uxSpec), reqs.criteria.map(c => c.id)))
+    : { items: [], unparsed: false }
+  // An approved design is not designed again, so an item a person rejected cannot be kept out of it by
+  // the designer's brief: the ids recorded with the adopted Design (from spec.md's "## Rejected design
+  // items", on a resume too) are dropped here.
+  if (designApprovedMode && Array.isArray(designArtifact.rejectedUnreadable) && designArtifact.rejectedUnreadable.length) {
+    keep([
+      'BLOCKED — design.rejected.unparsed',
+      '  Action withheld: building before the rejected design items are read',
+      `  Why gated: spec.md "## Rejected design items" has line(s) that name a RET id without starting with it: ${designArtifact.rejectedUnreadable.map(x => ciDataLine(x, 120)).join(' | ').slice(0, 600)}`,
+      '  Prepared: spec.md and design.md are untouched',
+      '  Unblocks: a person rewriting each line to start with its RET id ("RET-2 — why", "- RET-2 — why" or "1. RET-2 — why"), committing it and starting a fresh run',
+      '  Authorize by: not an authorization gate — an unread rejection is a decision nobody can tell was made',
+    ].join('\n'))
+    status = 'stopped'
+    return {
+      status: 'stopped',
+      reason: `spec.md "## Rejected design items" has line(s) this workflow cannot read: ${designArtifact.rejectedUnreadable.map(x => ciDataLine(x, 120)).join(' | ')}. Start each line with its RET id (one line per item: "RET-2 — why"), commit spec.md and start a fresh run with approvedPlan: true and approvedDesign: true. Nothing was built.`,
+      requirements: reqs,
+      handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT },
+    }
+  }
+  const rejectedIds = designApprovedMode ? (Array.isArray(designArtifact.rejectedItems) ? designArtifact.rejectedItems : []).map(normRet) : []
+  if (rejectedIds.length && returned.items.length) {
+    const dropped = returned.items.filter(i => rejectedIds.includes(normRet(i.id)))
+    if (dropped.length) log(`approved design: ${dropped.map(i => i.id).join(', ')} listed under "Rejected design items" in spec.md — not gated or built`)
+    returned.items = returned.items.filter(i => !rejectedIds.includes(normRet(i.id)))
+  }
   const returnedBuild = returned.items.filter(i => i.cls === 'build')
   const returnedGate = returned.items.filter(i => i.cls === 'gate')
   const returnedNoFix = returned.items.filter(i => i.cls === 'noFix')
   if (returned.items.length) log(`design returned ${returned.items.length} item(s): ${returnedBuild.length} to build with their recommended fix, ${returnedGate.length} that need a person, ${returnedNoFix.length} without a fix`)
+  // Design approval (pauseAfterDesign): Design has run; the person gets design.md, the mock and every
+  // item the designer could not settle, to approve together with the plan. Nothing is built.
+  if (PAUSE_AFTER_DESIGN) {
+    if (!uxSpec) {
+      status = 'stopped'
+      return { status: 'stopped', reason: 'The design stage returned no UX spec, so there is no design to approve. Nothing was built; start a fresh run.', requirements: reqs, handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT } }
+    }
+    const stop = missingInputs('Design approval', ['spec.md', 'plan.md', 'design.md'])
+    if (stop) return stop
+    // Design agents can write (the mock builder has Write and Bash): whatever changed in the checkout
+    // outside the spec directory is listed, so approving the design cannot carry an unreviewed file in.
+    let stray = null
+    let truncated = false
+    if (preDesign && Array.isArray(preDesign.allDirty)) {
+      const post = await specPreflight(false, false, false, true)
+      if (post && Array.isArray(post.allDirty)) {
+        truncated = !!(post.allDirtyTruncated || preDesign.allDirtyTruncated)
+        // The run's own documents are expected; the run directory is the recorder's. Everything else that is
+        // new, or was already dirty and changed during Design, is listed (.claude/ included).
+        const own = new Set(['spec.md', 'plan.md', 'design.md', 'mock.html', 'intent.md'].map(n => SPEC_DIR + '/' + n))
+        stray = post.allDirty.filter(x => !x.startsWith('.claude/runs/') && !own.has(x) && (!preDesign.allDirty.includes(x) || (preDesign.dirtyHash || {})[x] !== (post.dirtyHash || {})[x]))
+      }
+    }
+    const strayNote = stray && stray.length ? `Design left changes besides design.md and mock.html: ${stray.slice(0, 12).join(', ')}${stray.length > 12 ? `, and ${stray.length - 12} more` : ''}${truncated ? ' (the scan stops at 400 changed paths; there may be more)' : ''} — they are not part of the design; review or discard them before committing anything.` : null
+    if (strayNote) log(strayNote)
+    const nextArgs = {}
+    for (const [k, v] of Object.entries(args && typeof args === 'object' ? args : {})) {
+      if (!['resume', 'approvedPlan', 'approvedDesign', 'pauseAfterPlan', 'pauseAfterDesign', 'replan', 'runtimeDir', 'policyDefault'].includes(k)) nextArgs[k] = v
+    }
+    nextArgs.approvedPlan = true
+    nextArgs.approvedDesign = true
+    const files = ['spec.md', 'plan.md', 'design.md', ...(HANDOFF_FILES['mock.html'] ? ['mock.html'] : [])]
+    status = 'awaiting-design-approval'
+    return {
+      status: 'awaiting-design-approval',
+      initiative,
+      requirements: reqs,
+      plan: architecture,
+      design: { ux: uxSpec, mock: HANDOFF_FILES['mock.html'] || null, mockNote },
+      returnedItems: returned.items,
+      ...(stray && stray.length ? { strayChanges: stray } : {}),
+      ...(truncated ? { strayChangesTruncated: true } : {}),
+      ...(returned.unparsed ? { returnedItemsUnreadable: returned.why || true } : {}),
+      handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT },
+      next: `Review ${files.join(', ')} in ${handoffDir()}. Edit them if needed, commit them, then start a FRESH run with ${JSON.stringify(nextArgs)} — relay it in full: it carries BOTH approvedPlan and approvedDesign, and without approvedDesign the design is redone — it adopts the committed plan AND design (no Design stage runs) and only builds. The approved run reads returned items from the committed design.md with the same gates as today: an item still "scope: changes", or a returned-items section it cannot read, stops it before Build. Settle an item here: edit its line in design.md (for example to "scope: within" once its fix is accepted, with the fix added to spec.md and plan.md when they do not cover it), delete it, or list its RET id in spec.md under "## Rejected design items" (one line per item: its RET id and why).`,
+      humanDecisionRequired: [
+        ...(strayNote ? [strayNote] : []),
+        `Approve the plan and the design: review and commit ${files.join(', ')} in ${handoffDir()}, then run with approvedPlan: true and approvedDesign: true.`,
+        ...(returned.unparsed ? [`design.md has returned items this workflow cannot read (${ciDataLine(returned.why, 200)}): rewrite the section as "- **RET-n** — … | fix: … | criteria: … | scope: within|changes" lines, or "None.", before approving.`] : []),
+        ...returnedGate.map(i => `Decide ${i.id}: ${ciDataLine(i.what, 200)} — recommended fix: ${ciDataLine(i.fix, 200)} (${ciDataLine(i.why, 160)})`),
+        ...returnedNoFix.map(i => `Resolve ${i.id} (no fix recommended): ${ciDataLine(i.what, 200)}`),
+        ...decisionsFor(reqs),
+      ],
+      tiers: TIERS,
+    }
+  }
   if (returned.unparsed) {
     keep([
       'BLOCKED — design.returned.unparsed',
@@ -4911,7 +5119,7 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
     status = 'stopped'
     return {
       status: 'stopped',
-      reason: `The design stage returned items in a form this workflow cannot read (${ciDataLine(returned.why, 200)}), so nothing was built. Rewrite the section in design.md as "- **RET-n** — … | fix: … | criteria: … | scope: within|changes" lines, or "None.", and start a fresh run.`,
+      reason: `The design stage returned items in a form this workflow cannot read (${ciDataLine(returned.why, 200)}), so nothing was built. Rewrite the section in design.md as "- **RET-n** — … | fix: … | criteria: … | scope: within|changes" lines, or "None.", and start a fresh run.${designApprovedMode ? ' This run adopted the committed design.md, so the fresh run needs approvedPlan: true AND approvedDesign: true; settle an item by editing its line in design.md and committing it, or by listing its RET id in spec.md under "## Rejected design items".' : ''}`,
       returnedItems: returned.items,
       requirements: reqs,
       handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT },
@@ -4929,15 +5137,16 @@ ${handoffRef('design.md', 'UX SPEC', asText(ux))}`),
     status = 'stopped'
     return {
       status: 'stopped',
-      reason: `The design stage returned ${returnedGate.length} item(s) with a recommended fix that the approved spec and plan do not cover, so nothing was built: ${returnedGate.map(i => `${i.id}: ${ciDataLine(i.what, 200)} — fix: ${ciDataLine(i.fix, 200)} (${ciDataLine(i.why, 160)})`).join(' | ')}. ${SPEC_DIR ? 'Accept a fix by adding it to spec.md and plan.md, committing them and starting a fresh run with approvedPlan: true; reject it by listing it in spec.md under "## Rejected design items" (one line per item: its RET id and why), committing it and starting a fresh run with approvedPlan: true — the design stage reads that section.' : 'This run has no spec directory, so there is no committed spec.md to amend and approvedPlan cannot be used: decide each item, then start a fresh run with args.specDir (a directory for spec.md and plan.md in the repository) and approve the plan there; a rejected item is recorded in that spec.md under "## Rejected design items".'}`,
+      reason: `The design stage returned ${returnedGate.length} item(s) with a recommended fix that the approved spec and plan do not cover, so nothing was built: ${returnedGate.map(i => `${i.id}: ${ciDataLine(i.what, 200)} — fix: ${ciDataLine(i.fix, 200)} (${ciDataLine(i.why, 160)})`).join(' | ')}. ${SPEC_DIR ? 'Accept a fix by adding it to spec.md and plan.md, committing them and starting a fresh run with approvedPlan: true; reject it by listing it in spec.md under "## Rejected design items" (one line per item: its RET id and why), committing it and starting a fresh run with approvedPlan: true — the design stage reads that section.' : 'This run has no spec directory, so there is no committed spec.md to amend and approvedPlan cannot be used: decide each item, then start a fresh run with args.specDir (a directory for spec.md and plan.md in the repository) and approve the plan there; a rejected item is recorded in that spec.md under "## Rejected design items".'}${designApprovedMode ? ' This run adopted the committed design.md, so the fresh run needs approvedPlan: true AND approvedDesign: true; settle an item by editing its line in design.md and committing it, or by listing its RET id in spec.md under "## Rejected design items".' : ''}`,
       returnedItems: returned.items,
       requirements: reqs,
       handoff: { dir: handoffDir(), files: { ...HANDOFF_FILES }, specDir: SPEC_DIR, strict: STRICT },
     }
   }
-  const returnedBrief = returnedBuild.length
-    ? `DESIGN-RETURNED ITEMS — the UX designer could not settle these and recommended a fix for each, inside the approved acceptance criteria. They are part of your scope, not a redesign: build every item that falls on your surface (the Owners table says whose it is) with exactly its recommended fix, and list its RET id in criteriaAddressed, next to the AC ids it serves (that field is what the workflow reads; a mention in your summary is not counted). An item you did not build goes in notAddressed with its RET id as the id, and why — never left unmentioned.
-${returnedBuild.map(i => `- ${i.id} — ${ciDataLine(i.what, 400)} | fix: ${ciDataLine(i.fix, 500)} | criteria: ${i.criteria.join(', ')}`).join('\n')}`
+  const rejectedNote = rejectedIds.length ? `REJECTED BY A PERSON — do not build, gate or report as unbuilt: ${rejectedIds.join(', ')}. design.md's returned-items section still lists them; spec.md records the rejection.` : ''
+  const returnedBrief = (returnedBuild.length || rejectedNote)
+    ? (rejectedNote ? rejectedNote + '\n\n' : '') + (returnedBuild.length ? `DESIGN-RETURNED ITEMS — the UX designer could not settle these and recommended a fix for each, inside the approved acceptance criteria. They are part of your scope, not a redesign: build every item that falls on your surface (the Owners table says whose it is) with exactly its recommended fix, and list its RET id in criteriaAddressed, next to the AC ids it serves (that field is what the workflow reads; a mention in your summary is not counted). An item you did not build goes in notAddressed with its RET id as the id, and why — never left unmentioned.
+${returnedBuild.map(i => `- ${i.id} — ${ciDataLine(i.what, 400)} | fix: ${ciDataLine(i.fix, 500)} | criteria: ${i.criteria.join(', ')}`).join('\n')}` : '')
     : ''
 
   // -------------------------------------------------------------------------
