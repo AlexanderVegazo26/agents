@@ -4596,7 +4596,7 @@ function ownersProblemOf(planText, surfaces) {
 async function runWorkflow() {
   // A run recorded under the older layout (Requirements, Verify) is refused by
   // openRun itself, before its record is touched (code review S-C, QA D2).
-  const opened = await openRun('Plan', '^(Plan|Design|Build|Test|Review|CI|CI repair|Readiness|Repair \\d+|Re-verify \\d+|Repair X-[0-9a-f]{8}|Re-verify X-[0-9a-f]{8})$')
+  const opened = await openRun('Plan', '^(Plan|Design|Build|Test|Review|CI|CI repair|Evidence refresh|Readiness|Repair \\d+|Re-verify \\d+|Repair X-[0-9a-f]{8}|Re-verify X-[0-9a-f]{8})$')
   if (opened && opened.fatal) {
     status = 'stopped'
     return { status: 'stopped', reason: opened.fatal }
@@ -6513,7 +6513,8 @@ const NUL = String.fromCharCode(0)
 const ex = [':(exclude).claude/runs', ':(exclude).claude/memory', ':(exclude).claude/worktrees', ':(exclude).claude/settings.local.json'].concat(input.specDir ? [':(exclude)' + input.specDir] : []).concat(input.exclude.map(p => ':(exclude,literal)' + p))
 const out = { changed: null, dirty: null }
 try { out.changed = git(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', input.since, 'HEAD', '--', '.'].concat(ex)).split(NUL).filter(Boolean).slice(0, 30) } catch (e) { out.changed = null }
-try { out.dirty = git(['status', '--porcelain', '-z', '-uall', '--', '.'].concat(ex)).split(NUL).filter(Boolean).slice(0, 30) } catch (e) { out.dirty = null }
+// .claude/ is left out of the dirty check: a stage commit takes only the files the plan lists there, and the rest is a person's local state or this run's own output.
+try { out.dirty = git(['status', '--porcelain', '-z', '-uall', '--', '.', ':(exclude).claude'].concat(ex.slice(4))).split(NUL).filter(Boolean).slice(0, 30) } catch (e) { out.dirty = null }
 return out`, TIERS.transcribe.model)
         const meta = { measuredBefore: measured0, on: lastCode.commit, changed: probe && Array.isArray(probe.changed) ? probe.changed : null, dirty: probe && Array.isArray(probe.dirty) ? probe.dirty : null, skipped: null, findings: [] }
         if (!probe || meta.changed === null || meta.dirty === null) meta.skipped = 'the working tree could not be compared with the last measurement'

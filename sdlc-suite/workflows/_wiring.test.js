@@ -4936,6 +4936,35 @@ async function main() {
     assert.strictEqual(again.result.verification.evidence.refreshedAfterRepair, true, JSON.stringify(again.result.verification.evidence))
   })
 
+  await test('a resumed run replays the final evidence refresh from its record: QA is not asked again and the report still names the delivered commit', async () => {
+    const { cwd, d } = gitSpecRepo()
+    const agents = REPAIR_AGENTS(cwd, { 'reverify:qa': null, 'refresh:qa': QA_REFRESH(d) })
+    const args0 = { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false }
+    const first = await runScript('sdlc-feature.js', { cwd, args: args0, onAgent: agents })
+    assert.strictEqual(first.result.status, 'completed', JSON.stringify(first.result).slice(0, 300))
+    assert.strictEqual(first.result.verification.evidenceRefresh.ran, true, JSON.stringify(first.result.verification.evidenceRefresh))
+    const repair = first.result.verification.commits.find(c => c.stage === 'Repair 1')
+    const again = await runScript('sdlc-feature.js', { cwd, args: { ...args0, resume: first.result.runId }, onAgent: agents })
+    assert.strictEqual(again.result.status, 'completed', JSON.stringify(again.result).slice(0, 300))
+    assert.ok(!again.calls.some(c => c.label === 'refresh:qa'), 'a resume asked QA to refresh again')
+    assert.ok(again.result.resumedPhases.includes('Evidence refresh'), JSON.stringify(again.result.resumedPhases))
+    assert.deepStrictEqual({ ran: again.result.verification.evidenceRefresh.ran, on: again.result.verification.evidenceRefresh.on }, { ran: true, on: repair.commit })
+    assert.ok(reportOf(d).startsWith(`# test-report.md\n\nVerified on commit: ${repair.commit} (`), reportOf(d).slice(0, 400))
+  })
+
+  await test('files under .claude/ that no stage commit takes (a CI command\'s output, a person\'s local state) do not stop the final refresh', async () => {
+    const repo = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd: repo.cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: REPAIR_AGENTS(repo.cwd, {
+        'reverify:qa': null, 'refresh:qa': QA_REFRESH(repo.d),
+        'reverify:review': () => { writeIn(repo.cwd, '.claude/ci-output.txt', 'local\n'); return { verdict: 'fixed', findings: [] } },
+      }),
+    })
+    assert.ok(r.calls.some(c => c.label === 'refresh:qa'), JSON.stringify(r.result.verification.evidenceRefresh))
+    assert.strictEqual(r.result.verification.evidenceRefresh.ran, true)
+  })
+
   await test('a dead evidence refresh is recorded, not read as bound to the repair (independent review, SF-2)', async () => {
     const { cwd } = gitSpecRepo()
     const r = await runScript('sdlc-feature.js', {
@@ -5087,7 +5116,8 @@ async function main() {
     assert.ok(v.errors.some(e => e.startsWith(`CI: red at ${v.verifiedCommit.slice(0, 12)} (exited 1); the CI repair is committed locally at ${fix.commit.slice(0, 12)}, not pushed or re-run by this workflow; push status unverified`)), JSON.stringify(v.errors))
     const dl = r.result.humanDecisionRequired.filter(l => /^CI is /.test(l))
     assert.ok(dl.length === 1 && dl[0].startsWith(`CI is red at ${v.verifiedCommit.slice(0, 12)}: a CI repair is committed locally at ${fix.commit.slice(0, 12)}, not pushed or re-run by this workflow; push status unverified`), JSON.stringify(dl))
-    assert.deepStrictEqual(phaseTitles(cwd).slice(-3), ['CI:complete', 'CI repair:complete', 'Readiness:complete'])
+    // The CI repair moved the code after QA's last measurement, so the final evidence refresh has its own record before Readiness.
+    assert.deepStrictEqual(phaseTitles(cwd).slice(-4), ['CI:complete', 'CI repair:complete', 'Evidence refresh:complete', 'Readiness:complete'])
     const ready = r.calls.find(c => c.label === 'readiness').prompt
     assert.ok(/code NO lens reviewed and NOT re-run/.test(ready) && /push status unverified \(no remote is configured\)/.test(ready) && /not a security boundary/.test(ready) && /nothing re-checks the repository after you/.test(ready) && ready.includes('"branch": "repair-local"'), 'Readiness is not told what the gate says about the CI repair')
     assert.ok(r.calls.every(c => !c.prompt.includes('ci-check.js')), 'the command reached a prompt')
