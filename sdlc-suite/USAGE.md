@@ -666,20 +666,30 @@ named it, and the extra round then could not start. So:
   2. **put back byte for byte from git**: the blob of the file in one of its last
      40 commits whose sha256 equals the recorded hash (a CRLF checkout of an LF
      blob counts), else the text the run holds when it hashes to the recorded
-     hash. Nothing is written that is not the recorded file, so a plan of any
+     hash. The text is relayed only in a second call, for a file git could not
+     restore. Nothing is written that is not the recorded file, so a plan of any
      size (the old 64 KB render limit does not apply) and a CRLF plan restore
      exactly. The round records `planEdit: "reverted"` and `contractEdits[]`
      (`file`, `outcome`, `saved`, `decisionsChanged`) in `repairRounds.rounds[]`,
      in `repairRounds.external.round` for the extra round, and in `ci` for the CI
      repair;
-  3. **left out of the commit when it cannot be restored**: the edit stays on
-     disk, the round records `"unrestorable"`, the file is excluded from the
-     repair's commit (so the next resume is not stopped by a committed edit), and
-     the existing gate `plan.edited` (`spec.edited` for `spec.md`) is raised.
+  3. **left out of every commit of the run when it cannot be restored**: the
+     edit stays on disk, the round records `"unrestorable"`, the file is excluded
+     from that repair's commit and from every later one (the next round's specs
+     commit, the CI repair, Readiness), so the next resume is not stopped by a
+     committed edit, and the existing gate `plan.edited` (`spec.edited` for
+     `spec.md`) is raised, also after a CI repair and when a resume replays the
+     round.
+  If the guard's bridge step itself returned nothing, the round records
+  `"unchecked"`: no edit is claimed and no gate is raised (the plan hash is still
+  re-checked after the re-verification), and `humanDecisionRequired` says the
+  guard did not run.
   A repair that wanted the edit must also have written the amendment. Every
   reverted or unrestorable edit adds a line to `humanDecisionRequired` with the
   saved copy's path, and says so when `decisiones.md` did not change (what the
-  builder wanted is then recorded only in the saved copy).
+  builder wanted is then recorded only in the saved copy). Changed means its
+  bytes differ from `HEAD`'s, ignoring line endings (a CRLF checkout of an LF
+  blob is not a change); another builder's unrelated edit of it counts.
 
 ### Security findings that a label would leave out of the repair loop (`args.securityBlocks`, opt-in)
 
