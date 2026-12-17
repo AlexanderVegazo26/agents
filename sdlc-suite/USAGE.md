@@ -615,6 +615,36 @@ adds ONE separate round, with its own cap, without a new plan:
   `Repair X-<hash>` and `Re-verify X-<hash>`), and Readiness is assessed again. A
   run takes one extra round: resuming with other findings is the gate
   `external.spent`; the same findings replay the recorded round.
+### A repair never edits `plan.md` (every repair round, the extra round too)
+
+`plan.md` and `spec.md` are the approved contract, and a resume builds only from
+the plan the Plan stage recorded: "A changed plan.md is not accepted on a
+resume". On Hay Mesa HU 8 Repair 1 amended `plan.md` to settle a finding that
+named it, and the extra round then could not start. So:
+
+- The repair builders are told `plan.md` and `spec.md` are read-only in a repair.
+  A finding that the plan says something the change contradicts, that a step
+  cannot be done as written or that it is stale is settled as a **plan
+  amendment**: a section headed "Plan amendment" (or "Enmienda al plan") in
+  `<specDir>/decisiones.md` (the file the deciding agents already write their
+  decisions to), naming the plan section it supersedes, what holds now and why.
+  An amendment that drops or weakens an acceptance criterion is not the
+  builder's to make (`notAddressed`).
+- The re-verifying lenses are told an amendment closes such a finding when the
+  code, the tests and the amendment agree, even though `plan.md` still carries
+  the old words, and that an amendment that weakens a criterion is a finding.
+- **Enforced in code**, not only asked: after a repair's builders run and before
+  anything is committed, `plan.md` is hashed. When it no longer matches the hash
+  the Plan stage recorded, the approved text is written back (only when the text
+  the run holds hashes to the recorded hash and fits the 64 KB render cap) and
+  the round records `planEdit: "reverted"` (in `repairRounds.rounds[]`, and in
+  `repairRounds.external.round` for the extra round). The edit is not
+  committed; a repair that wanted it must also have written the amendment. When
+  the text cannot be put back exactly the edit stays, the round records
+  `planEdit: "unrestorable"` and the existing gate `plan.edited` is raised: the
+  checks keep using the recorded text, and the resume still refuses.
+- `spec.md` is not guarded by this (a resume of an approved run has
+  `acceptSpecChange` for it).
 
 ### Before you trust an unattended run
 

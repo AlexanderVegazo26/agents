@@ -8054,6 +8054,60 @@ async function main() {
     assert.ok(rows.some(x => x.basisDisputed === true), JSON.stringify(rows))
   })
 
+  // ------------------------------------------------ Hay Mesa "PR al 100": the plan is not edited by a repair, the extra round
+  // repairs documents, a findings file in an ignored directory does not stop the commit, and security findings can block by basis
+  console.log('\nA repair never edits plan.md')
+
+  const planOf = cwd => path.join(runDirs(cwd)[0], 'handoff', 'plan.md')
+  const planRepairs = (cwd, onRepair) => featureAgents({
+    ...repairBase,
+    'reverify:qa': { verdict: 'fixed', findings: [] },
+    'repair:backend': () => { onRepair(); return { ...manifest('repair:backend', ['src/export.ts'], 'amended the plan'), notAddressed: [] } },
+  })
+
+  await test('PLAN-GUARD 1: a repair that edits plan.md gets the approved text put back before it is committed — the round says so, no plan.edited gate, and the brief points to the amendment record', async () => {
+    const cwd = tmpdir('plan-guard-revert')
+    let original = null
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'add a CSV export', policy: POLICY_JSON },
+      onAgent: planRepairs(cwd, () => { original = fs.readFileSync(planOf(cwd), 'utf8'); fs.appendFileSync(planOf(cwd), '\n\nSTEP 3 REWRITTEN by the repair.\n') }),
+    })
+    assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+    assert.ok(original && !original.includes('REWRITTEN'), 'the repair did not run')
+    assert.strictEqual(fs.readFileSync(planOf(cwd), 'utf8'), original, 'the approved plan.md was not put back')
+    assert.strictEqual(r.result.repairRounds.rounds[0].planEdit, 'reverted', JSON.stringify(r.result.repairRounds.rounds[0]))
+    assert.ok(!r.result.blockedGates.some(g => g.gate === 'plan.edited'), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+    const rep = r.calls.find(c => c.label === 'repair:backend').prompt
+    assert.ok(/PLAN AND SPEC ARE READ-ONLY IN A REPAIR/.test(rep) && /Plan amendment/.test(rep) && /puts the approved text back/.test(rep), 'the builder is not told plan.md is read-only')
+    const re = r.calls.find(c => c.label === 'reverify:qa').prompt
+    assert.ok(/PLAN AMENDMENTS\. A repair never edits plan\.md or spec\.md/.test(re) && /does not drop or weaken an acceptance criterion/.test(re), 'the re-verifier is not told how an amendment closes a finding')
+  })
+
+  await test('PLAN-GUARD 2: when the approved text cannot be put back exactly, the edit stays, the round says "unrestorable" and plan.edited is gated — the file is never overwritten with text that is not the recorded one', async () => {
+    const cwd = tmpdir('plan-guard-unrestorable')
+    let written = null
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'add a CSV export', policy: POLICY_JSON },
+      onAgent: (() => {
+        const base = planRepairs(cwd, () => { fs.appendFileSync(planOf(cwd), '\n\nSTEP 3 REWRITTEN by the repair.\n'); written = fs.readFileSync(planOf(cwd), 'utf8') })
+        // The architect writes the file itself with bytes its reply does not repeat, so the text the run holds is not the recorded file.
+        return (prompt, opts) => {
+          if (opts.label === 'architecture') {
+            const text = planFor(prompt)
+            fs.mkdirSync(path.dirname(planOf(cwd)), { recursive: true })
+            fs.writeFileSync(planOf(cwd), `${text}\n\n<!-- the architect's own file -->\n`)
+            return text
+          }
+          return base(prompt, opts)
+        }
+      })(),
+    })
+    assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+    assert.strictEqual(r.result.repairRounds.rounds[0].planEdit, 'unrestorable', JSON.stringify(r.result.repairRounds.rounds[0]))
+    assert.strictEqual(fs.readFileSync(planOf(cwd), 'utf8'), written, 'the guard overwrote plan.md with text that is not the recorded file')
+    assert.ok(r.result.blockedGates.some(g => g.gate === 'plan.edited'), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+  })
+
   console.log(`\n${passed} passed, ${failures.length} failed`)
   if (failures.length) {
     console.error(`FAILED: ${failures.join(' | ')}`)
