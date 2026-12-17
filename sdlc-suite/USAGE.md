@@ -620,9 +620,12 @@ adds ONE separate round, with its own cap, without a new plan:
   longer matches the code, a record of debt or of a decision. A file under one of
   them, and under the run's `specDir` (always), is repaired like code and is not
   `external.outOfScope`; the builders are told which documents they may change.
-  Never `spec.md`, `plan.md`, `intent.md` or `design.md` of the spec directory
-  (the approved contract: see the next section), and never a path the deny list
-  refuses (hidden directories, CI, hooks, manifests), whatever `docPaths` says.
+  Only documents count (`.md`, `.txt`): a script or a JSON file under a document
+  directory is code and stays `external.outOfScope`. Never a file named
+  `spec.md`, `plan.md`, `intent.md`, `design.md` or `mock.html`, at any depth
+  (the approved contract, this feature's or another's: see the next section),
+  and never a path the deny list refuses (hidden directories, CI, hooks,
+  manifests), whatever `docPaths` says.
   Without `docPaths` only the spec directory's own documents count. Before this,
   a repair that edited any document no build manifest named raised
   `external.outOfScope`, so a review whose blockers were all in `specs/` could
@@ -636,7 +639,7 @@ adds ONE separate round, with its own cap, without a new plan:
   (`repair-uncommitted`) and so did the Readiness commit. A path git ignores is
   now not named in the exclusion (it is never added anyway).
 
-### A repair never edits `plan.md` (every repair round, the extra round too)
+### A repair never edits `plan.md` or `spec.md` (every repair round, the extra round and the CI repair)
 
 `plan.md` and `spec.md` are the approved contract, and a resume builds only from
 the plan the Plan stage recorded: "A changed plan.md is not accepted on a
@@ -654,18 +657,29 @@ named it, and the extra round then could not start. So:
 - The re-verifying lenses are told an amendment closes such a finding when the
   code, the tests and the amendment agree, even though `plan.md` still carries
   the old words, and that an amendment that weakens a criterion is a finding.
-- **Enforced in code**, not only asked: after a repair's builders run and before
-  anything is committed, `plan.md` is hashed. When it no longer matches the hash
-  the Plan stage recorded, the approved text is written back (only when the text
-  the run holds hashes to the recorded hash and fits the 64 KB render cap) and
-  the round records `planEdit: "reverted"` (in `repairRounds.rounds[]`, and in
-  `repairRounds.external.round` for the extra round). The edit is not
-  committed; a repair that wanted it must also have written the amendment. When
-  the text cannot be put back exactly the edit stays, the round records
-  `planEdit: "unrestorable"` and the existing gate `plan.edited` is raised: the
-  checks keep using the recorded text, and the resume still refuses.
-- `spec.md` is not guarded by this (a resume of an approved run has
-  `acceptSpecChange` for it).
+- **Enforced in code**, not only asked: after a repair's builders run (a repair
+  round, the extra round, the CI repair) and before anything is committed,
+  `plan.md` and, in an approved run (`approvedPlan`), `spec.md` are hashed. A
+  file that no longer matches the hash the Plan stage recorded is
+  1. **saved** first, to `<run dir>/plan-edit-<label>.md` (`spec-edit-<label>.md`),
+     so the builder's text is not lost;
+  2. **put back byte for byte from git**: the blob of the file in one of its last
+     40 commits whose sha256 equals the recorded hash (a CRLF checkout of an LF
+     blob counts), else the text the run holds when it hashes to the recorded
+     hash. Nothing is written that is not the recorded file, so a plan of any
+     size (the old 64 KB render limit does not apply) and a CRLF plan restore
+     exactly. The round records `planEdit: "reverted"` and `contractEdits[]`
+     (`file`, `outcome`, `saved`, `decisionsChanged`) in `repairRounds.rounds[]`,
+     in `repairRounds.external.round` for the extra round, and in `ci` for the CI
+     repair;
+  3. **left out of the commit when it cannot be restored**: the edit stays on
+     disk, the round records `"unrestorable"`, the file is excluded from the
+     repair's commit (so the next resume is not stopped by a committed edit), and
+     the existing gate `plan.edited` (`spec.edited` for `spec.md`) is raised.
+  A repair that wanted the edit must also have written the amendment. Every
+  reverted or unrestorable edit adds a line to `humanDecisionRequired` with the
+  saved copy's path, and says so when `decisiones.md` did not change (what the
+  builder wanted is then recorded only in the saved copy).
 
 ### Security findings that a label would leave out of the repair loop (`args.securityBlocks`, opt-in)
 
@@ -682,11 +696,12 @@ not found late: they were found early and not taken.
 With `"securityBlocks": true` a confirmed finding blocks, and is repaired and
 re-verified like any other, whatever its label, when its basis is `security` or
 `invariant` (any lens), or when it comes from the security lens and its basis is
-`listed-case`, `regression`, `data`, `money` or `production`. A Nit or an
+`listed-case`, `regression`, `data`, `money` or `production`. The basis is the
+lens's own claim: the refuter confirms the finding, not the basis. A Nit or an
 Informational finding never does; a finding with no basis or a `new-case` one is
 unchanged. It is the same predicate the verdict uses, so a security finding left
 open is a defect No-Go at Readiness, not a Should Fix. Default off; without it
-nothing changes. It must be a boolean (`"true"` is ignored).
+nothing changes. It must be a boolean (`"true"` is ignored, with a log line).
 
 **What this does not do, and the contract for a caller that wants more.** The
 workflow runs its own lenses before the repair loop; a caller's team review or
