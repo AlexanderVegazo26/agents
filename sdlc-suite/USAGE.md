@@ -615,6 +615,27 @@ adds ONE separate round, with its own cap, without a new plan:
   `Repair X-<hash>` and `Re-verify X-<hash>`), and Readiness is assessed again. A
   run takes one extra round: resuming with other findings is the gate
   `external.spent`; the same findings replay the recorded round.
+- **`docPaths`** — up to 8 repository-relative directories (`["specs"]`), for a
+  finding whose fix lives in a document: a stale citation, a section that no
+  longer matches the code, a record of debt or of a decision. A file under one of
+  them, and under the run's `specDir` (always), is repaired like code and is not
+  `external.outOfScope`; the builders are told which documents they may change.
+  Never `spec.md`, `plan.md`, `intent.md` or `design.md` of the spec directory
+  (the approved contract: see the next section), and never a path the deny list
+  refuses (hidden directories, CI, hooks, manifests), whatever `docPaths` says.
+  Without `docPaths` only the spec directory's own documents count. Before this,
+  a repair that edited any document no build manifest named raised
+  `external.outOfScope`, so a review whose blockers were all in `specs/` could
+  not be repaired by the round. The workflow does not decide which findings are
+  documentation: a caller that used to keep spec-only blockers out of the
+  findings file (Hay Mesa's `ronda-extra.mjs`, `soloSpecs`) now puts them in it.
+- **A findings file may sit in a git-ignored directory.** The stage commits leave
+  the findings file out; naming an ignored path in the exclusion made `git add`
+  stop ("The following paths are ignored by one of your .gitignore files") with
+  nothing committed, so the repair stayed uncommitted
+  (`repair-uncommitted`) and so did the Readiness commit. A path git ignores is
+  now not named in the exclusion (it is never added anyway).
+
 ### A repair never edits `plan.md` (every repair round, the extra round too)
 
 `plan.md` and `spec.md` are the approved contract, and a resume builds only from

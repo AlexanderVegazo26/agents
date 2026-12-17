@@ -8056,7 +8056,7 @@ async function main() {
 
   // ------------------------------------------------ Hay Mesa "PR al 100": the plan is not edited by a repair, the extra round
   // repairs documents, a findings file in an ignored directory does not stop the commit, and security findings can block by basis
-  console.log('\nA repair never edits plan.md')
+  console.log('\nA repair never edits plan.md; the extra round repairs documents')
 
   const planOf = cwd => path.join(runDirs(cwd)[0], 'handoff', 'plan.md')
   const planRepairs = (cwd, onRepair) => featureAgents({
@@ -8106,6 +8106,70 @@ async function main() {
     assert.strictEqual(r.result.repairRounds.rounds[0].planEdit, 'unrestorable', JSON.stringify(r.result.repairRounds.rounds[0]))
     assert.strictEqual(fs.readFileSync(planOf(cwd), 'utf8'), written, 'the guard overwrote plan.md with text that is not the recorded file')
     assert.ok(r.result.blockedGates.some(g => g.gate === 'plan.edited'), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+  })
+
+  const amend = cwd => () => {
+    writeIn(cwd, 'src/export.ts', 'export const csv = "repaired"' + NL)
+    fs.appendFileSync(path.join(cwd, SPEC, 'plan.md'), '\n\nSTEP 3 REWRITTEN by the extra round.\n')
+    writeIn(cwd, `${SPEC}/decisiones.md`, '## Plan amendment — step 3\n\nSupersedes plan step 3: the export keeps the last row.\n')
+    return { ...manifest('repair:backend', ['src/export.ts'], 'amended'), notAddressed: [] }
+  }
+  await test('PLAN-GUARD 3: in the extra round plan.md goes back, the amendment in decisiones.md is committed with the repair, and the spec directory is not "outside the scope"', async () => {
+    const cwd = ciRepo()
+    putFile(cwd, 'review.json', JSON.stringify([EXT_MUST]))
+    const r = await runScript('sdlc-feature.js', { cwd, args: extArgs({ findingsFile: 'review.json' }), onAgent: EXT_AGENTS(cwd, { 'repair:backend': amend(cwd) }) })
+    noStop(r)
+    const x = extOf(r)
+    assert.ok(x.outcome === 'closed' && x.round.planEdit === 'reverted', JSON.stringify(x.round) + ' ' + x.outcome)
+    assert.ok(!fs.readFileSync(path.join(cwd, SPEC, 'plan.md'), 'utf8').includes('REWRITTEN'), 'plan.md keeps the repair\'s edit')
+    const rc = repairCommits(r)
+    assert.strictEqual(rc.length, 1, JSON.stringify(r.result.verification.commits))
+    const files = filesIn(cwd, rc[0].commit)
+    assert.ok(files.includes(`${SPEC}/decisiones.md`) && !files.includes(`${SPEC}/plan.md`), `the repair commit holds ${files}`)
+    assert.strictEqual(x.decision.outsideScopeFiles, 0, JSON.stringify(x.decision))
+    assert.ok(!gates(r).includes('external.outOfScope') && !gates(r).includes('plan.edited'), JSON.stringify(gates(r)))
+    const p = byLabel(r, 'repair:backend').prompt
+    assert.ok(/PLAN AND SPEC ARE READ-ONLY IN A REPAIR/.test(p) && p.includes(`${SPEC}/decisiones.md`), 'the extra round\'s builder is not pointed to decisiones.md')
+  })
+
+  await test('DOC-PATHS: a document under args.externalRound.docPaths is inside the extra round; without it, or for the approved contract (spec.md), the outOfScope gate stays', async () => {
+    const docWrite = (cwd, rel) => () => {
+      writeIn(cwd, 'src/export.ts', 'export const csv = "repaired"' + NL)
+      fs.mkdirSync(path.dirname(path.join(cwd, rel)), { recursive: true }); fs.appendFileSync(path.join(cwd, rel), '\nrepaired citation\n')
+      return { ...manifest('repair:backend', ['src/export.ts'], 'fixed the citation'), notAddressed: [] }
+    }
+    const one = async (ext, rel) => {
+      const cwd = ciRepo()
+      putFile(cwd, 'review.json', JSON.stringify([EXT_MUST]))
+      putFile(cwd, 'docs/citations.md', 'a citation\n')
+      return runScript('sdlc-feature.js', { cwd, args: extArgs({ findingsFile: 'review.json', ...ext }), onAgent: EXT_AGENTS(cwd, { 'repair:backend': docWrite(cwd, rel) }) })
+    }
+    const inside = await one({ docPaths: ['docs'] }, 'docs/citations.md')
+    noStop(inside)
+    assert.deepStrictEqual(extOf(inside).docPaths, ['docs/'])
+    assert.ok(extOf(inside).decision.outsideScopeFiles === 0 && !gates(inside).includes('external.outOfScope'), JSON.stringify(extOf(inside).decision) + JSON.stringify(gates(inside)))
+    assert.ok(/DOCUMENT FINDINGS ARE YOURS TO FIX/.test(byLabel(inside, 'repair:backend').prompt) && byLabel(inside, 'repair:backend').prompt.includes('docs/'), 'the builder is not told which documents it may change')
+    const without = await one({}, 'docs/citations.md')
+    assert.ok(extOf(without).decision.outsideScopeFiles >= 1 && gates(without).includes('external.outOfScope'), JSON.stringify(extOf(without).decision))
+    const contract = await one({ docPaths: ['specs'] }, `${SPEC}/spec.md`)
+    assert.ok(gates(contract).includes('external.outOfScope'), 'a spec.md edit was taken as a document of the round: ' + JSON.stringify(extOf(contract).decision))
+    // Not a path: ignored with a log line, never widening anything.
+    const bad = await one({ docPaths: ['../outside', '.github', 7] }, 'docs/citations.md')
+    assert.deepStrictEqual(extOf(bad).docPaths, [], JSON.stringify(extOf(bad)))
+    assert.ok(gates(bad).includes('external.outOfScope'))
+  })
+
+  await test('IGNORED-FINDINGS-FILE: a findings file in a git-ignored directory does not stop the repair commit (git add refuses an exclude pathspec naming an ignored path)', async () => {
+    const cwd = ciRepo()
+    putFile(cwd, '.gitignore', 'reports/\n')
+    writeIn(cwd, 'reports/ronda-extra/review.json', JSON.stringify([EXT_MUST]))
+    const r = await runScript('sdlc-feature.js', { cwd, args: extArgs({ findingsFile: 'reports/ronda-extra/review.json' }), onAgent: EXT_AGENTS(cwd) })
+    noStop(r)
+    const x = extOf(r)
+    assert.ok(x.decision && x.decision.branch === 'repair-local' && x.outcome === 'closed', JSON.stringify(x.decision) + ' ' + x.outcome)
+    assert.strictEqual(repairCommits(r).length, 1, 'the repair was not committed: ' + JSON.stringify(r.result.verification.commits) + r.logs.filter(l => /stage commit/.test(l)).join(' | '))
+    assert.ok(r.result.verification.commits.some(c => c.stage === 'Readiness'), 'the Readiness commit was refused too: ' + r.logs.filter(l => /stage commit/.test(l)).join(' | '))
+    assert.ok(!r.logs.some(l => /stage commit after .* failed/.test(l)), r.logs.filter(l => /stage commit/.test(l)).join(' | '))
   })
 
   console.log(`\n${passed} passed, ${failures.length} failed`)
