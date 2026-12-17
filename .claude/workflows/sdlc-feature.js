@@ -5729,9 +5729,18 @@ for (const it of input.items) {
     out[it.name] = { state: sha(fs.readFileSync(it.path)) === it.sha ? 'reverted' : 'unrestorable', saved }
   } catch (e) { out[it.name] = { state: 'unrestorable', saved } }
 }
-// Did the builders record a decision? Only git can say: the file is dirty (or new) before the repair is committed.
+// Did the builders record a decision? The file against its blob in HEAD, byte for byte. Never git status or diff: they
+// run the repository's clean filters, and a filter a builder planted is code (a CRLF checkout of an LF blob reads as changed).
 out.decisionsChanged = null
-if (CFG.root && CFG.decisionsRel) { try { out.decisionsChanged = git(['status', '--porcelain', '--', CFG.decisionsRel]).toString().trim().length > 0 } catch (e) { out.decisionsChanged = null } }
+if (CFG.root && CFG.decisionsRel) {
+  try {
+    let now = null
+    try { now = fs.readFileSync(path.join(CFG.root, CFG.decisionsRel)) } catch (e) { now = null }
+    let head = null
+    try { head = git(['cat-file', 'blob', 'HEAD:' + CFG.decisionsRel]) } catch (e) { head = null }
+    out.decisionsChanged = !!now && (!head || Buffer.compare(now, head) !== 0)
+  } catch (e) { out.decisionsChanged = null }
+}
 return out`, TIERS.transcribe.model)
     const edits = []
     for (const it of items) {
