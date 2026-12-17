@@ -667,6 +667,39 @@ named it, and the extra round then could not start. So:
 - `spec.md` is not guarded by this (a resume of an approved run has
   `acceptSpecChange` for it).
 
+### Security findings that a label would leave out of the repair loop (`args.securityBlocks`, opt-in)
+
+The loop repairs a finding by its severity word (Must Fix, Critical, Blocker,
+High) or its subject (a surviving mutant, a plan step not done). The basis a lens
+gives (`blockingBasis`) only ever demoted a finding (`new-case`). On Hay Mesa HU 8
+the security lens found, in the first Review, both defects that later made
+Readiness say no-go (a repeated migration step copying one business's data to
+another: `invariant`, labelled Medium; a fallback name written by one business
+shown to another: `listed-case`, labelled Low), their refuters confirmed them, and
+neither reached a repair round because neither was labelled Must Fix. They were
+not found late: they were found early and not taken.
+
+With `"securityBlocks": true` a confirmed finding blocks, and is repaired and
+re-verified like any other, whatever its label, when its basis is `security` or
+`invariant` (any lens), or when it comes from the security lens and its basis is
+`listed-case`, `regression`, `data`, `money` or `production`. A Nit or an
+Informational finding never does; a finding with no basis or a `new-case` one is
+unchanged. It is the same predicate the verdict uses, so a security finding left
+open is a defect No-Go at Readiness, not a Should Fix. Default off; without it
+nothing changes. It must be a boolean (`"true"` is ignored).
+
+**What this does not do, and the contract for a caller that wants more.** The
+workflow runs its own lenses before the repair loop; a caller's team review or
+boundary prober (Hay Mesa: `correr-hu.mjs revisar` and `probar`) runs after the
+workflow ends, so its findings can only enter through `externalRound`, as one
+extra round. Running a caller command inside the cycle would need the CI
+command's launcher generalised to a second command (its own start record, nonce
+and resume rules), which this change does not do. A caller can get the same
+effect without it: run the review and the prober once the workflow has stopped,
+write one findings file, and resume with `externalRound.findingsFile` (and
+`docPaths` for the specs); with `securityBlocks` the findings the workflow's own
+lenses raise are already repaired in the 2 rounds.
+
 ### Before you trust an unattended run
 
 ```bash

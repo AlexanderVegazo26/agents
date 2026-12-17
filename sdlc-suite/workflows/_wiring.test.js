@@ -8056,7 +8056,7 @@ async function main() {
 
   // ------------------------------------------------ Hay Mesa "PR al 100": the plan is not edited by a repair, the extra round
   // repairs documents, a findings file in an ignored directory does not stop the commit, and security findings can block by basis
-  console.log('\nA repair never edits plan.md; the extra round repairs documents')
+  console.log('\nA repair never edits plan.md; the extra round repairs documents; security findings block by basis (opt-in)')
 
   const planOf = cwd => path.join(runDirs(cwd)[0], 'handoff', 'plan.md')
   const planRepairs = (cwd, onRepair) => featureAgents({
@@ -8170,6 +8170,39 @@ async function main() {
     assert.strictEqual(repairCommits(r).length, 1, 'the repair was not committed: ' + JSON.stringify(r.result.verification.commits) + r.logs.filter(l => /stage commit/.test(l)).join(' | '))
     assert.ok(r.result.verification.commits.some(c => c.stage === 'Readiness'), 'the Readiness commit was refused too: ' + r.logs.filter(l => /stage commit/.test(l)).join(' | '))
     assert.ok(!r.logs.some(l => /stage commit after .* failed/.test(l)), r.logs.filter(l => /stage commit/.test(l)).join(' | '))
+  })
+
+  const secFinding = { evidence: 'src/export.ts:12', file: 'src/export.ts' }
+  const secRun = (tag, lens, finding, args = {}) => runScript('sdlc-feature.js', {
+    cwd: tmpdir(`secblocks-${tag}`), args: { initiative: 'add a CSV export', policy: POLICY_JSON, ...args },
+    onAgent: featureAgents({
+      ...repairBase,
+      'verify:qa': { verdict: 'clean', findings: [] },
+      [`verify:${lens}`]: { verdict: 'x', findings: [{ ...secFinding, ...finding }] },
+      [`refute:${lens}`]: { refuted: false, reasoning: 'reproduced' },
+      [`reverify:${lens}`]: { verdict: 'fixed', findings: [] },
+    }),
+  })
+  await test('SECURITY-BLOCKS: with args.securityBlocks a confirmed security or invariant finding is repaired whatever its label says (HU 8: Medium invariant, Low listed-case); a Nit, a basis-less one and the default are unchanged', async () => {
+    const medium = { severity: 'Medium', summary: 'R1 repeated copies one business\'s data to another', blockingBasis: 'invariant' }
+    const off = await secRun('off', 'security', medium)
+    assert.ok(!repaired(off) && off.result.repairRounds.outcome === 'not-needed', 'the default changed: ' + JSON.stringify(off.result.repairRounds))
+    const on = await secRun('on', 'security', medium, { securityBlocks: true })
+    assert.ok(repaired(on) && on.result.repairRounds.outcome === 'closed' && on.calls.some(c => c.label === 'reverify:security'), JSON.stringify(on.result.repairRounds))
+    const low = await secRun('low', 'security', { severity: 'Low', summary: 'a fallback name written by another business is shown', blockingBasis: 'listed-case' }, { securityBlocks: true })
+    assert.ok(repaired(low), 'a Low security finding that breaks a listed criterion was not repaired')
+    const other = await secRun('review', 'review', { severity: 'Should Fix', summary: 'tenant filter missing on the export', blockingBasis: 'invariant' }, { securityBlocks: true })
+    assert.ok(repaired(other), 'an invariant finding from another lens was not repaired')
+    for (const [what, lens, finding, args] of [
+      ['a Nit', 'security', { severity: 'Nit', summary: 'rename a variable', blockingBasis: 'security' }, { securityBlocks: true }],
+      ['a security finding with no basis', 'security', { severity: 'Medium', summary: 'hardening idea' }, { securityBlocks: true }],
+      ['a new-case security finding', 'security', { severity: 'Low', summary: 'odd phrasing misread', blockingBasis: 'new-case' }, { securityBlocks: true }],
+      ['a listed-case finding of a lens that is not security', 'review', { severity: 'Should Fix', summary: 'label wording', blockingBasis: 'listed-case' }, { securityBlocks: true }],
+      ['the option given as a string', 'security', medium, { securityBlocks: 'true' }],
+    ]) {
+      const r = await secRun(what.replace(/\W+/g, '-'), lens, finding, args)
+      assert.ok(!repaired(r), `${what} was repaired: ${JSON.stringify(r.result.repairRounds)}`)
+    }
   })
 
   console.log(`\n${passed} passed, ${failures.length} failed`)

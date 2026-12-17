@@ -4186,7 +4186,23 @@ const INVARIANT_TABLE_SUBJECT_RE = new RegExp(`${SUBJECT_LEAD}${INVARIANT_TABLE_
 // A re-verifier's report that a repair widened the approved scope: it blocks an external round whatever its severity.
 const SCOPE_WIDENED_RE = /^[^a-z]*scope[ -]*widen/i
 function blocksByItself(f) {
-  return (BLOCKING_RE.test(String(f.severity || '')) || BLOCKING_SUBJECT_RE.test(String(f.summary || ''))) && !demotedByBasis(f)
+  return (BLOCKING_RE.test(String(f.severity || '')) || BLOCKING_SUBJECT_RE.test(String(f.summary || '')) || blocksBySecurity(f)) && !demotedByBasis(f)
+}
+// SECURITY FINDINGS THE LABEL WOULD LEAVE OUT (opt-in, args.securityBlocks: true). The repair loop takes a finding by its
+// severity word and its subject; the basis a lens gives (BASIS_RULE) only ever DEMOTED one. On Hay Mesa HU 8 the security
+// lens found both defects that later made Readiness say no-go — a repeated migration step copying one business's data to
+// another (invariant, tenant isolation, labelled Medium) and a fallback name written by one business shown to another
+// (a listed criterion, labelled Low) — in the first Review, confirmed by their refuters, and neither reached a repair round,
+// because neither was labelled Must Fix; Readiness found them again when no round was left. With the option on, a finding
+// whose confirmed basis is security or invariant, or one from the security lens whose basis is a listed criterion, a
+// regression, data, money or production, blocks and is repaired whatever its label says. A Nit never does, and a finding
+// with no basis, or a new-case one, is unchanged. Off (the default), nothing changes.
+const SECURITY_BLOCKS = !!(args && typeof args === 'object' && args.securityBlocks === true)
+const SECURITY_BASES = ['security', 'invariant']
+const SECURITY_LENS_BASES = ['listed-case', 'regression', 'data', 'money', 'production']
+function blocksBySecurity(f) {
+  if (!SECURITY_BLOCKS || !f || /^[^a-z]*(?:nit(?:pick)?|info(?:rmational)?)\b/i.test(String(f.severity || ''))) return false
+  return SECURITY_BASES.includes(f.blockingBasis) || (f.lens === 'security' && SECURITY_LENS_BASES.includes(f.blockingBasis))
 }
 // A finding that makes a criterion forbidding an outcome come true (a "never" / "must not" criterion: FORBID_CRITERIA,
 // the same ids forbidRule hands to the lenses) is never a new case, whatever input triggers it: it blocks when its
