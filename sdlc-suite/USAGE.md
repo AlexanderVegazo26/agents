@@ -615,6 +615,115 @@ adds ONE separate round, with its own cap, without a new plan:
   `Repair X-<hash>` and `Re-verify X-<hash>`), and Readiness is assessed again. A
   run takes one extra round: resuming with other findings is the gate
   `external.spent`; the same findings replay the recorded round.
+- **`docPaths`** — up to 8 repository-relative directories (`["specs"]`), for a
+  finding whose fix lives in a document: a stale citation, a section that no
+  longer matches the code, a record of debt or of a decision. A file under one of
+  them, and under the run's `specDir` (always), is repaired like code and is not
+  `external.outOfScope`; the builders are told which documents they may change.
+  Only documents count (`.md`, `.txt`): a script or a JSON file under a document
+  directory is code and stays `external.outOfScope`. Never a file named
+  `spec.md`, `plan.md`, `intent.md`, `design.md` or `mock.html`, at any depth
+  (the approved contract, this feature's or another's: see the next section),
+  and never a path the deny list refuses (hidden directories, CI, hooks,
+  manifests), whatever `docPaths` says.
+  Without `docPaths` only the spec directory's own documents count. Before this,
+  a repair that edited any document no build manifest named raised
+  `external.outOfScope`, so a review whose blockers were all in `specs/` could
+  not be repaired by the round. The workflow does not decide which findings are
+  documentation: a caller that used to keep spec-only blockers out of the
+  findings file (Hay Mesa's `ronda-extra.mjs`, `soloSpecs`) now puts them in it.
+- **A findings file may sit in a git-ignored directory.** The stage commits leave
+  the findings file out; naming an ignored path in the exclusion made `git add`
+  stop ("The following paths are ignored by one of your .gitignore files") with
+  nothing committed, so the repair stayed uncommitted
+  (`repair-uncommitted`) and so did the Readiness commit. A path git ignores is
+  now not named in the exclusion (it is never added anyway).
+
+### A repair never edits `plan.md` or `spec.md` (every repair round, the extra round and the CI repair)
+
+`plan.md` and `spec.md` are the approved contract, and a resume builds only from
+the plan the Plan stage recorded: "A changed plan.md is not accepted on a
+resume". On Hay Mesa HU 8 Repair 1 amended `plan.md` to settle a finding that
+named it, and the extra round then could not start. So:
+
+- The repair builders are told `plan.md` and `spec.md` are read-only in a repair.
+  A finding that the plan says something the change contradicts, that a step
+  cannot be done as written or that it is stale is settled as a **plan
+  amendment**: a section headed "Plan amendment" (or "Enmienda al plan") in
+  `<specDir>/decisiones.md` (the file the deciding agents already write their
+  decisions to), naming the plan section it supersedes, what holds now and why.
+  An amendment that drops or weakens an acceptance criterion is not the
+  builder's to make (`notAddressed`).
+- The re-verifying lenses are told an amendment closes such a finding when the
+  code, the tests and the amendment agree, even though `plan.md` still carries
+  the old words, and that an amendment that weakens a criterion is a finding.
+- **Enforced in code**, not only asked: after a repair's builders run (a repair
+  round, the extra round, the CI repair) and before anything is committed,
+  `plan.md` and, in an approved run (`approvedPlan`), `spec.md` are hashed. A
+  file that no longer matches the hash the Plan stage recorded is
+  1. **saved** first, to `<run dir>/plan-edit-<label>.md` (`spec-edit-<label>.md`),
+     so the builder's text is not lost;
+  2. **put back byte for byte from git**: the blob of the file in one of its last
+     40 commits whose sha256 equals the recorded hash (a CRLF checkout of an LF
+     blob counts), else the text the run holds when it hashes to the recorded
+     hash. The text is relayed only in a second call, for a file git could not
+     restore. Nothing is written that is not the recorded file, so a plan of any
+     size (the old 64 KB render limit does not apply) and a CRLF plan restore
+     exactly. The round records `planEdit: "reverted"` and `contractEdits[]`
+     (`file`, `outcome`, `saved`, `decisionsChanged`) in `repairRounds.rounds[]`,
+     in `repairRounds.external.round` for the extra round, and in `ci` for the CI
+     repair;
+  3. **left out of every commit of the run when it cannot be restored**: the
+     edit stays on disk, the round records `"unrestorable"`, the file is excluded
+     from that repair's commit and from every later one (the next round's specs
+     commit, the CI repair, Readiness), so the next resume is not stopped by a
+     committed edit, and the existing gate `plan.edited` (`spec.edited` for
+     `spec.md`) is raised, also after a CI repair and when a resume replays the
+     round.
+  If the guard's bridge step itself returned nothing, the round records
+  `"unchecked"`: no edit is claimed and no gate is raised (the plan hash is still
+  re-checked after the re-verification), and `humanDecisionRequired` says the
+  guard did not run.
+  A repair that wanted the edit must also have written the amendment. Every
+  reverted or unrestorable edit adds a line to `humanDecisionRequired` with the
+  saved copy's path, and says so when `decisiones.md` did not change (what the
+  builder wanted is then recorded only in the saved copy). Changed means its
+  bytes differ from `HEAD`'s, ignoring line endings (a CRLF checkout of an LF
+  blob is not a change); another builder's unrelated edit of it counts.
+
+### Security findings that a label would leave out of the repair loop (`args.securityBlocks`, opt-in)
+
+The loop repairs a finding by its severity word (Must Fix, Critical, Blocker,
+High) or its subject (a surviving mutant, a plan step not done). The basis a lens
+gives (`blockingBasis`) only ever demoted a finding (`new-case`). On Hay Mesa HU 8
+the security lens found, in the first Review, both defects that later made
+Readiness say no-go (a repeated migration step copying one business's data to
+another: `invariant`, labelled Medium; a fallback name written by one business
+shown to another: `listed-case`, labelled Low), their refuters confirmed them, and
+neither reached a repair round because neither was labelled Must Fix. They were
+not found late: they were found early and not taken.
+
+With `"securityBlocks": true` a confirmed finding blocks, and is repaired and
+re-verified like any other, whatever its label, when its basis is `security` or
+`invariant` (any lens), or when it comes from the security lens and its basis is
+`listed-case`, `regression`, `data`, `money` or `production`. The basis is the
+lens's own claim: the refuter confirms the finding, not the basis. A Nit or an
+Informational finding never does; a finding with no basis or a `new-case` one is
+unchanged. It is the same predicate the verdict uses, so a security finding left
+open is a defect No-Go at Readiness, not a Should Fix. Default off; without it
+nothing changes. It must be a boolean (`"true"` is ignored, with a log line).
+
+**What this does not do, and the contract for a caller that wants more.** The
+workflow runs its own lenses before the repair loop; a caller's team review or
+boundary prober (Hay Mesa: `correr-hu.mjs revisar` and `probar`) runs after the
+workflow ends, so its findings can only enter through `externalRound`, as one
+extra round. Running a caller command inside the cycle would need the CI
+command's launcher generalised to a second command (its own start record, nonce
+and resume rules), which this change does not do. A caller can get the same
+effect without it: run the review and the prober once the workflow has stopped,
+write one findings file, and resume with `externalRound.findingsFile` (and
+`docPaths` for the specs); with `securityBlocks` the findings the workflow's own
+lenses raise are already repaired in the 2 rounds.
 
 ### Before you trust an unattended run
 

@@ -8054,6 +8054,346 @@ async function main() {
     assert.ok(rows.some(x => x.basisDisputed === true), JSON.stringify(rows))
   })
 
+  // ------------------------------------------------ Hay Mesa "PR al 100": the plan is not edited by a repair, the extra round
+  // repairs documents, a findings file in an ignored directory does not stop the commit, and security findings can block by basis
+  console.log('\nA repair never edits plan.md; the extra round repairs documents; security findings block by basis (opt-in)')
+
+  const planOf = cwd => path.join(runDirs(cwd)[0], 'handoff', 'plan.md')
+  const planRepairs = (cwd, onRepair) => featureAgents({
+    ...repairBase,
+    'reverify:qa': { verdict: 'fixed', findings: [] },
+    'repair:backend': () => { onRepair(); return { ...manifest('repair:backend', ['src/export.ts'], 'amended the plan'), notAddressed: [] } },
+  })
+
+  await test('PLAN-GUARD 1: a repair that edits plan.md gets the approved text put back before it is committed — the round says so, no plan.edited gate, and the brief points to the amendment record', async () => {
+    const cwd = tmpdir('plan-guard-revert')
+    let original = null
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'add a CSV export', policy: POLICY_JSON },
+      onAgent: planRepairs(cwd, () => { original = fs.readFileSync(planOf(cwd), 'utf8'); fs.appendFileSync(planOf(cwd), '\n\nSTEP 3 REWRITTEN by the repair.\n') }),
+    })
+    assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+    assert.ok(original && !original.includes('REWRITTEN'), 'the repair did not run')
+    assert.strictEqual(fs.readFileSync(planOf(cwd), 'utf8'), original, 'the approved plan.md was not put back')
+    assert.strictEqual(r.result.repairRounds.rounds[0].planEdit, 'reverted', JSON.stringify(r.result.repairRounds.rounds[0]))
+    assert.ok(!r.result.blockedGates.some(g => g.gate === 'plan.edited'), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+    // The builder's edit is not lost: a copy sits in the run directory, the round names it, and a person is told.
+    const savedCopy = path.join(runDirs(cwd)[0], 'plan-edit-Repair-1.md')
+    assert.ok(fs.existsSync(savedCopy) && fs.readFileSync(savedCopy, 'utf8').includes('STEP 3 REWRITTEN'), 'the reverted edit was not saved')
+    assert.strictEqual(r.result.repairRounds.rounds[0].contractEdits[0].saved, 'plan-edit-Repair-1.md', JSON.stringify(r.result.repairRounds.rounds[0]))
+    // No git here, so the text the run holds is the only source: the guard asks twice (first without the text).
+    assert.strictEqual(r.calls.filter(c => c.label === 'bridge:contract-restore').length, 2, 'the text was not relayed in a second call')
+    assert.ok(r.result.humanDecisionRequired.some(l => /edited plan\.md/.test(l) && l.includes('plan-edit-Repair-1.md')), JSON.stringify(r.result.humanDecisionRequired))
+    const rep = r.calls.find(c => c.label === 'repair:backend').prompt
+    assert.ok(/PLAN AND SPEC ARE READ-ONLY IN A REPAIR/.test(rep) && /Plan amendment/.test(rep) && /puts the approved text back/.test(rep), 'the builder is not told plan.md is read-only')
+    const re = r.calls.find(c => c.label === 'reverify:qa').prompt
+    assert.ok(/PLAN AMENDMENTS\. A repair never edits plan\.md or spec\.md/.test(re) && /does not drop or weaken an acceptance criterion/.test(re), 'the re-verifier is not told how an amendment closes a finding')
+  })
+
+  await test('PLAN-GUARD 2: when the approved text cannot be put back exactly, the edit stays, the round says "unrestorable" and plan.edited is gated — the file is never overwritten with text that is not the recorded one', async () => {
+    const cwd = tmpdir('plan-guard-unrestorable')
+    let written = null
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'add a CSV export', policy: POLICY_JSON },
+      onAgent: (() => {
+        const base = planRepairs(cwd, () => { fs.appendFileSync(planOf(cwd), '\n\nSTEP 3 REWRITTEN by the repair.\n'); written = fs.readFileSync(planOf(cwd), 'utf8') })
+        // The architect writes the file itself with bytes its reply does not repeat, so the text the run holds is not the recorded file.
+        return (prompt, opts) => {
+          if (opts.label === 'architecture') {
+            const text = planFor(prompt)
+            fs.mkdirSync(path.dirname(planOf(cwd)), { recursive: true })
+            fs.writeFileSync(planOf(cwd), `${text}\n\n<!-- the architect's own file -->\n`)
+            return text
+          }
+          return base(prompt, opts)
+        }
+      })(),
+    })
+    assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+    assert.strictEqual(r.result.repairRounds.rounds[0].planEdit, 'unrestorable', JSON.stringify(r.result.repairRounds.rounds[0]))
+    assert.strictEqual(fs.readFileSync(planOf(cwd), 'utf8'), written, 'the guard overwrote plan.md with text that is not the recorded file')
+    assert.ok(r.result.blockedGates.some(g => g.gate === 'plan.edited'), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+  })
+
+  const amend = cwd => () => {
+    writeIn(cwd, 'src/export.ts', 'export const csv = "repaired"' + NL)
+    fs.appendFileSync(path.join(cwd, SPEC, 'plan.md'), '\n\nSTEP 3 REWRITTEN by the extra round.\n')
+    writeIn(cwd, `${SPEC}/decisiones.md`, '## Plan amendment — step 3\n\nSupersedes plan step 3: the export keeps the last row.\n')
+    return { ...manifest('repair:backend', ['src/export.ts'], 'amended'), notAddressed: [] }
+  }
+  await test('PLAN-GUARD 3: in the extra round plan.md goes back, the amendment in decisiones.md is committed with the repair, and the spec directory is not "outside the scope"', async () => {
+    const cwd = ciRepo()
+    putFile(cwd, 'review.json', JSON.stringify([EXT_MUST]))
+    const r = await runScript('sdlc-feature.js', { cwd, args: extArgs({ findingsFile: 'review.json' }), onAgent: EXT_AGENTS(cwd, { 'repair:backend': amend(cwd) }) })
+    noStop(r)
+    const x = extOf(r)
+    assert.ok(x.outcome === 'closed' && x.round.planEdit === 'reverted', JSON.stringify(x.round) + ' ' + x.outcome)
+    assert.ok(!fs.readFileSync(path.join(cwd, SPEC, 'plan.md'), 'utf8').includes('REWRITTEN'), 'plan.md keeps the repair\'s edit')
+    const rc = repairCommits(r)
+    assert.strictEqual(rc.length, 1, JSON.stringify(r.result.verification.commits))
+    const files = filesIn(cwd, rc[0].commit)
+    assert.ok(files.includes(`${SPEC}/decisiones.md`) && !files.includes(`${SPEC}/plan.md`), `the repair commit holds ${files}`)
+    assert.strictEqual(x.decision.outsideScopeFiles, 0, JSON.stringify(x.decision))
+    assert.ok(!gates(r).includes('external.outOfScope') && !gates(r).includes('plan.edited'), JSON.stringify(gates(r)))
+    const p = byLabel(r, 'repair:backend').prompt
+    assert.ok(/PLAN AND SPEC ARE READ-ONLY IN A REPAIR/.test(p) && p.includes(`${SPEC}/decisiones.md`), 'the extra round\'s builder is not pointed to decisiones.md')
+  })
+
+  await test('DOC-PATHS: a document under args.externalRound.docPaths is inside the extra round; without it, or for the approved contract (spec.md), the outOfScope gate stays', async () => {
+    const docWrite = (cwd, rel) => () => {
+      writeIn(cwd, 'src/export.ts', 'export const csv = "repaired"' + NL)
+      fs.mkdirSync(path.dirname(path.join(cwd, rel)), { recursive: true }); fs.appendFileSync(path.join(cwd, rel), '\nrepaired citation\n')
+      return { ...manifest('repair:backend', ['src/export.ts'], 'fixed the citation'), notAddressed: [] }
+    }
+    const one = async (ext, rel) => {
+      const cwd = ciRepo()
+      putFile(cwd, 'review.json', JSON.stringify([EXT_MUST]))
+      putFile(cwd, 'docs/citations.md', 'a citation\n')
+      return runScript('sdlc-feature.js', { cwd, args: extArgs({ findingsFile: 'review.json', ...ext }), onAgent: EXT_AGENTS(cwd, { 'repair:backend': docWrite(cwd, rel) }) })
+    }
+    const inside = await one({ docPaths: ['docs'] }, 'docs/citations.md')
+    noStop(inside)
+    assert.deepStrictEqual(extOf(inside).docPaths, ['docs/'])
+    assert.ok(extOf(inside).decision.outsideScopeFiles === 0 && !gates(inside).includes('external.outOfScope'), JSON.stringify(extOf(inside).decision) + JSON.stringify(gates(inside)))
+    assert.ok(/DOCUMENT FINDINGS ARE YOURS TO FIX/.test(byLabel(inside, 'repair:backend').prompt) && byLabel(inside, 'repair:backend').prompt.includes('docs/'), 'the builder is not told which documents it may change')
+    const without = await one({}, 'docs/citations.md')
+    assert.ok(extOf(without).decision.outsideScopeFiles >= 1 && gates(without).includes('external.outOfScope'), JSON.stringify(extOf(without).decision))
+    const contract = await one({ docPaths: ['specs'] }, `${SPEC}/spec.md`)
+    assert.ok(gates(contract).includes('external.outOfScope'), 'a spec.md edit was taken as a document of the round: ' + JSON.stringify(extOf(contract).decision))
+    // Not a path: ignored with a log line, never widening anything.
+    // The contract is by name at any depth, and only documents count: another feature's spec.md and a script are not documents.
+    const other = await one({ docPaths: ['specs'] }, 'specs/features/OTHER/spec.md')
+    assert.ok(gates(other).includes('external.outOfScope'), 'another feature\'s spec.md was taken as a document: ' + JSON.stringify(extOf(other).decision))
+    for (const rel of ['specs/tools/check.mjs', 'specs/data/cases.json', 'specs/features/OTHER/Spec.MD']) {
+      const code = await one({ docPaths: ['specs'] }, rel)
+      assert.ok(gates(code).includes('external.outOfScope'), `${rel} was taken as a document: ` + JSON.stringify(extOf(code).decision))
+    }
+    const notes = await one({ docPaths: ['specs'] }, 'specs/notes/citations.md')
+    noStop(notes)
+    assert.ok(extOf(notes).decision.outsideScopeFiles === 0 && !gates(notes).includes('external.outOfScope'), JSON.stringify(extOf(notes).decision))
+    const bad = await one({ docPaths: ['../outside', '.github', 7] }, 'docs/citations.md')
+    assert.deepStrictEqual(extOf(bad).docPaths, [], JSON.stringify(extOf(bad)))
+    assert.ok(gates(bad).includes('external.outOfScope'))
+  })
+
+  await test('IGNORED-FINDINGS-FILE: a findings file in a git-ignored directory does not stop the repair commit (git add refuses an exclude pathspec naming an ignored path)', async () => {
+    const cwd = ciRepo()
+    putFile(cwd, '.gitignore', 'reports/\n')
+    writeIn(cwd, 'reports/ronda-extra/review.json', JSON.stringify([EXT_MUST]))
+    const r = await runScript('sdlc-feature.js', { cwd, args: extArgs({ findingsFile: 'reports/ronda-extra/review.json' }), onAgent: EXT_AGENTS(cwd) })
+    noStop(r)
+    const x = extOf(r)
+    assert.ok(x.decision && x.decision.branch === 'repair-local' && x.outcome === 'closed', JSON.stringify(x.decision) + ' ' + x.outcome)
+    assert.strictEqual(repairCommits(r).length, 1, 'the repair was not committed: ' + JSON.stringify(r.result.verification.commits) + r.logs.filter(l => /stage commit/.test(l)).join(' | '))
+    assert.ok(r.result.verification.commits.some(c => c.stage === 'Readiness'), 'the Readiness commit was refused too: ' + r.logs.filter(l => /stage commit/.test(l)).join(' | '))
+    assert.ok(!r.logs.some(l => /stage commit after .* failed/.test(l)), r.logs.filter(l => /stage commit/.test(l)).join(' | '))
+  })
+
+  const secFinding = { evidence: 'src/export.ts:12', file: 'src/export.ts' }
+  const secRun = (tag, lens, finding, args = {}) => runScript('sdlc-feature.js', {
+    cwd: tmpdir(`secblocks-${tag}`), args: { initiative: 'add a CSV export', policy: POLICY_JSON, ...args },
+    onAgent: featureAgents({
+      ...repairBase,
+      'verify:qa': { verdict: 'clean', findings: [] },
+      [`verify:${lens}`]: { verdict: 'x', findings: [{ ...secFinding, ...finding }] },
+      [`refute:${lens}`]: { refuted: false, reasoning: 'reproduced' },
+      [`reverify:${lens}`]: { verdict: 'fixed', findings: [] },
+    }),
+  })
+  await test('SECURITY-BLOCKS: with args.securityBlocks a confirmed security or invariant finding is repaired whatever its label says (HU 8: Medium invariant, Low listed-case); a Nit, a basis-less one and the default are unchanged', async () => {
+    const medium = { severity: 'Medium', summary: 'R1 repeated copies one business\'s data to another', blockingBasis: 'invariant' }
+    const off = await secRun('off', 'security', medium)
+    assert.ok(!repaired(off) && off.result.repairRounds.outcome === 'not-needed', 'the default changed: ' + JSON.stringify(off.result.repairRounds))
+    const on = await secRun('on', 'security', medium, { securityBlocks: true })
+    assert.ok(repaired(on) && on.result.repairRounds.outcome === 'closed' && on.calls.some(c => c.label === 'reverify:security'), JSON.stringify(on.result.repairRounds))
+    const low = await secRun('low', 'security', { severity: 'Low', summary: 'a fallback name written by another business is shown', blockingBasis: 'listed-case' }, { securityBlocks: true })
+    assert.ok(repaired(low), 'a Low security finding that breaks a listed criterion was not repaired')
+    const other = await secRun('review', 'review', { severity: 'Should Fix', summary: 'tenant filter missing on the export', blockingBasis: 'invariant' }, { securityBlocks: true })
+    assert.ok(repaired(other), 'an invariant finding from another lens was not repaired')
+    for (const [what, lens, finding, args] of [
+      ['a Nit', 'security', { severity: 'Nit', summary: 'rename a variable', blockingBasis: 'security' }, { securityBlocks: true }],
+      ['a security finding with no basis', 'security', { severity: 'Medium', summary: 'hardening idea' }, { securityBlocks: true }],
+      ['a new-case security finding', 'security', { severity: 'Low', summary: 'odd phrasing misread', blockingBasis: 'new-case' }, { securityBlocks: true }],
+      ['a listed-case finding of a lens that is not security', 'review', { severity: 'Should Fix', summary: 'label wording', blockingBasis: 'listed-case' }, { securityBlocks: true }],
+      ['the option given as a string', 'security', medium, { securityBlocks: 'true' }],
+    ]) {
+      const r = await secRun(what.replace(/\W+/g, '-'), lens, finding, args)
+      assert.ok(!repaired(r), `${what} was repaired: ${JSON.stringify(r.result.repairRounds)}`)
+    }
+  })
+
+  // Approved runs (how Hay Mesa runs), a CRLF plan, spec.md, the CI repair
+  const approvedRepo = async (xform = x => x) => {
+    const { cwd, d } = gitSpecRepo()
+    await runScript('sdlc-feature.js', { cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC }, onAgent: featureAgents() })
+    gitIn(cwd, 'config', 'core.autocrlf', 'false')
+    for (const n of ['plan.md', 'spec.md']) fs.writeFileSync(path.join(d, n), xform(fs.readFileSync(path.join(d, n), 'utf8')))
+    gitIn(cwd, 'add', '-A')
+    gitIn(cwd, 'commit', '-q', '-m', 'approve plan')
+    return { cwd, d, approved: gitIn(cwd, 'rev-parse', 'HEAD').trim() }
+  }
+  const approvedRepair = (cwd, d, edit) => runScript('sdlc-feature.js', {
+    cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, approvedPlan: true },
+    onAgent: featureAgents({
+      ...repairBase,
+      'reverify:qa': { verdict: 'fixed', findings: [] },
+      'repair:backend': () => { edit(d); return { ...manifest('repair:backend', ['src/export.ts'], 'amended'), notAddressed: [] } },
+    }),
+  })
+  for (const [what, xform] of [['approvedPlan: true', x => x], ['approvedPlan: true with a CRLF plan.md and spec.md', x => x.replace(/\r?\n/g, '\r\n')]]) {
+    await test(`PLAN-GUARD 4 (${what}): plan.md and spec.md are put back BYTE FOR BYTE from git and neither edit is in a repair commit`, async () => {
+      const { cwd, d, approved } = await approvedRepo(xform)
+      const planBytes = fs.readFileSync(path.join(d, 'plan.md'))
+      const specBytes = fs.readFileSync(path.join(d, 'spec.md'))
+      const r = await approvedRepair(cwd, d, dir => { fs.appendFileSync(path.join(dir, 'plan.md'), '\nSTEP 3 REWRITTEN\n'); fs.appendFileSync(path.join(dir, 'spec.md'), '\nAC-9 added by the repair\n') })
+      assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+      assert.ok(repaired(r), 'the repair did not run: ' + JSON.stringify(r.result.repairRounds))
+      assert.ok(Buffer.compare(fs.readFileSync(path.join(d, 'plan.md')), planBytes) === 0, 'plan.md is not the approved bytes')
+      assert.ok(Buffer.compare(fs.readFileSync(path.join(d, 'spec.md')), specBytes) === 0, 'spec.md is not the approved bytes')
+      const rd = r.result.repairRounds.rounds[0]
+      assert.strictEqual(rd.planEdit, 'reverted', JSON.stringify(rd))
+      assert.deepStrictEqual(rd.contractEdits.map(e => [e.file, e.outcome]), [['plan.md', 'reverted'], ['spec.md', 'reverted']], JSON.stringify(rd))
+      assert.strictEqual(gitIn(cwd, 'diff', '--name-only', approved, 'HEAD', '--', `${SPEC}/plan.md`, `${SPEC}/spec.md`).trim(), '', 'a repair commit holds plan.md or spec.md')
+      assert.strictEqual(r.calls.filter(c => c.label === 'bridge:contract-restore').length, 1, 'git restored both files: the text must not be relayed in a second call')
+      assert.ok(!r.result.blockedGates.some(g => g.gate === 'plan.edited' || g.gate === 'spec.edited'), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+      for (const n of ['plan', 'spec']) assert.ok(runDirs(cwd).some(rd => fs.existsSync(path.join(rd, `${n}-edit-Repair-1.md`))), `no saved copy of the ${n} edit`)
+    })
+  }
+
+  await test('PLAN-GUARD 5: a CI repair that edits plan.md gets the approved text put back and the edit is not in the CI repair commit; its brief carries the amendment rule', async () => {
+    // An approved run, as Hay Mesa runs: plan.md is the person's committed file.
+    const { cwd } = await approvedRepo()
+    writeIn(cwd, 'ci-check.js', CI_SCRIPT)
+    gitIn(cwd, 'add', '-A')
+    gitIn(cwd, 'commit', '-q', '-m', 'ci script')
+    const planBefore = fs.readFileSync(path.join(cwd, SPEC, 'plan.md'))
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: ciArgs('1,0', { approvedPlan: true }),
+      onAgent: ciAgents(cwd, { 'ci-repair:backend': () => {
+        writeIn(cwd, 'src/export.ts', 'export const csv = "fixed for CI"\n')
+        fs.appendFileSync(path.join(cwd, SPEC, 'plan.md'), '\nSTEP 3 REWRITTEN by the CI repair\n')
+        return { ...manifest('ci-repair:backend', BACKEND_FILES), notAddressed: [] }
+      } }),
+    })
+    assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+    assert.ok(r.result.ci.branch === 'repair-local' && r.result.ci.repairCommit, JSON.stringify(r.result.ci))
+    assert.ok(Buffer.compare(fs.readFileSync(path.join(cwd, SPEC, 'plan.md')), planBefore) === 0, 'plan.md keeps the CI repair\'s edit')
+    assert.deepStrictEqual((r.result.ci.contractEdits || []).map(e => [e.file, e.outcome]), [['plan.md', 'reverted']], JSON.stringify(r.result.ci))
+    assert.ok(!filesIn(cwd, r.result.ci.repairCommit).includes(`${SPEC}/plan.md`), 'the CI repair commit holds plan.md: ' + filesIn(cwd, r.result.ci.repairCommit))
+    assert.ok(/PLAN AND SPEC ARE READ-ONLY IN A REPAIR/.test(byLabel(r, 'ci-repair:backend').prompt), 'the CI brief has no amendment rule')
+    assert.ok(r.result.humanDecisionRequired.some(l => /The CI repair edited plan\.md/.test(l)), JSON.stringify(r.result.humanDecisionRequired))
+    assert.ok(!r.result.blockedGates.some(g => g.gate === 'plan.edited'), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+  })
+
+  await test('SECURITY-BLOCKS: an open security finding is a no-go defect in readiness.technical with the option, and only a conditional one without it; Informational never blocks; a non-boolean option is logged', async () => {
+    const medium = { severity: 'Medium', summary: 'R1 repeated copies one business\'s data to another', blockingBasis: 'invariant' }
+    const stays = (tag, args) => runScript('sdlc-feature.js', {
+      cwd: tmpdir(`secblocks-open-${tag}`), args: { initiative: 'add a CSV export', policy: POLICY_JSON, ...args },
+      onAgent: featureAgents({
+        ...repairBase,
+        'verify:qa': { verdict: 'clean', findings: [] },
+        'verify:security': { verdict: 'x', findings: [{ ...secFinding, ...medium }] },
+        'refute:security': { refuted: false, reasoning: 'reproduced' },
+        'reverify:security': { verdict: 'still open', findings: [{ ...secFinding, ...medium }] },
+        readiness: { technical: { verdict: 'go', reasons: ['tests ran'] }, product: { verdict: 'go', reasons: ['criteria met'] }, report: 'ok' },
+      }),
+    })
+    const on = await stays('on', { securityBlocks: true })
+    const tOn = JSON.stringify(on.result.readiness.technical)
+    assert.ok(/confirmed blocking finding\(s\) still open after the repair loop/.test(tOn) && on.result.readiness.technical.defectVerdict === 'no-go', tOn)
+    const off = await stays('off', {})
+    const tOff = JSON.stringify(off.result.readiness.technical)
+    assert.ok(!/confirmed blocking finding\(s\) still open/.test(tOff) && off.result.readiness.technical.defectVerdict !== 'no-go', tOff)
+    const info = await secRun('info', 'security', { severity: 'Informational', summary: 'a note about tenants', blockingBasis: 'security' }, { securityBlocks: true })
+    assert.ok(!repaired(info), 'an Informational finding was repaired: ' + JSON.stringify(info.result.repairRounds))
+    const str = await secRun('str-log', 'security', medium, { securityBlocks: 'true' })
+    assert.ok(str.logs.some(l => /securityBlocks ignored/.test(l)), 'a non-boolean securityBlocks was ignored without a log line')
+  })
+
+  await test('PLAN-GUARD 6: a guard bridge that did not run is "unchecked" — no edit claimed, no spec.edited / plan.edited gate, a line for the person', async () => {
+    const { cwd, d } = await approvedRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, approvedPlan: true },
+      onAgent: featureAgents({ ...repairBase, 'reverify:qa': { verdict: 'fixed', findings: [] } }),
+      tamperBridge: (label, out) => (label === 'bridge:contract-restore' ? { ok: false, error: 'relay not written' } : out),
+    })
+    assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+    assert.ok(repaired(r), 'the repair did not run: ' + JSON.stringify(r.result.repairRounds))
+    assert.deepStrictEqual(r.result.repairRounds.rounds[0].contractEdits.map(e => [e.file, e.outcome]), [['plan.md', 'unchecked'], ['spec.md', 'unchecked']], JSON.stringify(r.result.repairRounds.rounds[0]))
+    assert.ok(!r.result.blockedGates.some(g => g.gate === 'spec.edited' || g.gate === 'plan.edited'), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+    assert.ok(r.result.humanDecisionRequired.some(l => /contract guard did not run/.test(l)), JSON.stringify(r.result.humanDecisionRequired))
+    assert.ok(!r.result.humanDecisionRequired.some(l => /edited (plan|spec)\.md/.test(l)), 'an edit was claimed: ' + JSON.stringify(r.result.humanDecisionRequired))
+  })
+
+  // An edit the guard cannot undo: the approved blob is older than the 40 commits it looks at (the builder committed 41
+  // revisions itself) and the architect wrote bytes its reply does not repeat, so the text the run holds is not the file.
+  const forceUnrestorable = cwd => () => {
+    const pf = path.join(cwd, SPEC, 'plan.md')
+    for (let i = 0; i < 41; i++) { fs.appendFileSync(pf, `\nrev ${i}\n`); gitIn(cwd, 'add', '-A', '--', `${SPEC}/plan.md`); gitIn(cwd, 'commit', '-q', '-m', `plan rev ${i}`) }
+    fs.appendFileSync(pf, '\nFINAL EDIT never to be committed\n')
+  }
+  const architectOwnBytes = (cwd, base) => (prompt, opts) => {
+    if (opts.label === 'architecture') {
+      const text = planFor(prompt)
+      fs.mkdirSync(path.join(cwd, SPEC), { recursive: true })
+      fs.writeFileSync(path.join(cwd, SPEC, 'plan.md'), `${text}\n\n<!-- the architect's own file -->\n`)
+      return text
+    }
+    return base(prompt, opts)
+  }
+  const finalEditCommits = cwd => gitIn(cwd, 'log', '--format=%H', '-S', 'FINAL EDIT', '--', `${SPEC}/plan.md`).trim()
+  await test('PLAN-GUARD 7: a plan.md that cannot be put back is left out of the repair commit AND of the Readiness commit, and plan.edited is gated', async () => {
+    const { cwd } = gitSpecRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: { initiative: 'HU-9', policy: POLICY_JSON, specDir: SPEC, pauseAfterPlan: false },
+      onAgent: architectOwnBytes(cwd, featureAgents({
+        ...repairBase, 'reverify:qa': { verdict: 'fixed', findings: [] },
+        'repair:backend': () => { forceUnrestorable(cwd)(); return { ...manifest('repair:backend', ['src/export.ts'], 'amended'), notAddressed: [] } },
+      })),
+    })
+    assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+    assert.strictEqual(r.result.repairRounds.rounds[0].planEdit, 'unrestorable', JSON.stringify(r.result.repairRounds.rounds[0]))
+    assert.ok(r.result.blockedGates.some(g => g.gate === 'plan.edited'), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+    assert.ok(fs.readFileSync(path.join(cwd, SPEC, 'plan.md'), 'utf8').includes('FINAL EDIT'), 'the edit was overwritten')
+    assert.ok(r.result.verification.commits.some(c => c.stage === 'Readiness'), 'no Readiness commit: ' + JSON.stringify(r.result.verification.commits))
+    assert.strictEqual(finalEditCommits(cwd), '', 'a commit of the run took the unrestorable edit')
+  })
+
+  await test('PLAN-GUARD 7 (CI repair): an unrestorable plan.md edit by the CI repair is gated (plan.edited) and in neither the CI repair commit nor the Readiness commit', async () => {
+    const cwd = ciRepo()
+    const r = await runScript('sdlc-feature.js', {
+      cwd, args: ciArgs('1,0'),
+      onAgent: architectOwnBytes(cwd, ciAgents(cwd, { 'ci-repair:backend': () => {
+        writeIn(cwd, 'src/export.ts', 'export const csv = "fixed for CI"\n')
+        forceUnrestorable(cwd)()
+        return { ...manifest('ci-repair:backend', BACKEND_FILES), notAddressed: [] }
+      } })),
+    })
+    assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+    assert.ok(r.result.ci.branch === 'repair-local', JSON.stringify(r.result.ci))
+    assert.ok(r.result.blockedGates.some(g => g.gate === 'plan.edited'), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+    assert.ok(r.result.verification.commits.some(c => c.stage === 'Readiness'), 'no Readiness commit')
+    assert.strictEqual(finalEditCommits(cwd), '', 'a commit of the run took the unrestorable edit')
+  })
+
+  await test('PLAN-GUARD 4 (core.autocrlf=true): an LF blob checked out as CRLF — plan.md AND spec.md come back byte for byte, and decisiones.md (unchanged, CRLF on disk) is reported as "did not change"', async () => {
+    const { cwd, d } = await approvedRepo()
+    writeIn(cwd, `${SPEC}/decisiones.md`, '## D-1\n\nseed\n')
+    gitIn(cwd, 'add', '-A'); gitIn(cwd, 'commit', '-q', '-m', 'decisions')
+    gitIn(cwd, 'config', 'core.autocrlf', 'true')
+    for (const n of ['plan.md', 'spec.md', 'decisiones.md']) { fs.rmSync(path.join(d, n)); gitIn(cwd, 'checkout', '--', `${SPEC}/${n}`) }
+    assert.ok(/\r\n/.test(fs.readFileSync(path.join(d, 'plan.md'), 'utf8')) && !/\r/.test(gitIn(cwd, 'cat-file', 'blob', `HEAD:${SPEC}/plan.md`)), 'the fixture is not an LF blob checked out as CRLF')
+    const planBytes = fs.readFileSync(path.join(d, 'plan.md'))
+    const specBytes = fs.readFileSync(path.join(d, 'spec.md'))
+    const r = await approvedRepair(cwd, d, dir => { fs.appendFileSync(path.join(dir, 'plan.md'), '\nSTEP 3 REWRITTEN\n'); fs.appendFileSync(path.join(dir, 'spec.md'), '\nAC-9 added\n') })
+    assert.strictEqual(r.thrown, null, r.thrown && r.thrown.message)
+    assert.ok(repaired(r), 'the repair did not run')
+    assert.ok(Buffer.compare(fs.readFileSync(path.join(d, 'plan.md')), planBytes) === 0, 'plan.md is not the approved bytes')
+    assert.ok(Buffer.compare(fs.readFileSync(path.join(d, 'spec.md')), specBytes) === 0, 'spec.md is not the approved bytes')
+    assert.deepStrictEqual(r.result.repairRounds.rounds[0].contractEdits.map(e => [e.file, e.outcome, e.decisionsChanged]), [['plan.md', 'reverted', false], ['spec.md', 'reverted', false]], JSON.stringify(r.result.repairRounds.rounds[0]))
+    assert.ok(r.result.humanDecisionRequired.some(l => /edited plan\.md/.test(l) && /decisiones\.md did not change/.test(l)), JSON.stringify(r.result.humanDecisionRequired))
+  })
+
   console.log(`\n${passed} passed, ${failures.length} failed`)
   if (failures.length) {
     console.error(`FAILED: ${failures.join(' | ')}`)
