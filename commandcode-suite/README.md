@@ -43,13 +43,13 @@ commandcode-suite/
 
 | Tree | Agents | Skills | Workflows | Commands |
 |---|---|---|---|---|
-| `.claude/` | 25 | 69 | 7 | — |
-| `sdlc-suite/` | 25 | 67 | 7 | 12 |
-| `commandcode-suite/` | 25 | 67 | 6 | 6 |
-| `.kimi-code/` | 25 | 75 | 6 | — |
-| `.copilot/` | 25 | 67 | — | — |
-| `.codex/` | 25 | 67 | — | — |
-| `.agents/` | — | 70 | — | — |
+| `.claude/` | 25 | 70 | 7 | — |
+| `sdlc-suite/` | 25 | 68 | 7 | 12 |
+| `commandcode-suite/` | 25 | 68 | 6 | 6 |
+| `.kimi-code/` | 25 | 76 | 6 | — |
+| `.copilot/` | 25 | 68 | — | — |
+| `.codex/` | 25 | 68 | — | — |
+| `.agents/` | — | 71 | — | — |
 | `.pi/` | — | — | — | 12 |
 | `.hermes/` | — | — | — | 11 |
 
