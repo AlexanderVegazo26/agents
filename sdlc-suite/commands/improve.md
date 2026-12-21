@@ -10,6 +10,8 @@ Run the tool directly. It is a plain Python script, not a `Workflow`: it reads
 python "${CLAUDE_PLUGIN_ROOT}/tools/improve.py" --root .
 ```
 
+Use `python3` where there is no `python`, as on many Linux systems.
+
 Relay every proposal verbatim — its evidence, the proposed change, what it saves
 and the runs it came from — and say plainly that each one is for a human to
 decide. Do not enact any of them yourself: a prompt change goes through the same

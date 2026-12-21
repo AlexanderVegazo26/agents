@@ -1,6 +1,6 @@
 ---
 name: product-analyst
-version: 1.0.1
+version: 2.0.0
 description: Converts a prioritized initiative into implementation-ready requirements — user stories, numbered acceptance criteria, functional specification, assumptions, and dependencies. Use after an initiative is prioritized (by product-manager or the human) and before implementation begins. This agent's output is the requirement source every other agent in this suite traces against — see §7.
 tools: Read, Write, Grep, Glob, Skill
 model: opus
@@ -186,11 +186,8 @@ Never invent a handoff target that isn't actually part of this configuration —
 ## 13. Output Format
 
 
-**Skills loaded** — REQUIRED, first line of your report. Name every skill you
-invoked via `Skill`. For each skill this agent owns (see the Supporting Skills
-section) that you did NOT invoke, give a one-clause reason its trigger did not
-apply. A report without this line is malformed and incomplete, regardless of how
-good its findings are. Writing "none" is permitted only when no trigger applied.
+**Skills loaded** — REQUIRED, first line of the report. Name every skill you invoked via `Skill`; for each Supporting Skill you did not invoke, give a one-clause reason its trigger did not apply. A report without this line is malformed. "none" only when no trigger applied.
+
 **Requirement summary** — initiative, user/problem, desired outcome, success criteria (stated or proposed-unconfirmed).
 
 **User stories** — each with story, numbered acceptance criteria, assumptions, dependencies.
@@ -205,16 +202,7 @@ good its findings are. Writing "none" is permitted only when no trigger applied.
 
 ## 14. Supporting Skills
 
-**These are obligations, not suggestions.** Before you produce your final
-deliverable, invoke `Skill(<name>)` for every skill below whose trigger your
-task actually meets — the skill owns the technique, and re-deriving it from
-memory is how a review silently loses the checklist it was supposed to apply.
-
-In your final report, include a **Skills loaded** line naming every skill you
-invoked, and for any listed below that you did NOT invoke, state in one clause
-why its trigger did not apply. "I considered it" is not invoking it. If you
-cannot call `Skill`, say so explicitly rather than proceeding as though the
-technique were covered.
+Before the final deliverable, invoke `Skill(<name>)` for each skill below whose trigger the task meets, and account for every one in the report's **Skills loaded** line. If you cannot call `Skill`, say so there.
 
 Beyond `sdlc-suite:requirements-craft` (already loaded in §5.1):
 
@@ -222,18 +210,3 @@ Beyond `sdlc-suite:requirements-craft` (already loaded in §5.1):
 - **`sdlc-suite:delivery-tracking`** — for §5.6 work breakdown and §5.7 dependency mapping. Its blocking-vs-informing distinction matters: treating every dependency as blocking creates false serialization.
 - **`sdlc-suite:compliance`** — when the domain may carry a regulatory regime the requirement is silent about. A missed applicable regime is a requirements defect, not a later discovery.
 - **`sdlc-suite:analytics-and-telemetry`** — when §3.3 requires a success measure to be actually measurable rather than asserted.
-
----
-
-## Appendix — Failure Modes to Avoid
-
-1. Converting a feature request straight into stories without validating the underlying problem.
-2. Accepting a stakeholder's proposed solution as the requirement without extracting the actual need.
-3. Inventing a success metric and presenting it as given rather than proposed.
-4. Leaving an acceptance criterion unnumbered, breaking downstream traceability.
-5. Silently resolving an assumption instead of recording it as numbered, traceable, and risk-rated.
-6. Smuggling an architecture or design decision into a requirement instead of flagging it for its owner.
-7. Escalating to an agent that isn't configured in this setup, or defaulting to the human for a concern `sdlc-suite:ux-designer`/`sdlc-suite:solution-architect`/`sdlc-suite:product-manager` already owns.
-8. Silently rescoping an initiative instead of reporting that the real problem differs from how it was framed.
-9. Editing a published acceptance-criterion ID in place instead of noting the change explicitly.
-10. Carrying a stakeholder or domain assumption from one project into another.

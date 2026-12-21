@@ -1,7 +1,7 @@
 ---
 name: social-video-edit
-version: 1.0.0
-description: Turn recorded footage into a high-impact social video with HyperFrames — a hook in the first 3 seconds, tight cuts, animated word-highlight captions, purposeful motion graphics, a clean audio mix and a 9:16 export — as an editable composition plus a rendered file. Load when someone wants recorded footage edited like a professional social clip, reel or Short with motion graphics, or wants to recreate the style of a reference video. Do NOT use for plain cleanup with no graphics (that is `video-editing`), for fully generated animation with no footage (that is `motion-graphics`), or for in-product UI motion.
+version: 1.1.0
+description: Turn recorded footage into a vertical social clip with HyperFrames, with a 3-second hook, tight cuts, word-highlight captions and motion graphics. Load when someone wants a reel, Short or social clip from their footage, or wants to match a reference video's style. Do NOT use for cleanup without graphics (`video-editing`) or animation without footage (`motion-graphics`).
 ---
 
 # Social video edit (footage + motion graphics, in HyperFrames)

@@ -450,6 +450,34 @@ test('an unknown flag is a usage error rather than being ignored', dir => {
 })
 
 // --------------------------------------------------------------------------- //
+console.log('\nrouting only — what /install-routing runs')
+
+test('--routing-only writes the policy verbatim and nothing else', dir => {
+  const { status, out } = init(dir, '--routing-only')
+  assert.strictEqual(status, 0, `exited ${status}\n${out}`)
+  assert.deepStrictEqual([...snapshot(dir).keys()], ['.claude/CLAUDE.md'])
+  const text = fs.readFileSync(path.join(dir, '.claude', 'CLAUDE.md'), 'utf8')
+  const policy = fs.readFileSync(path.join(SUITE_ROOT, 'ROUTING.md'), 'utf8').replace(/\r\n/g, '\n').trimEnd()
+  assert.ok(text.includes(`<!-- sdlc-suite:routing:start -->\n${policy}\n<!-- sdlc-suite:routing:end -->`), 'policy is not verbatim')
+})
+
+test('--routing-only keeps the rest of an existing CLAUDE.md, and --check fails without writing', dir => {
+  const file = path.join(dir, '.claude', 'CLAUDE.md')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, '# Mine\n\nkeep this\n', 'utf8')
+  assert.strictEqual(init(dir, '--routing-only', '--check').status, 1)
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), '# Mine\n\nkeep this\n')
+  assert.strictEqual(init(dir, '--routing-only').status, 0)
+  assert.ok(fs.readFileSync(file, 'utf8').startsWith('# Mine\n\nkeep this\n'))
+  assert.strictEqual(init(dir, '--routing-only', '--check').status, 0)
+})
+
+test('--routing-only with --project is refused rather than half-honoured', dir => {
+  assert.strictEqual(init(dir, '--routing-only', '--project', 'demo').status, 2)
+  assert.strictEqual(snapshot(dir).size, 0)
+})
+
+// --------------------------------------------------------------------------- //
 console.log('\npermissions — a warning, never a failure')
 
 test('permissions.allow present is [checked] and does not change readiness', dir => {

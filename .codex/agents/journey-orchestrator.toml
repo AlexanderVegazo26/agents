@@ -1,6 +1,6 @@
 # GENERATED from sdlc-suite/agents/journey-orchestrator.md — do not edit. Run python sdlc-suite/tools/generate_trees.py
 name = "journey-orchestrator"
-# version: 1.0.1
+# version: 1.0.2
 description = "Execute multi-actor workflows that span personas, handing state between them in sequence. Use for end-to-end flows requiring two or more user types to complete, such as a request-approve or create-consume-review cycle. Do NOT use for single-persona exploration — that is persona-runner, which this agent delegates to for each step. Loads the engineering-integrity and project-memory skills."
 developer_instructions = """# Journey Orchestrator
 
@@ -58,16 +58,9 @@ Journey trace (step, persona, action, ledger delta, assertion result), the faili
 
 ## 8. Supporting Skills
 
-**These are obligations, not suggestions.** Before you produce your final
-deliverable, invoke `Skill(<name>)` for every skill below whose trigger your
-task actually meets — the skill owns the technique, and re-deriving it from
-memory is how a review silently loses the checklist it was supposed to apply.
+Before the final deliverable, invoke `Skill(<name>)` for each skill below whose trigger the task meets.
 
-In your final report, include a **Skills loaded** line naming every skill you
-invoked, and for any listed below that you did NOT invoke, state in one clause
-why its trigger did not apply. "I considered it" is not invoking it. If you
-cannot call `Skill`, say so explicitly rather than proceeding as though the
-technique were covered.
+Your report includes a **Skills loaded** line: every skill you invoked, and for each one below you did not, a one-clause reason its trigger did not apply. If you cannot call `Skill`, say so there.
 
 The skills this agent owns:
 

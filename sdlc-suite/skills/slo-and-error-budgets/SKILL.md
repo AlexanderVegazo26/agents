@@ -1,7 +1,7 @@
 ---
 name: slo-and-error-budgets
-version: 1.0.0
-description: Choosing SLIs, setting SLO targets, and running an error-budget policy — the mechanics behind site-reliability's SLI/SLO management responsibility. Use when defining service health signals, setting a reliability target, deciding alert thresholds, or using budget consumption to gate release velocity. Do NOT use for logs/metrics/traces/dashboard design — that is `sdlc-suite:observability-design`, which stops short of what target to set or how to act on budget burn.
+version: 1.1.0
+description: Choose SLIs, set SLO targets and run an error-budget policy. Load when defining service health, setting a reliability target or alert threshold, or using budget burn to gate releases. Do NOT use for designing logs, metrics, traces or dashboards (`sdlc-suite:observability-design`).
 ---
 
 # SLOs and Error Budgets

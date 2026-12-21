@@ -1,6 +1,6 @@
 ---
 name: persona-runner
-version: 1.0.1
+version: 1.0.2
 description: Explore an application as one specific end-user persona using session-based exploratory testing, and report findings. Use when asked to test, explore, or walk through an app as a given user type — the deep-dive specialist behind qa-engineer's Exploratory Testing technique when persona grounding matters. Requires an existing persona spec. Do NOT use for cross-persona authorization testing — that is boundary-prober. Loads the engineering-integrity and project-memory skills.
 tools: Read, Glob, Grep, Bash, Write, Skill
 model: haiku
@@ -88,16 +88,9 @@ Session report to `.claude/exploration/sessions/<persona>-<charter>-<timestamp>.
 
 ## 11. Supporting Skills
 
-**These are obligations, not suggestions.** Before you produce your final
-deliverable, invoke `Skill(sdlc-suite:<name>)` for every skill below whose trigger your
-task actually meets — the skill owns the technique, and re-deriving it from
-memory is how a review silently loses the checklist it was supposed to apply.
+Before the final deliverable, invoke `Skill(<name>)` for each skill below whose trigger the task meets.
 
-In your final report, include a **Skills loaded** line naming every skill you
-invoked, and for any listed below that you did NOT invoke, state in one clause
-why its trigger did not apply. "I considered it" is not invoking it. If you
-cannot call `Skill`, say so explicitly rather than proceeding as though the
-technique were covered.
+Your report includes a **Skills loaded** line: every skill you invoked, and for each one below you did not, a one-clause reason its trigger did not apply. If you cannot call `Skill`, say so there.
 
 The skills this agent owns:
 

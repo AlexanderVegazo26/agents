@@ -1,7 +1,7 @@
 ---
 name: exploration-charter
-version: 1.0.0
-description: Format and conventions for exploratory test charters and session reports — writing or reviewing a persona exploration session, generating charters from persona jobs, and triaging session findings into work items. Also holds the persona spec schema. Used by persona-runner, boundary-prober, and journey-orchestrator. Do NOT use for test-case design technique (that is qa-techniques) or for deciding whether a failure is a bug vs. a flake (that is qa-triage).
+version: 1.1.0
+description: Write exploratory test charters, session reports and persona specs in the suite's format, and turn findings into work items. Load when planning, running or triaging a persona exploration session. Do NOT use for test-case design (`qa-techniques`) or to decide bug versus flake (`qa-triage`).
 ---
 
 # Exploration Charter

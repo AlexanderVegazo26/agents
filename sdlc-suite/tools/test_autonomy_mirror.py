@@ -148,7 +148,8 @@ def js_verdicts(policies: list) -> list[list[str]]:
     if not node:
         raise unittest.SkipTest("node not on PATH")
     proc = subprocess.run([node, "-e", NODE_DRIVER, str(POLICY_JS)],
-                          input=json.dumps(policies), capture_output=True, text=True,
+                          input=json.dumps(policies), capture_output=True,
+                          encoding="utf-8",  # node writes UTF-8; Windows would decode it as cp1252
                           timeout=60, check=False)
     if proc.returncode != 0:
         raise AssertionError(f"node driver exited {proc.returncode}: {proc.stderr.strip()}")

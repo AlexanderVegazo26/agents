@@ -85,6 +85,7 @@ const RUNS_GITIGNORE = [
 
 const USAGE = [
   'usage: node init.mjs --project <name> [--check]',
+  '       node init.mjs --routing-only [--check]   install or refresh only the ROUTING.md block',
   '',
   '  --project <name>  memory root is .claude/memory/<name>/; one path segment,',
   '                    [A-Za-z0-9] then [A-Za-z0-9._-], max 64 characters',
@@ -514,9 +515,13 @@ function stepPermissions(report) {
 // CLI
 // --------------------------------------------------------------------------- //
 
-export function runInit({ repo = process.cwd(), project, check = false } = {}) {
+export function runInit({ repo = process.cwd(), project, check = false, routingOnly = false } = {}) {
   const report = new Report()
   const ctx = { repo, project, check }
+  if (routingOnly) {
+    stepRouting(report, ctx)
+    return report
+  }
   stepMemory(report, ctx)
   stepAutonomy(report, ctx)
   stepRouting(report, ctx)
@@ -526,11 +531,12 @@ export function runInit({ repo = process.cwd(), project, check = false } = {}) {
 }
 
 function parseArgs(argv) {
-  const out = { check: false, project: undefined, help: false }
+  const out = { check: false, project: undefined, help: false, routingOnly: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--check') out.check = true
     else if (a === '--help' || a === '-h') out.help = true
+    else if (a === '--routing-only') out.routingOnly = true
     else if (a === '--project') { out.project = argv[++i] }
     else if (a.startsWith('--project=')) { out.project = a.slice('--project='.length) }
     else return { error: `unknown argument ${JSON.stringify(a)}` }
@@ -548,15 +554,19 @@ function main(argv) {
     process.stdout.write(`${USAGE}\n`)
     return 0
   }
-  const bad = validateProject(args.project)
+  if (args.routingOnly && args.project !== undefined) {
+    process.stderr.write(`init: --routing-only takes no --project\n\n${USAGE}\n`)
+    return 2
+  }
+  const bad = args.routingOnly ? null : validateProject(args.project)
   if (bad) {
     process.stderr.write(`init: ${bad}\n\n${USAGE}\n`)
     return 2
   }
 
-  const report = runInit({ repo: process.cwd(), project: args.project, check: args.check })
+  const report = runInit({ repo: process.cwd(), project: args.project, check: args.check, routingOnly: args.routingOnly })
   const mode = args.check ? 'check' : 'scaffold'
-  process.stdout.write(`sdlc-suite init (${mode}) — project "${args.project}" in ${show(process.cwd())}\n`)
+  process.stdout.write(`sdlc-suite init (${mode}) — ${args.routingOnly ? 'routing policy only' : `project "${args.project}"`} in ${show(process.cwd())}\n`)
   process.stdout.write(`${report.render()}\n`)
   return report.ready ? 0 : 1
 }

@@ -28,29 +28,17 @@ returns null, which the suite's retry/breaker logic is built around. This is
 the structural process boundary the independence rule relies on: the role
 runs in a different session, with a different conversation.
 
-**Workflows: the `workflow` tool.** The same extension registers a `workflow`
-tool (parameters: `scriptPath`, `args`). It executes `sdlc-suite/workflows/*.js`
-in a `node:vm` sandbox whose globals are the runtime's explicit allowlist
-(`agent`, `parallel`, `pipeline`, `workflow`, `phase`, `log`, `args`, `budget`,
-`setTimeout`, `clearTimeout`, `console` — no `require`, `process` or `fs`;
-`Math.random()`, `Date.now()` and argless `new Date()` are replaced with
-throwers so a resume stays deterministic). Only the suite's own shipped scripts
-run: any `scriptPath` that does not resolve to a file directly inside this
-repository's `sdlc-suite/workflows/` is refused, because the `node:vm` context is
-not a security boundary. `agent()` inside the sandbox is the
-`agent` tool above, so every pipeline stage is a real separate session. The
-relative `runtimeDir` / `policy` / `policyDefault` argument values are resolved
-against this repository before the script sees them (the `${CLAUDE_PLUGIN_ROOT}`
-expansion the command layer does in Claude Code), and the scripts' own absolute
-path validation still runs. Commands that were placeholders in `.pi/prompts/`
-now run for real — use the `workflow` tool when a command's body says to.
+**Workflows: the `workflow` tool.** The same extension registers a `workflow` tool
+(parameters: `scriptPath`, `args`). It runs only the suite's own scripts in
+`sdlc-suite/workflows/`; any other path is refused, because its `node:vm` sandbox is
+not a security boundary. `agent()` inside a script is the `agent` tool above, so
+every stage is a separate session. Relative `runtimeDir` / `policy` /
+`policyDefault` values resolve against this repository. Use this tool when a
+command's body says to invoke the `Workflow` tool.
 
-**The independence rule is structural again, but the evidence standards still
-bind.** The role runs in a separate session, so implementer-never-certifies is
-enforced by process boundary as designed. That does not lower the bar:
-`ROUTING.md`'s Confirmed vs Claimed-not-verified distinction still applies to
-whatever each session reports, and a self-check performed by the same session
-that did the work must say so in the response.
+**Evidence standards still bind.** A separate session gives independence, not proof:
+`ROUTING.md` §6 applies to whatever each session reports, and a self-check by the
+session that did the work must say so.
 
 ## Local paths
 

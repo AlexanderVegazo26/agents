@@ -1,7 +1,7 @@
 ---
 name: api-versioning
-version: 1.0.0
-description: Strategies for versioning an API contract as it evolves — when a change is breaking, versioning schemes, and sunset policy for old versions. Load when an API change might affect existing consumers. Do NOT use for designing the contract's shape in the first place (that is `api-design`) or for non-API compatibility such as data formats, config, and CLI behavior (that is `backward-compatibility`).
+version: 1.1.0
+description: Decide whether an API change is breaking, how to version it, and how to retire the old version. Load when an API change might affect existing consumers. Do NOT use for designing the contract itself (`api-design`) or for data formats, config and CLI behavior (`backward-compatibility`).
 ---
 
 # API Versioning

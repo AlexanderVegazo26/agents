@@ -1,7 +1,7 @@
 ---
 name: debugging-methodology
-version: 1.0.0
-description: Localizing a single reproducible failure right now — hypothesis-driven investigation, bisection, differential diagnosis, and instrumenting to observe rather than guessing. Use when software-engineer or qa-engineer has one concrete failure to root-cause. Do NOT use for systemic retrospective analysis after an incident is mitigated or across a recurring pattern (that is `sdlc-suite:root-cause-analysis`), or for classifying a failure as bug/bad-test/flake once its cause is known (that is `sdlc-suite:qa-triage`).
+version: 1.1.0
+description: Find the cause of one reproducible failure by hypothesis, bisection and instrumentation. Load when there is a concrete failure to localize. Do NOT use for a systemic or recurring pattern after an incident (`sdlc-suite:root-cause-analysis`), or to classify a failure as bug, bad test or flake (`sdlc-suite:qa-triage`).
 ---
 
 # Debugging Methodology

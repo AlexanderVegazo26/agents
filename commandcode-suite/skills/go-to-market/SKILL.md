@@ -1,7 +1,7 @@
 ---
 name: go-to-market
-version: 1.0.0
-description: Turning an opportunity into a testable go-to-market case — purpose, who it is for, what the buyer achieves, business model, positioning, the first channel, a pricing hypothesis, how to land the first ten customers, and the kill criteria. Load when framing whether and how a new product, feature or prototype could reach paying users. Do NOT use for finding the problem behind a requested solution (that is `business-analysis`) or for sequencing several initiatives (that is `roadmapping`).
+version: 1.1.0
+description: Build a testable go-to-market case covering buyer, business model, positioning, first channel, price, first ten customers and kill criteria. Load when asking whether and how a product, feature or prototype could reach paying users. Do NOT use for finding the problem behind a requested solution (`sdlc-suite:business-analysis`) or sequencing initiatives (`sdlc-suite:roadmapping`).
 ---
 
 # Go-to-Market

@@ -108,6 +108,24 @@ class RunnerTest(unittest.TestCase):
                            covers=["d/test_a.py"])]
         self.assertEqual(ta.find_unlisted(["d/test_a.py"], checks), [])
 
+    def test_check_names_are_unique(self):
+        # A name is the log file and the key results are collected under: two
+        # checks called test_install.py used to overwrite each other's log.
+        names = [c.name for c in ta.CHECKS]
+        self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [])
+
+    def test_side_by_side_keeps_list_order_and_runs_alone_checks_last(self):
+        slow = self.script("slow.py", "import time, pathlib\ntime.sleep(1)\n"
+                                      "pathlib.Path('slow.done').touch()\n")
+        fast = self.script("fast.py", "print('fine')\n")
+        alone = self.script("alone.py", "import os\nassert os.path.exists('slow.done'), 'ran too early'\n")
+        checks = [ta.Check("alone", [ta.PY, alone], "", alone=True),
+                  ta.Check("slow", [ta.PY, slow], ""), ta.Check("fast", [ta.PY, fast], "")]
+        rc = ta.run(checks, self.root, self.report, guard=False, jobs=2)
+        data = json.loads((self.report / "results.json").read_text(encoding="utf-8"))
+        self.assertEqual(rc, 0, data)
+        self.assertEqual([c["name"] for c in data["checks"]], ["alone", "slow", "fast"])
+
     def test_real_check_list_runs_every_test_file_in_this_repo(self):
         unlisted = ta.find_unlisted(ta.repo_files(ta.ROOT), ta.CHECKS)
         self.assertEqual(unlisted, [], f"add these to CHECKS in scripts/test-agent: {unlisted}")

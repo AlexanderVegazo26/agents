@@ -1,7 +1,7 @@
 ---
 name: ux-research
-version: 1.0.0
-description: Validate a design or flow with real users first. Grounding design decisions in actual user behavior — research methods (usability tests, interviews, analytics), evidence quality, and how to state a design assumption when research isn't available. Load before or during design work, especially when a design choice is non-obvious or someone asks how to validate a flow with real users before building it. Do NOT use to build the clickable prototype itself (that is `/prototype`).
+version: 1.1.0
+description: Test a design or flow with real users, and state an assumption honestly when no research exists. Load before or during design work when a choice is not obvious, or when someone asks how to validate a flow before building it. Do NOT use to build the clickable prototype itself (`/prototype`).
 ---
 
 # UX Research
