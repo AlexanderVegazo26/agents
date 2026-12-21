@@ -250,6 +250,11 @@ CHECKS: list[Check] = [
     _suite(".hermes/plugins/watch_video/test_watch_video.py",
            "watch_video URL/file intake with urlopen faked. Seen red by accepting YouTube URLs "
            "that carry userinfo."),
+    _suite("sdlc-suite/tools/test_brain_first.py",
+           "brain-first skill: every bm/graph command it tells pi and OpenCode to run is a real "
+           "subcommand with real flags, the before-task lookup only reads, and live-install links it "
+           "into ~/.agents/skills. Seen red by `graph search` (no such subcommand), a `graph add` in "
+           "the read-only step, and dropping the manifest link."),
     _suite("live-install/test_install.py",
            "The link installer against a fake home and live checkout. Seen red by treating every "
            "symlink as one of ours: a link to /usr/bin/env was then replaced instead of reported."),

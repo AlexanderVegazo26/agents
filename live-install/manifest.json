@@ -39,6 +39,11 @@
    "group": "agent-skills"
   },
   {
+   "src": "sdlc-suite/skills/brain-first",
+   "dst": "~/.agents/skills/brain-first",
+   "group": "agent-skills"
+  },
+  {
    "src": ".hermes/plugins/apollo",
    "dst": "~/.hermes/plugins/apollo",
    "group": "hermes-plugins"
