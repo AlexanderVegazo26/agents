@@ -1,7 +1,7 @@
 ---
 name: video-editing
-version: 1.1.0
-description: Production method for editing recorded footage — talking-head cleanup (silence, filler and retake removal, audio denoise, loudness normalisation, captions retimed through the cuts), ad and social cutdowns, reframing, transcription, subtitle files and before/after quality diffs — held to what the machine can actually run and measure. Load when editing, cleaning, cutting, captioning or compressing video someone recorded, or when planning a self-recording that will be edited. Do NOT use for generated animation or motion graphics (that is `sdlc-suite:motion-graphics`).
+version: 1.2.0
+description: Edit recorded footage by removing silence, fillers and retakes, cleaning and normalising audio, captioning, reframing and cutting down, with each result measured from the output file. Load when editing, captioning or compressing recorded video, or planning a self-recording. Do NOT use for generated animation (`sdlc-suite:motion-graphics`) or social clips with motion graphics (`sdlc-suite:social-video-edit`).
 ---
 
 # Video editing

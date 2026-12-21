@@ -13,11 +13,11 @@ habit. `sdlc-suite/tools/generate_trees.py` enforces the vocabulary.
 | Tier (`model:`) | Role | Current model | $ / 1M tokens in / out |
 |---|---|---|---|
 | `fable` | Head chef | Claude Fable 5.2 | 8 / 40 |
-| `opus` | Sous-chef | Claude Opus 5.5 | 4 / 20 |
-| `sonnet` | Line cook | Claude Sonnet 5.5 | 2 / 10 |
+| `opus` | Sous-chef | Claude Opus 5.6 | 4 / 20 |
+| `sonnet` | Line cook | Claude Sonnet 5.6 | 2 / 10 |
 | `haiku` | Prep cook | Claude Haiku 5.5 | 0.10 / 0.50 |
 
-Prices are Anthropic first-party API rates as of 2026-11. The alias resolves to
+Prices are Anthropic first-party API rates as of 2026-12. The alias resolves to
 the current model of that tier, so the pins do not go stale on a release.
 
 Effort (`effort:`) is `low` < `medium` < `high` < `xhigh` < `max`. It sets

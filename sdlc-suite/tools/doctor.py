@@ -17,8 +17,8 @@ agent that tripped over it started work. This runs them all, first.
 WHAT IT REPAIRS, AND WHAT IT DELIBERATELY DOES NOT
 -------------------------------------------------
 Exactly one thing: CRLF -> LF, with `--fix-eol`. That repair is byte-exact,
-idempotent, and the documented remedy (CLAUDE.md: "normalising to LF restored
-them in the same session"), and it is re-verified by re-scanning afterwards.
+idempotent, the documented remedy (CLAUDE.md, "Line endings"), and re-verified by
+running every check again afterwards.
 
 It never regenerates trees or re-splices the runtime block. Drift there can mean
 someone hand-edited a GENERATED file, and regenerating would silently discard
@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,13 +75,24 @@ def main(argv=None) -> int:
 
     problems = []
     lines = []
-    for name, cmd, remedy, auto in CHECKS:
-        code, out = run(cmd)
+    # The checks only read, so they run side by side: a session start waits for
+    # the slowest one instead of the sum. Repairs below stay sequential.
+    def check_all():
+        with ThreadPoolExecutor(max_workers=len(CHECKS)) as pool:
+            return list(pool.map(lambda c: run(c[1]), CHECKS))
+
+    results = check_all()
+    repaired = False
+    for (name, _, _, auto), (code, _) in zip(CHECKS, results):
         if code != 0 and auto and fix_eol:
-            fcode, fout = run([sys.executable, str(TOOLS / "eol_check.py"), "--fix"])
+            _, fout = run([sys.executable, str(TOOLS / "eol_check.py"), "--fix"])
             lines.append(f"REPAIRED {name}:\n  " + "\n  ".join(
                 l for l in fout.splitlines() if l.startswith(("FIXED", "OK", "error"))))
-            code, out = run(cmd)  # re-verified from disk, never assumed
+            repaired = True
+    if repaired:
+        # All of them: CRLF in a generated file also shows up as tree drift.
+        results = check_all()
+    for (name, _, remedy, _), (code, out) in zip(CHECKS, results):
         if code == 0:
             lines.append(f"ok       {name}")
         else:

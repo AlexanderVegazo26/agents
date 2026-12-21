@@ -5,6 +5,12 @@
  *
  *     node sdlc-suite/workflows/_wiring.test.js
  *     node sdlc-suite/workflows/_wiring.test.js --src <dir>   # run against other copies
+ *     node sdlc-suite/workflows/_wiring.test.js --jobs auto   # the same tests, split over processes
+ *
+ * `--jobs N` starts N copies of this file, each running every Nth test, and adds
+ * them up. Almost all the time goes on ~2,100 blocking `node` spawns, so it
+ * scales with cores. It fails if a copy dies, if the copies disagree on how many
+ * tests exist, or if the tests they ran do not add up to that number.
  *
  * No test framework: this repository has no package.json, so adding one would be
  * a new runtime dependency for every adopter. The exit code is the result.
@@ -47,7 +53,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const vm = require('vm')
-const { execFileSync } = require('child_process')
+const { execFileSync, spawn } = require('child_process')
 
 /**
  * Whether a process still runs. A zombie (killed, not yet reaped) counts as gone: in a
@@ -80,8 +86,18 @@ const failures = []
 // `--only <regex>` runs just the tests whose name matches (for working on one; CI runs them all).
 const onlyFlag = argv.indexOf('--only')
 const ONLY = onlyFlag >= 0 ? new RegExp(argv[onlyFlag + 1]) : null
+// `--shard i/n` runs the tests whose position is i modulo n; `--jobs` passes it.
+const shardFlag = argv.indexOf('--shard')
+const [SHARD, SHARDS] = shardFlag >= 0 ? argv[shardFlag + 1].split('/').map(Number) : [0, 1]
+if (!(Number.isInteger(SHARD) && Number.isInteger(SHARDS) && SHARD >= 0 && SHARD < SHARDS)) {
+  console.error('usage: --shard <i>/<n>, with 0 <= i < n')
+  process.exit(2)
+}
+let seen = 0
+let finished = false
 function test(name, fn) {
   if (ONLY && !ONLY.test(name)) return Promise.resolve()
+  if (seen++ % SHARDS !== SHARD) return Promise.resolve()
   try {
     const r = fn()
     if (r && typeof r.then === 'function') return r.then(
@@ -8394,6 +8410,8 @@ async function main() {
     assert.ok(r.result.humanDecisionRequired.some(l => /edited plan\.md/.test(l) && /decisiones\.md did not change/.test(l)), JSON.stringify(r.result.humanDecisionRequired))
   })
 
+  finished = true
+  if (shardFlag >= 0) console.log(`shard-total ${seen} ${passed + failures.length}`)
   console.log(`\n${passed} passed, ${failures.length} failed`)
   if (failures.length) {
     console.error(`FAILED: ${failures.join(' | ')}`)
@@ -8401,7 +8419,55 @@ async function main() {
   }
 }
 
-main().catch(e => {
+/** Run this file as `jobs` shards side by side; the exit code covers all of them. */
+async function runShards(jobs) {
+  const at = argv.indexOf('--jobs')
+  const rest = argv.filter((_, i) => i !== at && i !== at + 1)
+  const shards = await Promise.all(Array.from({ length: jobs }, (_, i) => new Promise(resolve => {
+    const child = spawn(process.execPath, [__filename, ...rest, '--shard', `${i}/${jobs}`], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    for (const s of [child.stdout, child.stderr]) { s.setEncoding('utf8'); s.on('data', d => { out += d }) }
+    child.on('error', e => resolve({ i, code: 1, out: `${out}\n${e.message}` }))
+    child.on('close', code => resolve({ i, code, out }))
+  })))
+  const problems = []
+  const totals = new Set()
+  let ran = 0
+  let ok = 0
+  for (const s of shards) {
+    const m = /^shard-total (\d+) (\d+)$/m.exec(s.out)
+    if (!m) problems.push(`shard ${s.i} ended without a total (exit ${s.code})`)
+    else { totals.add(Number(m[1])); ran += Number(m[2]) }
+    if (s.code !== 0) problems.push(`shard ${s.i} exited ${s.code}`)
+    ok += (s.out.match(/^  pass  /gm) || []).length
+    console.log(s.out.replace(/^shard-total .*\n+\d+ passed, \d+ failed\n?/m, '').trimEnd())
+  }
+  if (totals.size !== 1 || !totals.has(ran)) problems.push(`shards ran ${ran} tests but counted ${[...totals].join(' / ') || 'none'}`)
+  console.log(`\n${ok} passed, ${ran - ok} failed (${jobs} shards)`)
+  if (problems.length) {
+    console.error(`FAILED: ${problems.join(' | ')}`)
+    process.exitCode = 1
+  }
+}
+
+const jobsFlag = argv.indexOf('--jobs')
+// Half the cores: each shard keeps one `node` child busy beside itself.
+const JOBS = jobsFlag < 0 ? 1
+  : argv[jobsFlag + 1] === 'auto' ? Math.max(1, Math.min(8, Math.floor(os.cpus().length / 2)))
+    : Number(argv[jobsFlag + 1])
+if (!Number.isInteger(JOBS) || JOBS < 1) {
+  console.error('usage: --jobs <N|auto>')
+  process.exit(2)
+}
+
+// A promise that never settles empties the event loop, and node then exits 0.
+if (JOBS === 1) process.on('exit', () => {
+  if (finished || process.exitCode) return
+  console.error('FAILED: the run ended before its last test')
+  process.exitCode = 1
+})
+
+;(JOBS > 1 ? runShards(JOBS) : main()).catch(e => {
   console.error(`harness error: ${(e && e.stack) || e}`)
   process.exitCode = 1
 })

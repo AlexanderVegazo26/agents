@@ -31,6 +31,7 @@ Exit codes (the contract a CI job depends on -- do not change silently):
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -75,7 +76,14 @@ DEFAULT_FILES += [
 SKIP_DIRS = {
     ".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
     ".pytest_cache", ".ruff_cache", "nawi", "nawi-vex", "snagit-clone",
+    ".test-report",
 }
+
+# Whole checkouts of this repository on other branches, each checked by its own
+# run. Their test logs are CRLF on Windows and made every session start report
+# "line endings unhealthy" with nothing wrong in this tree. Matched as a pair so
+# a checkout that itself sits under `.claude/worktrees/` still scans its files.
+SKIP_PATHS = {(".claude", "worktrees")}
 
 
 # Extensions that are definitions by construction. A NUL in one of these is a
@@ -118,22 +126,30 @@ def iter_files(root: Path):
     if root.is_file():
         yield root
         return
-    for path in sorted(root.rglob("*")):
-        # A symlink is never followed. `is_file()` and `write_bytes()` both
-        # follow one, so `--fix` would rewrite a target outside the scanned
-        # tree — the definition trees never need a link to be real files.
-        if path.is_symlink() or not path.is_file():
-            continue
-        # A directory junction is not a symlink to `is_symlink()`, and rglob
-        # walks through it. Anything that RESOLVES outside the root being
-        # scanned is skipped, so `--fix` can never rewrite a file beyond it.
-        try:
-            path.resolve().relative_to(root.resolve())
-        except ValueError:
-            continue
-        if any(part in SKIP_DIRS for part in path.parts):
-            continue
-        yield path
+    base = root.resolve()
+    for folder, dirs, files in os.walk(root):  # never follows directory symlinks
+        here = Path(folder)
+        keep = []
+        for name in sorted(dirs):
+            sub = here / name
+            if name in SKIP_DIRS or (here.name, name) in SKIP_PATHS:
+                continue
+            # A directory junction is not a symlink to `is_symlink()`, and walk
+            # goes through it. Anything that RESOLVES outside the root being
+            # scanned is skipped, so `--fix` can never rewrite a file beyond it.
+            try:
+                sub.resolve().relative_to(base)
+            except (OSError, ValueError):
+                continue
+            keep.append(name)
+        dirs[:] = keep  # prune here: skipped trees are never listed at all
+        for name in sorted(files):
+            path = here / name
+            # A symlink is never followed: `write_bytes()` would follow it, so
+            # `--fix` would rewrite a target outside the scanned tree.
+            if path.is_symlink() or not path.is_file():
+                continue
+            yield path
 
 
 def scan(roots):

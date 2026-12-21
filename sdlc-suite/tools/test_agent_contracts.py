@@ -197,7 +197,7 @@ def that_agent_citations() -> list[tuple[str, str | None, int, int | None]]:
         + sorted((SUITE / "commands").glob("*.md"))
     out = []
     for f in files:
-        rel = str(f.relative_to(SUITE))
+        rel = f.relative_to(SUITE).as_posix()  # THAT_AGENT keys use '/', on Windows too
         for i, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             for m in THAT.finditer(line):
                 named = [n for n in NAMED.findall(line[:m.start()]) if (AGENTS / f"{n}.md").exists()]
@@ -305,6 +305,35 @@ class VocabularyTest(unittest.TestCase):
                                      f"{labels}: {dict(zip(labels, at))}")
             self.assertEqual(at, sorted(at), f"{agent}.md §{n} lists {labels} out of the order "
                                              f"the relaying command uses: {dict(zip(labels, at))}")
+
+
+#: Every skill's description is loaded into every session, so it has a budget.
+DESCRIPTION_MAX = 440
+
+
+def description_problems(text: str) -> list[str]:
+    m = re.search(r"^description: (.+)$", text.split("---", 2)[1], re.M)
+    if not m:
+        return ["has no one-line description"]
+    d, out = m.group(1), []
+    if len(d) > DESCRIPTION_MAX:
+        out.append(f"description is {len(d)} characters; maximum is {DESCRIPTION_MAX}")
+    if not re.search(r"\bLoad\b", d):
+        out.append("description does not say when to load it ('Load when ...')")
+    if re.match(r"Load (when|before|after|at|during)\b", d):
+        out.append("description does not say what the skill is for before when to load it")
+    return out
+
+
+class SkillDescriptionTest(unittest.TestCase):
+    def test_every_skill_says_what_it_is_for_and_when_to_load_it(self):
+        bad = {f.parent.name: p for f in sorted((SUITE / "skills").glob("*/SKILL.md"))
+               if (p := description_problems(f.read_text(encoding="utf-8")))}
+        self.assertEqual(bad, {})
+
+    def test_the_check_can_fail(self):
+        for d in ("x" * (DESCRIPTION_MAX + 1) + " Load when y.", "Helps with testing.", "Load when testing."):
+            self.assertTrue(description_problems(f"---\nname: a\ndescription: {d}\n---\n"), d[:40])
 
 
 if __name__ == "__main__":

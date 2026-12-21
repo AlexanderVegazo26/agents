@@ -1,7 +1,7 @@
 ---
 name: dependency-health
-version: 1.0.0
-description: Evaluating, auditing, and upgrading third-party dependencies and runtime versions — add/avoid decisions, vulnerability and reachability triage, maintenance-health signals, changelog reading, and safe major-version jumps. Load before adding a dependency, when auditing existing ones, or when planning a version bump. Do NOT use for build/publish pipeline integrity, artifact signing, or registry-level compromise (typosquatting, maintainer takeover) — that is `sdlc-suite:supply-chain-security`.
+version: 1.1.0
+description: Decide whether to add, keep or upgrade a third-party dependency, and triage its vulnerabilities. Load before adding a dependency, when auditing existing ones, or when planning a version bump. Do NOT use for build pipeline integrity, artifact signing or registry compromise (`sdlc-suite:supply-chain-security`).
 ---
 
 # Dependency Health

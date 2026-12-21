@@ -22,14 +22,14 @@ The organizing idea is that the agent which *does* the work is never the agent t
 | Tree | Agents | Skills | Workflows | Commands |
 |---|---|---|---|---|
 | `.claude/` | 25 | 70 | 7 | — |
-| `sdlc-suite/` | 25 | 68 | 7 | 12 |
+| `sdlc-suite/` | 25 | 68 | 7 | 13 |
 | `commandcode-suite/` | 25 | 68 | 6 | 6 |
 | `.kimi-code/` | 25 | 76 | 6 | — |
 | `.copilot/` | 25 | 68 | — | — |
 | `.codex/` | 25 | 68 | — | — |
 | `.agents/` | — | 71 | — | — |
-| `.pi/` | — | — | — | 12 |
-| `.hermes/` | — | — | — | 11 |
+| `.pi/` | — | — | — | 13 |
+| `.hermes/` | — | — | — | 12 |
 
 `—` means the tree does not ship that artifact kind. `.agents/` is skills only.
 `.kimi-code/` skills include six workflow-launcher skills that exist only in that port.

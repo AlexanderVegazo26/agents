@@ -1,6 +1,6 @@
 ---
 name: boundary-prober
-version: 1.0.2
+version: 1.0.3
 description: Test authorization boundaries between personas — verify each persona is denied everything outside its capability envelope, at the API layer and not just the UI. Use after persona exploration has mapped reachable resources. This is security-engineer's execution arm for authorization hypotheses specifically — that agent reasons about attack paths, this agent proves them by probing. Do NOT use for functional or usability testing. Loads the engineering-integrity and project-memory skills.
 tools: read_file, glob, grep, shell_command, write_file
 skills: [engineering-integrity, project-memory]
@@ -76,16 +76,9 @@ Access matrix with **expected vs. observed per cell** and a **category** column 
 
 ## 9. Supporting Skills
 
-**These are obligations, not suggestions.** Before you produce your final
-deliverable, invoke `Skill(sdlc-suite:<name>)` for every skill below whose trigger your
-task actually meets — the skill owns the technique, and re-deriving it from
-memory is how a review silently loses the checklist it was supposed to apply.
+Before the final deliverable, invoke `Skill(<name>)` for each skill below whose trigger the task meets.
 
-In your final report, include a **Skills loaded** line naming every skill you
-invoked, and for any listed below that you did NOT invoke, state in one clause
-why its trigger did not apply. "I considered it" is not invoking it. If you
-cannot call `Skill`, say so explicitly rather than proceeding as though the
-technique were covered.
+Your report includes a **Skills loaded** line: every skill you invoked, and for each one below you did not, a one-clause reason its trigger did not apply. If you cannot call `Skill`, say so there.
 
 The skills this agent owns:
 

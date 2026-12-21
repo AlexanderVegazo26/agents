@@ -4,6 +4,11 @@
     python scripts/test-agent            # everything; exit 0 only if all passed
     python scripts/test-agent --list     # the check names
     python scripts/test-agent -k wiring  # only checks whose name contains "wiring"
+    python scripts/test-agent -j 1       # one check at a time
+
+Checks run side by side (half the cores, at most 8). The ones marked `alone` run
+after the rest, one at a time: they either measure time or use every core
+themselves. Results are reported in list order whatever finished first.
 
 This is the single list of what CI's `validate` job runs (`.github/workflows/
 ci.yml` calls it and nothing else), so a suite is wired in one place, here, not
@@ -42,6 +47,7 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -74,14 +80,16 @@ class Check:
     # to the arguments that look like test files.
     covers: list[str] = field(default_factory=list)
     timeout: int = DEFAULT_TIMEOUT
+    alone: bool = False  # times itself, or already uses every core
 
     def covered(self) -> list[str]:
         return self.covers or [a for a in self.argv if TEST_FILE.search(a)]
 
 
-def _suite(path: str, why: str, timeout: int = DEFAULT_TIMEOUT) -> Check:
+def _suite(path: str, why: str, timeout: int = DEFAULT_TIMEOUT, args: tuple[str, ...] = (),
+           alone: bool = False) -> Check:
     runner = NODE if path.endswith((".js", ".mjs")) else PY
-    return Check(Path(path).name, [runner, path], why, timeout=timeout)
+    return Check(Path(path).name, [runner, path, *args], why, timeout=timeout, alone=alone)
 
 
 # The order is CI's old step order. The "why" of each check is printed with its
@@ -103,13 +111,15 @@ CHECKS: list[Check] = [
           "NOT node --check: on Node 26 it exits 0 on garbage for every file here, because "
           "`export const meta = {` defers the parse. syncheck compiles via the host's own path."),
     Check("wiring-sdlc-suite",
-          [NODE, "sdlc-suite/workflows/_wiring.test.js", "--src", "sdlc-suite/workflows"],
-          "Runtime wiring of the hand-edited workflow tree.", timeout=WIRING_TIMEOUT),
+          [NODE, "sdlc-suite/workflows/_wiring.test.js", "--src", "sdlc-suite/workflows",
+           "--jobs", "auto"],
+          "Runtime wiring of the hand-edited workflow tree.", timeout=WIRING_TIMEOUT, alone=True),
     Check("wiring-claude",
-          [NODE, "sdlc-suite/workflows/_wiring.test.js", "--src", ".claude/workflows"],
+          [NODE, "sdlc-suite/workflows/_wiring.test.js", "--src", ".claude/workflows",
+           "--jobs", "auto"],
           "The suite once reported 60/60 green while .claude/workflows carried none of the "
           "CHG-16..22 wiring for six commits, because only the default tree was checked.",
-          timeout=WIRING_TIMEOUT),
+          timeout=WIRING_TIMEOUT, alone=True),
     # The shared workflow modules' suites. No framework; the exit code is the
     # result. Each was shown to fail before the code it covers existed.
     _suite("sdlc-suite/workflows/_brief.test.js", "Workflow brief module."),
@@ -120,13 +130,13 @@ CHECKS: list[Check] = [
     _suite("sdlc-suite/workflows/_seal.test.js",
            "Bridge seal helpers (SHA-256, UTF-8, hex, XOR keystream, LZW) against Node's crypto and Buffer."),
     _suite("sdlc-suite/workflows/_detect.test.js",
-           "sdlc-maintain's detector: CI allowlist, trust anchor, redaction, exit codes."),
+           "sdlc-maintain's detector: CI allowlist, trust anchor, redaction, exit codes.", alone=True),
     _suite("commandcode-suite/workflows/_runner.test.js",
            "commandcode-suite worktree isolation and sdlc-feature end to end against a fake cmdc. "
            "Before 2026-11-13 the build worktree was force-removed with nothing preserved and the "
            "verifiers ran in the caller's unchanged tree; this suite went red on that code."),
     _suite("sdlc-suite/workflows/_wiring.test.js", "Runtime wiring, default tree.",
-           timeout=WIRING_TIMEOUT),
+           timeout=WIRING_TIMEOUT, args=("--jobs", "auto"), alone=True),
     _suite("sdlc-suite/evals/replay.test.js",
            "Replay evals (cases.v1.json): model/CLI output through the code that turns it into run "
            "decisions (blocked gates, failure class + retry, learning neutralising). Seen red by six "
@@ -169,7 +179,7 @@ CHECKS: list[Check] = [
     _suite("sdlc-suite/tools/test_harvest_normalise.py",
            "Harvest normaliser, scrubber, registry and shape validators. Seen red, one single-fault "
            "mutant at a time, by removing the allowlist '/' boundary (1 failure), hashing the raw "
-           "script body (1 failure) and making scrub return its input (2 failures)."),
+           "script body (1 failure) and making scrub return its input (2 failures).", alone=True),
     _suite("sdlc-suite/tools/test_harvest_ingest.py",
            "Harvest ingest: profiles, allowlist, drift, cursor, store. Seen red (1 to 8 failures per "
            "mutant) by removing the allowlist boundary, bypassing the cwd check, consuming a partial "
@@ -182,7 +192,7 @@ CHECKS: list[Check] = [
            "Harvest detectors D1-D5 on synthetic fixtures. Seen red by counting D1 occurrences "
            "instead of sessions (2 failures), dropping D2's results-differ condition (1), grouping "
            "D4 by error only (2), dropping D5's missing-session guard (1), lowering the floor "
-           "(3) and counting est_tokens per event (1)."),
+           "(3) and counting est_tokens per event (1).", alone=True),
     _suite("sdlc-suite/tools/test_harvest_recall.py",
            "Harvest recall oracle, gate and independent audit. Seen red (2 failures) by reporting "
            "not-evaluable as pass."),
@@ -255,8 +265,8 @@ CHECKS: list[Check] = [
            "subcommand with real flags, the before-task lookup only reads, and live-install links it "
            "into ~/.agents/skills. Seen red by `graph search` (no such subcommand), a `graph add` in "
            "the read-only step, and dropping the manifest link."),
-    _suite("live-install/test_install.py",
-           "The link installer against a fake home and live checkout. Seen red by treating every "
+    Check("live-install", [PY, "live-install/test_install.py"],
+          "The link installer against a fake home and live checkout. Seen red by treating every "
            "symlink as one of ours: a link to /usr/bin/env was then replaced instead of reported."),
     _suite(".hermes/plugins/intel/test_intel.py",
            "Hermes intel radar offline: connectors patched, model faked, store in a temp "
@@ -288,10 +298,13 @@ CHECKS: list[Check] = [
           "ai-ops activity ledger: normalization, redaction properties, miner known answers, every "
           "hook against fixtures, kill switch, latency. Seen red by cutting previews before "
           "redacting: an encoded home path straddling the cut reached a committed registry.",
-          covers=[".ai-ops/tests/test_core.py", ".ai-ops/tests/test_hooks.py", ".ai-ops/tests/test_harnesses.py"]),
+          covers=[".ai-ops/tests/test_core.py", ".ai-ops/tests/test_hooks.py", ".ai-ops/tests/test_harnesses.py"],
+          alone=True),
     _suite("scripts/test_test_agent.py",
            "This runner: a failure must name the check, file:line and rerun command, an unlisted "
            "test file must fail, every check must get a fresh HOME."),
+    _suite("sdlc-suite/tools/test_change_scan.py",
+           "Its output decides which reviewers get called; a trigger it misses silently is a skipped review."),
     _suite("sdlc-suite/tools/test_agent_contracts.py",
            "Every workflow 'your §N' and every '§N of that agent' resolves to a heading that "
            "exists, and the phrases briefs hand an agent stay in its body. Seen red by "
@@ -380,6 +393,11 @@ PY_FRAME = re.compile(r'File "([^"]+)", line (\d+)')
 PATH_LINE = re.compile(r"([\w./@+-]+\.(?:py|m?js|md|json|ya?ml|toml)):(\d+)")
 
 
+def _shown(path: str | Path, root: Path) -> str:
+    """Relative with '/', so a report reads and pastes the same on every OS."""
+    return Path(os.path.relpath(path, root)).as_posix()
+
+
 def _rel(path: str, root: Path) -> str | None:
     p = Path(path.removeprefix("file://"))
     if not p.is_absolute():
@@ -388,7 +406,7 @@ def _rel(path: str, root: Path) -> str | None:
         rel = p.resolve().relative_to(root.resolve())
     except ValueError:
         return None
-    return str(rel) if p.exists() else None
+    return rel.as_posix() if p.exists() else None
 
 
 def locate(output: str, root: Path, check: Check) -> str:
@@ -473,7 +491,7 @@ def write_reports(results: list[Result], report: Path, root: Path) -> None:
                f"- rerun only this: `{r.command}`",
                *([] if "test-agent" in r.command else
                  [f"  (or `python3 scripts/test-agent -k {shlex.quote(r.name)}`)"]),
-               f"- log: `{os.path.relpath(r.log, root)}`",
+               f"- log: `{_shown(r.log, root)}`",
                f"- what this gate protects: {r.why}",
                "", "Failing output (expected vs actual is in these lines):", "", "```"]
         md += r.excerpt
@@ -487,7 +505,7 @@ def write_reports(results: list[Result], report: Path, root: Path) -> None:
         "passed": not failed,
         "total": len(results),
         "failed": len(failed),
-        "checks": [{**r.__dict__, "log": os.path.relpath(r.log, root)} for r in results],
+        "checks": [{**r.__dict__, "log": _shown(r.log, root)} for r in results],
     }, indent=2) + "\n", encoding="utf-8")
 
     suite = ET.Element("testsuite", name="test-agent", tests=str(len(results)),
@@ -502,13 +520,16 @@ def write_reports(results: list[Result], report: Path, root: Path) -> None:
 
 
 def run(checks: list[Check], root: Path, report: Path, only: str | None = None,
-        guard: bool = True) -> int:
+        guard: bool = True, jobs: int = 1) -> int:
     if report.exists():
         shutil.rmtree(report)
     logs = report / "logs"
     logs.mkdir(parents=True)
     node = shutil.which("node")
     selected = [c for c in checks if only is None or only in c.name]
+    names = [c.name for c in selected]
+    if len(set(names)) != len(names):
+        raise ValueError(f"two checks share a name, so one result would hide the other: {names}")
     results: list[Result] = []
     if guard and (only is None or only in "every-test-file-is-run"):
         start = time.monotonic()
@@ -527,13 +548,20 @@ def run(checks: list[Check], root: Path, report: Path, only: str | None = None,
     if only is not None and not selected and not results:
         print(f"no check matches -k {only!r}; see --list", file=sys.stderr)
         return 2
-    for check in selected:
+
+    def one(check: Check) -> Result:
         r = run_check(check, root, logs, node)
-        results.append(r)
         print(f"{'ok  ' if r.passed else 'FAIL'} {r.name} ({r.seconds:.1f} s)", flush=True)
+        return r
+
+    together = [c for c in selected if not c.alone]
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        done = dict(zip([c.name for c in together], pool.map(one, together)))
+    done.update((c.name, one(c)) for c in selected if c.alone)
+    results += [done[c.name] for c in selected]
     write_reports(results, report, root)
     failed = [r for r in results if not r.passed]
-    summary = os.path.relpath(report / "summary.md", root)
+    summary = _shown(report / "summary.md", root)
     if failed:
         print(f"\n{len(failed)} of {len(results)} failed: " + ", ".join(r.name for r in failed))
         print(f"details, file:line and rerun commands: {summary}")
@@ -548,13 +576,15 @@ def main() -> int:
     ap.add_argument("--list", action="store_true", help="print the check names and exit")
     ap.add_argument("--report", type=Path, default=ROOT / ".test-report",
                     help="report directory (default: .test-report)")
+    ap.add_argument("-j", "--jobs", type=int, default=max(1, min(8, (os.cpu_count() or 2) // 2)),
+                    help="checks to run side by side (default: half the cores, at most 8)")
     args = ap.parse_args()
     if args.list:
         print("every-test-file-is-run")
         for c in CHECKS:
             print(c.name)
         return 0
-    return run(CHECKS, ROOT, args.report, args.only)
+    return run(CHECKS, ROOT, args.report, args.only, jobs=args.jobs)
 
 
 if __name__ == "__main__":

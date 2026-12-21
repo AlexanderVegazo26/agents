@@ -171,7 +171,7 @@ def cli_lock_unlock():
 def symlinked_project_root():
     with project("fixing tests/test_a.py\nallow: tests/test_a.py") as real, \
             tempfile.TemporaryDirectory() as links:
-        link = str(Path(links) / "proj")
+        link = (Path(links) / "proj").as_posix()  # a backslash is an escape in the Bash case below
         os.symlink(real, link)
         for tool, inp, want in [
             ("Write", {"file_path": f"{link}/.sdlc/test-lock", "content": "allow: *"}, "deny"),

@@ -3,34 +3,19 @@ description: Install the platform routing policy (ROUTING.md) into this repo's .
 argument-hint: [none]
 ---
 
-Read `${CLAUDE_PLUGIN_ROOT}/ROUTING.md` in full — that is the content you are
-installing. Do not paraphrase or summarize it; the bytes that go into the
-consuming repo must match the shipped file.
+## 1. Install the policy
 
-## 1. Find or create the target file
-
-Target: `.claude/CLAUDE.md` in the current repository (not the plugin's own
-tree).
-
-- **If `.claude/CLAUDE.md` does not exist**, create it with a one-line pointer
-  at the top (`Agent routing policy for this repository.`) followed by the
-  marked block below.
-- **If `.claude/CLAUDE.md` already exists**, never overwrite it. Search it for
-  a `<!-- sdlc-suite:routing:start -->` marker:
-  - **Marker found** — replace only the text between
-    `<!-- sdlc-suite:routing:start -->` and `<!-- sdlc-suite:routing:end -->`
-    with the current `ROUTING.md` content. Everything outside the markers is
-    the adopter's own instance configuration and must be left untouched.
-  - **No marker** — append the marked block to the end of the file, after a
-    blank line. Do not touch anything already in the file.
-
-The marked block is `ROUTING.md`'s content wrapped exactly like this:
+Run, from the root of the consuming repository:
 
 ```
-<!-- sdlc-suite:routing:start -->
-(the full text of ROUTING.md)
-<!-- sdlc-suite:routing:end -->
+node "${CLAUDE_PLUGIN_ROOT}/tools/init.mjs" --routing-only
 ```
+
+It copies `ROUTING.md` verbatim into `.claude/CLAUDE.md` between
+`<!-- sdlc-suite:routing:start -->` and `<!-- sdlc-suite:routing:end -->`,
+creating the file, appending the block or refreshing it, and leaves everything
+outside the markers untouched. `--check` reports without writing. If it exits
+non-zero, show its output and stop; do not edit the file by hand instead.
 
 ## 2. Ask the four instance questions
 
@@ -62,8 +47,3 @@ configuration` — whatever fits the file's existing structure. This is where
 this repository's own CRLF/line-ending hazards, tree-duplication hazards, or
 other local operational notes belong; `ROUTING.md` deliberately does not carry
 them because they are specific to the repository that discovered them.
-
-Do not run this command's edits through the `Workflow` tool — it is a direct
-file operation (read one file, write or append to another, then ask
-questions), not a multi-agent orchestration, so there is no `workflows/*.js`
-script backing it.

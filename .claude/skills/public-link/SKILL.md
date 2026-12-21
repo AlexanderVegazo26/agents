@@ -1,7 +1,7 @@
 ---
 name: public-link
-version: 1.0.0
-description: Put something running on this machine (a prototype, a dev server, a rendered preview, a video or a static folder) on a public HTTPS link through a Cloudflare tunnel, only after the user says yes, and report the URL with how to stop it. Load when the work produced something a person views in a browser and they may want to open it on a phone or send it to someone. Not a deploy. Do NOT use for production hosting, for anything holding real credentials or unapproved real data, or to expose a database, admin port or API without its own auth.
+version: 1.1.0
+description: Give something running on this machine (prototype, dev server, preview, video, static folder) a public HTTPS link through a Cloudflare tunnel, only after the user says yes. Load when the work produced something a person views in a browser and may want on a phone or to share. Do NOT use for production hosting, for real credentials or unapproved real data, or to expose a database, admin port or unauthenticated API.
 ---
 
 # Public link (Cloudflare tunnel)

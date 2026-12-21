@@ -1,7 +1,7 @@
 ---
 name: refactoring-mechanics
-version: 1.0.0
-description: Safe, behavior-preserving transformation technique — characterization tests as a safety net, finding seams, small verified steps, and a catalog of standard low-risk transformations. Use whenever software-engineer restructures existing code without intending to change its behavior. Do NOT use for deciding what to modernize and in what order (that is `sdlc-suite:legacy-modernization`) or for tracking and prioritizing debt (that is `sdlc-suite:technical-debt-management`) — this is the moment-to-moment mechanics once the decision to change is made.
+version: 1.1.0
+description: Restructure code without changing its behavior, using characterization tests, seams and small verified steps. Load when restructuring existing code. Do NOT use to decide what to modernize and in what order (`sdlc-suite:legacy-modernization`) or to track and prioritize debt (`sdlc-suite:technical-debt-management`).
 ---
 
 # Refactoring Mechanics

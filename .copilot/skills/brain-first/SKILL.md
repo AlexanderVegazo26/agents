@@ -1,7 +1,7 @@
 ---
 name: brain-first
-version: 1.0.0
-description: Check the user's long-term memory before acting. On a machine with the Basic Memory CLI (`bm`) or the Graphiti CLI (`graph`) on PATH, or their MCP servers (`basic-memory`, `graphiti`), search them for the repository and the task before you plan, edit or ask the user anything, so you don't repeat a mistake an earlier session already recorded or ask a question the user already answered. Load at the start of every coding, debugging, ops or review task in a repository. Do NOT use for a one-line answer that needs no repository context, and when neither CLI nor MCP server is reachable, say so in one line and carry on.
+version: 1.1.0
+description: Search the user's long-term memory (Basic Memory `bm`, Graphiti `graph`, or their MCP servers) before acting, so you don't repeat a recorded mistake or ask an answered question. Load at the start of every coding, debugging, ops or review task in a repository. Do NOT use for a one-line answer that needs no repository context; if neither memory is reachable, say so in one line and carry on.
 ---
 
 # Brain First

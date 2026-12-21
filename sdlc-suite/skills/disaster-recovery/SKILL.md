@@ -1,7 +1,7 @@
 ---
 name: disaster-recovery
-version: 1.0.0
-description: Planning and testing recovery from major infrastructure loss — RTO/RPO definition, backup validation, and failover procedures. Load when defining DR requirements or reviewing whether a system could actually recover from a major outage. Do NOT use for keeping the business operating while systems are down (that is `sdlc-suite:business-continuity`) or for day-to-day incident mitigation (that is `sdlc-suite:incident-response`).
+version: 1.1.0
+description: Define RTO/RPO, validate backups and test failover, so systems can be recovered from a major infrastructure loss. Load when setting or reviewing recovery requirements. Do NOT use for keeping the business running meanwhile (`sdlc-suite:business-continuity`) or for mitigating a live incident (`sdlc-suite:incident-response`).
 ---
 
 # Disaster Recovery

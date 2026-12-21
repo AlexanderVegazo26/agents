@@ -1,7 +1,7 @@
 ---
 name: image-generation
-version: 1.0.0
-description: Generate a local mockup, wireframe or visual-exploration image with Qwen-Image-2.1 through stable-diffusion.cpp, and report it as a generated illustration, never as evidence. Load when a design discussion would be clearer with a picture and the machine has the model configured. Do NOT use to show what an implementation actually looks like — that is a screenshot of the running app — or for video and animation, which is `sdlc-suite:motion-graphics`.
+version: 1.1.0
+description: Generate a mockup, wireframe or concept image on this machine with Qwen-Image, reported as an illustration and never as evidence. Load when a design discussion needs a picture and the model is configured here. Do NOT use to show what an implementation looks like (take a screenshot) or for video (`sdlc-suite:motion-graphics`).
 ---
 
 # Image Generation

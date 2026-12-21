@@ -1,7 +1,7 @@
 ---
 name: caching-and-invalidation
-version: 1.0.0
-description: Cache invalidation strategies and staleness failure modes — what to actually check for stale reads, read-your-own-writes violations, cache stampedes, and multi-layer inconsistency. Use whenever software-engineer or database-engineer introduces a cache layer, and whenever qa-engineer or site-reliability investigates a staleness or consistency issue involving one. Do NOT use for cross-service consistency models or replication lag as a distributed-design question — that is `sdlc-suite:distributed-systems`.
+version: 1.1.0
+description: Choose a cache invalidation strategy and find staleness bugs such as stale reads, read-your-own-writes violations, stampedes and disagreeing layers. Load when adding or changing a cache, or investigating stale data behind one. Do NOT use for cross-service consistency or replication lag (`sdlc-suite:distributed-systems`).
 ---
 
 # Caching and Invalidation

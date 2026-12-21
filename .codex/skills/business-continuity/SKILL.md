@@ -1,7 +1,7 @@
 ---
 name: business-continuity
-version: 1.0.0
-description: Ensuring critical business functions can continue through a major disruption — beyond technical DR, covering process, staffing, and communication continuity. Load when assessing organizational resilience to a major disruption, not just system recovery. Do NOT use for the technical recovery mechanics themselves — RTO/RPO, backups, failover — that is `disaster-recovery`, whose commitments this skill's plans depend on.
+version: 1.1.0
+description: Plan how critical business functions keep running through a major disruption, covering process, staffing and communication. Load when assessing an organization's resilience. Do NOT use for recovering the systems themselves, such as RTO/RPO, backups and failover (`disaster-recovery`).
 ---
 
 # Business Continuity
