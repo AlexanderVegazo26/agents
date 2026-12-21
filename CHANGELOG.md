@@ -9,6 +9,10 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ## [Unreleased]
 
+### Changed
+
+- `local-offload` 1.2.1 (plugin 3.0.2): the escalation ladder names the `sonnet` and `opus` aliases instead of 5.5 model versions.
+
 ### Added
 
 - `/change-scan` (`tools/change_scan.py`): lists a change's files, their roles and the

@@ -1,6 +1,6 @@
 ---
 name: local-offload
-version: 1.2.0
+version: 1.2.1
 description: Cut cloud-model token use by handing reading-heavy, low-judgment steps (summaries of big files, logs and diffs, first drafts, extraction, classification) to local models with `llm-ask`, then verifying the result yourself. Load at the start of a substantial task when `llm-ask` is on PATH. Do NOT use for security, auth, payments or architecture decisions, or when `llm-ask tiers` reports no endpoint.
 ---
 
@@ -29,8 +29,8 @@ shown it cannot (it failed the check below twice, or the step is a kind it is no
 | Rung | Models | When |
 |---|---|---|
 | 1. Local | `llm-ask` tiers (this machine) | whenever possible: the default for every offloadable step |
-| 2. Medium | Claude Sonnet 5.5 in Claude Code; in Command Code a strong paid **non-Claude** model | only when local is not good enough for the step |
-| 3. High | Claude Opus 5.5, in Claude Code | only when absolutely needed: the medium rung failed, or the step is the hardest judgment in the task |
+| 2. Medium | Claude Sonnet (`sonnet`) in Claude Code; in Command Code a strong paid **non-Claude** model | only when local is not good enough for the step |
+| 3. High | Claude Opus (`opus`), in Claude Code | only when absolutely needed: the medium rung failed, or the step is the hardest judgment in the task |
 
 - Never run Claude models through Command Code; Claude models run in Claude Code.
 - Escalate one rung at a time, and say why ("local draft failed the tests twice", "security decision").
