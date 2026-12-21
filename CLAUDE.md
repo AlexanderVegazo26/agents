@@ -41,39 +41,20 @@ missing primitives, the `agent` tool (sub-agent dispatch as separate `pi -p`
 sessions) and the `workflow` tool (the `workflows/*.js` sandbox) — and every
 README.
 
-That distinction is not pedantry. An earlier version of this paragraph said all
-six trees were generated in full, and the consequence was measured: the entire
-runtime wiring landed in `sdlc-suite/workflows/` while `.claude/workflows/`
-stayed byte-identical to its pre-change state for six commits, because the
-author reasonably believed generation would carry it — and no gate in the
-repository noticed. `.claude/workflows/` is generated now, and checked. The other
-two workflow trees target different runtimes, so they are ported by hand; a
-change to one of them still has to be made three times.
+The other two workflow trees target different runtimes and are ported by hand, so a
+change to one of them has to be made three times. `.claude/workflows/` is generated
+and checked.
 
-**If an agent vanishes from the roster, check its line endings first.** Five agents
-silently stopped registering — dispatch failed with "agent type not found" — and every
-one had CRLF in its frontmatter; normalising to LF restored them in the same session.
-The CRLF was never authored, git's autocrlf introduced it on checkout, which is what
-the "LF will be replaced by CRLF" warnings report. Two hypotheses were falsified and
-should not be retried: description length (a 480-char broken one sat beside a 659-char
-working one) and the `INVOKE WHEN:` colon-space in unquoted YAML (nine carry it, five
-broke).
+**If an agent vanishes from the roster, check its line endings first.** CRLF in
+frontmatter stops an agent registering ("agent type not found"), and git's autocrlf
+can introduce it on checkout. Description length and the `INVOKE WHEN:` colon are not
+the cause.
 
-`.gitattributes` pins `*.md`, and since 2026-09-02 also `*.toml`, `*.json`, `*.py`,
-`*.js`, `*.yaml` and `*.yml` — the extensions `.codex/agents/`, `.copilot/agents/` and
-the `exploration-charter` schema template use, every one of which sat CRLF in the
-working tree with an empty `attr/` because only `*.md` was ever claimed. **Treat that
-pin as half a mitigation.** It governs what git writes on checkout and what it stores
-on commit; it cannot reach a generator, which writes to disk outside git entirely.
-Until 2026-09-02 all four `convert-agents.py` scripts wrote in Python's default text
-mode, so a single `python sync-all.py` on Windows re-emitted CRLF into every generated
-definition — measured at 88 of 88 regenerated files, with the CRLF landing in the
-frontmatter itself (`---\r\nname: ...`). Each converter and `generate_trees.py` now
-pass `newline="\n"` explicitly, which is the other half. Neither half covers an
-extensionless definition such as `kflow`, nor an untracked one git cannot see, so the
-check to trust is `python sdlc-suite/tools/eol_check.py --check`, which reads the
-bytes of every file in the definition trees rather than an extension list, the index,
-or `file -b`.
+`.gitattributes` pins `*.md`, `*.toml`, `*.json`, `*.py`, `*.js`, `*.yaml` and
+`*.yml`, and the generators write with `newline="\n"`. Neither covers an extensionless
+definition such as `kflow` or an untracked file, so verify with
+`python sdlc-suite/tools/eol_check.py --check`, which reads the bytes of every file in
+the definition trees.
 
 Definitions are read fresh per invocation, so an edit takes effect without a restart —
 which also means a broken one breaks immediately.
