@@ -7,7 +7,7 @@ A software-development-lifecycle (SDLC) agent suite: specialist agents, the skil
 
 | Tree | Agents | Skills | Workflows | Commands |
 |---|---|---|---|---|
-| `.claude/` | 25 | 70 | 7 | — |
+| `.claude/` | 25 | 71 | 7 | — |
 | `sdlc-suite/` | 25 | 68 | 7 | 13 |
 | `commandcode-suite/` | 25 | 68 | 6 | 6 |
 | `.kimi-code/` | 25 | 76 | 6 | — |
