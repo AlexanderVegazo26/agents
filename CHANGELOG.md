@@ -9,6 +9,11 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`/sdlc-feature`: a `|` inside a returned design item no longer stops the run (Hay Mesa HU 15).** The item line is cut only at `| fix:`, `| criteria:` and `| scope:`; a `|` inside the gap or the fix stays in that text. A repeated field, or a `| word:` that names no field, is still unreadable.
+- **`/sdlc-feature`: a repair fixes a sibling case only inside the change set (Hay Mesa HU 15).** The extra round's fixer guarded a route the feature never touched, the `external.outOfScope` gate refused it and the run waited for a person. The repairs (the loop, the CI repair and the extra round) are now shown the change set the gate uses; a sibling outside it goes to the manifest's new optional `deferredSiblings`, never keeps the finding open, and is listed for a person. The gate is unchanged.
+
 ### Changed
 
 - `local-offload` 1.2.1 (plugin 3.0.2): the escalation ladder names the `sonnet` and `opus` aliases instead of 5.5 model versions.

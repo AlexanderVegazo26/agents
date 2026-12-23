@@ -175,7 +175,12 @@ Five rules the run carries every time, with nothing to switch on:
 - **A repair fixes the class.** The repairing builder names the class of each
   finding, covers its sibling cases with tests and lists them in the manifest's
   optional `siblingCases`; the re-verifier keeps a finding open while a sibling is
-  uncovered. The siblings are kept in each round's record in `repairRounds`.
+  uncovered. The siblings are kept in each round's record in `repairRounds`. A
+  sibling is fixed only in the change set, the files the build manifests name
+  (the same set the extra round's `external.outOfScope` gate checks). A sibling
+  whose code is in any other file is not touched: the builder lists it in
+  `deferredSiblings`, it does not keep the finding open, and it reaches
+  `humanDecisionRequired` as a backlog line (for the extra round, only the count).
 - **A confirmed new case does not block.** Each finding carries an optional
   `blockingBasis`, saying why it blocks: `listed-case`, `invariant`,
   `regression`, `security`, `data`, `money`, `production`, `process-gate`, or
@@ -475,6 +480,11 @@ each, in a form the workflow reads (and `None.` when there is nothing to return)
 ```
 - **RET-1** — <what is unsettled> | fix: <recommended fix, or none> | criteria: AC-1, AC-3 | scope: within
 ```
+
+A line is cut only at a `|` that opens a field (`| fix:`, `| criteria:`,
+`| scope:`), so a `|` inside the gap or the fix (a union `A | B`) stays part of
+that text. A `| word:` naming any other field, or a field given twice, still
+makes the item unreadable.
 
 Before Build the workflow classifies each item. Only the section is read, never
 a fenced code block, and criteria are matched (case-normalised) against the
