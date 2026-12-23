@@ -296,7 +296,7 @@ TARGETS = {
     # `generated_by: ai-ops`) are repo-local, not part of the suite: protect them from
     # pruning instead of shipping them to every adopter.
     ".claude": Target(".claude", namespaced=False, agent_ext=".md", agent_format="markdown",
-                      workflows=True, local_skills=_ai_ops_skills(".claude")),
+                      workflows=True, local_skills={"verify"} | _ai_ops_skills(".claude")),
 
     # Command Code. Keeps the namespace — it is the one port whose references are
     # already namespaced, and changing that is a behavioural decision, not a
