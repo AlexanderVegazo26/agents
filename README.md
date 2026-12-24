@@ -161,10 +161,10 @@ These directories are independent of the generated trees. Each needs software th
 
 ## Versioning and releases
 
-- The plugin version lives in `sdlc-suite/.claude-plugin/plugin.json`. It is currently `3.0.1`. `.claude-plugin/marketplace.json` carries the same number and is regenerated from it with `python sdlc-suite/tools/bump.py --marketplace`; do not edit it by hand.
+- The plugin version lives in `sdlc-suite/.claude-plugin/plugin.json`. `.claude-plugin/marketplace.json` carries the same number and is regenerated from it with `python sdlc-suite/tools/bump.py --marketplace`; do not edit it by hand.
 - Each agent and skill also carries its own `version:`. `python sdlc-suite/tools/bump.py --versions` prints them all. The rules for when each one moves are in [`CONTRIBUTING.md`](CONTRIBUTING.md#versioning-and-compatibility).
-- [`CHANGELOG.md`](CHANGELOG.md) follows Keep a Changelog. It has entries for 1.1.0, 1.2.0 and 2.0.0 and an Unreleased section. It has no 3.x entry, so it does not yet describe the changes between 2.0.0 and the current 3.0.1.
-- Tagged releases and their source archives are published on the [GitHub Releases page](https://github.com/AlexanderVegazo26/agents/releases). If that page has no entry for the version in `plugin.json`, install from the default branch as shown above.
+- [`CHANGELOG.md`](CHANGELOG.md) follows Keep a Changelog.
+- No release has been published on GitHub. Install from the default branch as shown above.
 
 ## Contributing, security, license
 
