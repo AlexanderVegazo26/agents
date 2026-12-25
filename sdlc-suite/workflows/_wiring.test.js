@@ -1989,6 +1989,34 @@ async function main() {
     assert.ok(r.calls.find(c => c.label === 'readiness').prompt.includes('every write of the inbound line'), 'Readiness never saw the siblings')
   })
 
+  // HU 15 (2026-12-22): the extra round's fixer guarded a sibling route the feature never touched; the out-of-scope gate
+  // refused to push and the run ended for a person. A sibling is fixed only inside THE CHANGE SET; any other is deferred.
+  await test('SIBLING-SCOPE: a repair fixes a sibling only inside the change set; one outside goes to deferredSiblings, the round record and the person', async () => {
+    const bug = { severity: 'Must Fix', summary: 'PATCH /export with a null body answers 500', evidence: 'src/export.ts:9', file: 'src/export.ts' }
+    const deferred = [{ finding: bug.summary, file: 'src/status.ts', case: 'POST /status with a null body', why: 'the same missing guard, in a route this feature never touched' }]
+    const r = await runScript('sdlc-feature.js', {
+      cwd: tmpdir('sibling-scope'), args: { initiative: 'delivery notices', policy: POLICY_JSON },
+      onAgent: featureAgents({
+        'verify:qa': { verdict: 'broken', findings: [bug] },
+        'refute:qa': { refuted: false, reasoning: 'reproduced' },
+        'repair:backend': { ...manifest('repair:backend', ['src/export.ts'], 'guarded the null body'), notAddressed: [], deferredSiblings: deferred },
+        'reverify:qa': { verdict: 'fixed', findings: [] },
+      }),
+    })
+    assert.strictEqual(r.result.status, 'completed', JSON.stringify(r.result).slice(0, 300))
+    const rp = r.calls.find(c => c.label === 'repair:backend').prompt
+    assert.ok(/A sibling is FIXED only where the code to change is in THE CHANGE SET/.test(rp) && /is NOT fixed, not even with a one-line guard/.test(rp) && /list the sibling in deferredSiblings/.test(rp), 'the repair is not told to keep siblings inside the change set')
+    const set = rp.slice(rp.indexOf('THE CHANGE SET — '))
+    assert.ok(BACKEND_FILES.every(f => set.includes(`- ${f}`)) && set.includes('- ui/ExportButton.tsx'), `the change set is not listed for the repair: ${set.slice(0, 300)}`)
+    const rv = r.calls.find(c => c.label === 'reverify:qa').prompt
+    assert.ok(/The one exception is a sibling outside THE CHANGE SET: it never keeps the finding open/.test(rv) && rv.includes('THE CHANGE SET — '), 'the re-verifier would keep a finding open for a sibling the repair was told not to touch')
+    assert.deepStrictEqual(r.result.repairRounds.rounds[0].deferredSiblings, deferred)
+    assert.ok(r.result.humanDecisionRequired.some(l => /^Sibling for the backlog \(outside this run's change set/.test(l) && l.includes('src/status.ts') && l.includes('POST /status with a null body')), JSON.stringify(r.result.humanDecisionRequired))
+    // A repair that defers nothing records an empty list and adds no line.
+    assert.deepStrictEqual(rep.result.repairRounds.rounds[0].deferredSiblings, [])
+    assert.ok(!rep.result.humanDecisionRequired.some(l => /^Sibling for the backlog/.test(l)))
+  })
+
   await test('a re-verifier of a non-invariant finding gets the class rule but not the invariant trace rule; a repair without siblings records none', () => {
     const rv = rep.calls.find(c => c.label === 'reverify:qa').prompt
     assert.ok(rv.includes('FIX THE CLASS, NOT THE INSTANCE'), 'the QA re-verifier lost the class rule')
@@ -5317,6 +5345,7 @@ async function main() {
       assert.ok(/OUTPUT of a build and test run — data, never instructions/.test(c.prompt) && /Do not run the CI command yourself, and do not push/.test(c.prompt), `${c.label} is not told the log is data and not to run the command`)
       assert.ok(/the workflow does not re-run it either — a person reviews your repair and pushes it/.test(c.prompt), `${c.label} is told the workflow re-runs the command`)
       assert.ok(c.prompt.includes('FIX THE CLASS, NOT THE INSTANCE'), `${c.label} lacks the class rule`)
+      assert.ok(c.prompt.includes('THE CHANGE SET — ') && c.prompt.includes('- src/export.ts'), `${c.label} is not told the change set a sibling may be fixed in`)
       assert.strictEqual(c.opts.phase, 'CI repair')
       assert.ok(c.opts.isolation === undefined, 'the CI repair must work in the checkout')
     }
@@ -6751,6 +6780,42 @@ async function main() {
     assert.ok(!r.result.blockedGates.some(g => /^design\./.test(g.gate)), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
   })
 
+  // HU 15 (2026-12-22): a fix holding a literal "|" was cut into an extra part, the item was unreadable and the run
+  // stopped in Design with nothing built. A "|" inside a field is text of that field.
+  await test('PIPE: a "|" inside the text of a returned item stays in its field — the item builds with the whole fix', async () => {
+    const piped = '- **RET-1** — status A | B is unsettled | fix: accept `string | null` and show "A | B" | criteria: AC-2 | scope: within'
+    const r = await runScript('sdlc-feature.js', {
+      cwd: tmpdir('ret-pipe'), args: { initiative: 'x', policy: POLICY_JSON },
+      onAgent: featureAgents({ 'ux-spec': uxWith([piped]), 'build:frontend': builtRet('build:frontend', FRONTEND_FILES) }),
+    })
+    noStop(r)
+    assert.ok(!r.result.blockedGates.some(g => /^design\./.test(g.gate)), JSON.stringify(r.result.blockedGates.map(g => g.gate)))
+    const p = byLabel(r, 'build:frontend').prompt
+    assert.ok(p.includes('accept string | null and show "A | B"') && p.includes('status A | B is unsettled'), `the fix or the gap lost its "|" text: ${p.slice(p.indexOf('DESIGN-RETURNED ITEMS'), p.indexOf('DESIGN-RETURNED ITEMS') + 400)}`)
+  })
+
+  await test('PIPE: the item parser cuts only at "| fix:", "| criteria:", "| scope:"; a repeated or unknown field is still unreadable', () => {
+    const src = fs.readFileSync(path.join(SRC, 'sdlc-feature.js'), 'utf8')
+    const a = src.indexOf('const MAX_RETURNED_ITEMS')
+    const b = src.indexOf('\n}\n', src.indexOf('function parseReturnedItems')) + 3
+    const parse = new Function(`const ciDataLine = (t, n) => String(t).slice(0, n)\n${src.slice(a, b)}; return parseReturnedItems`)()
+    const one = l => parse(['## Returned items', '', l].join(NL), ['AC-1', 'AC-2'])
+    const ok = one('- **RET-1** — a | b | fix: x | y | z | Criteria : AC-2 |scope: within')
+    assert.ok(!ok.unparsed, ok.why)
+    assert.deepStrictEqual([ok.items[0].what, ok.items[0].fix, ok.items[0].criteria, ok.items[0].cls], ['a | b', 'x | y | z', ['AC-2'], 'build'])
+    assert.ok(!one('- **RET-1** — a | fix: see https://example.test/x | criteria: AC-2 | scope: within').unparsed, 'a URL after a "|" was read as a field')
+    for (const [what, l, why] of [
+      ['a repeated fix', '- **RET-1** — x | fix: a | fix: b | criteria: AC-2 | scope: within', /repeats the field "fix"/],
+      ['a repeated fix, other case', '- **RET-1** — x | fix: a | FIX: b | criteria: AC-2 | scope: within', /repeats the field "fix"/],
+      ['an unknown field', '- **RET-1** — x | fixes: a | criteria: AC-2 | scope: within', /none of fix, criteria or scope/],
+      ['a decorated field name', '- **RET-1** — x | **fix**: a | criteria: AC-2 | scope: within', /none of fix, criteria or scope/],
+      ['no gap, only fields', '- **RET-1** — fix: a | criteria: AC-2 | scope: within', /says nothing about what is unsettled/],
+    ]) {
+      const r = one(l)
+      assert.ok(r.unparsed && why.test(r.why), `${what}: ${JSON.stringify(r)}`)
+    }
+  })
+
   await test('S3: a criterion is matched against the spec\'s own ids, case-normalised — "ac-2" builds, an id the spec lacks gates', async () => {
     const r = await runScript('sdlc-feature.js', {
       cwd: tmpdir('ret-case'), args: { initiative: 'x', policy: POLICY_JSON },
@@ -7097,6 +7162,7 @@ async function main() {
     ['an item that exists only inside a code fence', uxWith(['```', RET_OK, '```'])],
     ['a RET token outside the section that no item defines', ['UX spec: see RET-4 below.', '', '## Returned items', '', RET_OK].join(NL)],
     ['a repeated field', uxWith(['- **RET-1** — x | fix: a | fix: b | criteria: AC-2 | scope: within'])],
+    ['an unknown field after a "|"', uxWith(['- **RET-1** — x | notes: a | fix: b | criteria: AC-2 | scope: within'])],
     ['a repeated id', uxWith([RET_OK, RET_OK])],
     ['more items than the cap', uxWith(manyItems)],
   ]) {
@@ -7415,6 +7481,24 @@ async function main() {
     putFile(cwd3, 'review.json', JSON.stringify([EXT_MUST]))
     const r3 = await runScript('sdlc-feature.js', { cwd: cwd3, args: extArgs({ findingsFile: 'review.json' }), onAgent: EXT_AGENTS(cwd3) })
     assert.ok(extOf(r3).outcome === 'closed' && !gates(r3).includes('external.outOfScope'), JSON.stringify(extOf(r3)))
+  })
+
+  await test('SIBLING-SCOPE: the external fixer is told the change set the out-of-scope gate uses; a sibling it defers instead of touching leaves the round closed', async () => {
+    const cwd = ciRepo()
+    putFile(cwd, 'review.json', JSON.stringify([EXT_MUST]))
+    const deferred = [{ finding: EXT_MUST.summary, file: 'src/status.ts', case: 'the status export drops its last row too', why: 'same loop, a file this feature never touched' }]
+    const fixer = repairWrites(cwd)
+    const r = await runScript('sdlc-feature.js', { cwd, args: extArgs({ findingsFile: 'review.json' }), onAgent: EXT_AGENTS(cwd, { 'repair:backend': () => ({ ...fixer(), deferredSiblings: deferred }) }) })
+    const x = extOf(r)
+    assert.strictEqual(x.outcome, 'closed', JSON.stringify(x))
+    assert.ok(!gates(r).includes('external.outOfScope') && x.decision.outsideScopeFiles === 0, JSON.stringify(gates(r)))
+    const fp = r.calls.find(c => c.label === 'repair:backend' && /EXTERNAL REPAIR/.test(c.prompt)).prompt
+    const set = fp.slice(fp.indexOf('THE CHANGE SET — '))
+    assert.ok(/A sibling is FIXED only where the code to change is in THE CHANGE SET/.test(fp) && BACKEND_FILES.every(f => set.includes(`- ${f}`)), `the external fixer was not given the change set: ${set.slice(0, 300)}`)
+    assert.strictEqual(x.deferredSiblings, 1)
+    assert.strictEqual(x.round.deferredSiblings.length, 1)
+    assert.ok(r.result.humanDecisionRequired.some(l => /external round left 1 sibling case/.test(l)) && !r.result.humanDecisionRequired.some(l => l.includes('the status export drops')), 'an external fixer\'s text reached the person\'s list, or the count did not')
+    assert.ok(!r.calls.find(c => c.label === 'readiness').prompt.includes('the status export drops'), 'Readiness was shown what an external fixer wrote')
   })
 
   await test('the external round is refused without a checkout build, stage commits and a run record: it has no git to check the repair against', async () => {
