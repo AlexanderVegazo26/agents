@@ -12,11 +12,13 @@ repository has already been bitten by that once.
 
 ## Which tree to edit
 
-**`sdlc-suite/` is the only hand-edited tree.** `.claude/`, `commandcode-suite/`,
-`.kimi-code/`, `.copilot/`, `.codex/` and `.agents/` are all generated from it:
+**`sdlc-suite/` is the only tree to edit for agents and skills.** Those in `.claude/`,
+`commandcode-suite/`, `.kimi-code/`, `.copilot/`, `.codex/` and `.agents/` are generated from it, and
+so are `.claude/workflows/`, `.pi/prompts/`, `.hermes/skills/` and the root `AGENTS.md` and
+`.hermes.md`. [`CLAUDE.md`](CLAUDE.md) has the table of sources and targets.
 
 ```sh
-python sdlc-suite/tools/generate_trees.py          # regenerate all six
+python sdlc-suite/tools/generate_trees.py          # regenerate all eight
 python sdlc-suite/tools/generate_trees.py --check  # CI mode: non-zero if any drifted
 ```
 
@@ -35,10 +37,11 @@ the namespace, drops `Agent(x)` grants its vocabulary has no name for, and omits
 `sdlc-suite/MODEL-ROUTING.md`). Kimi adds `whenToUse` and keeps six workflow-launcher skills
 of its own that the generator must never prune.
 
-**One thing the generator does NOT cover: `workflows/`.** It reads only `agents/`
-and `skills/`. A change to a workflow script still has to be ported by hand
-across `sdlc-suite/`, `.claude/`, `commandcode-suite/` and `.kimi-code/`, and
-nothing checks that you did. That is a known gap, not a settled design.
+**One thing the generator does NOT cover: the workflow ports.** It writes
+`sdlc-suite/workflows/*.js` to `.claude/workflows/` only. A change to a workflow
+script still has to be ported by hand to `commandcode-suite/workflows/` and
+`.kimi-code/workflows/`, and nothing checks that you did. That is a known gap,
+not a settled design.
 
 ## Before opening a pull request
 
