@@ -207,10 +207,10 @@ CHECKS: list[Check] = [
            "round, and exiting 0 on an unreadable input."),
     _suite("sdlc-suite/tools/factory.test.mjs",
            "The dual-build factory: isolated builders, blind reviewers, reproduced bugs only, the "
-           "landing queue. Seen red by 60 one-at-a-time faults (each is in the file's header), among "
+           "landing queue. Seen red by one-at-a-time faults (each is in the file's header), among "
            "them a clone that keeps FETCH_HEAD, one clone shared by all checks, a status that names "
            "the builders, a fixed label, one 42 counting as a bug, a state write that can overwrite "
-           "another's, and a commit made after the review that is left out, or lands, in silence."),
+           "another's, and a task queued at anything but the reviewed commit."),
     Check("test_edl_tools.py",
           [PY, "-I", "-m", "unittest", "discover",
            "-s", "sdlc-suite/skills/video-editing/scripts", "-p", "test_*.py"],

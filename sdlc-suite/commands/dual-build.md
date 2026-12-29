@@ -63,7 +63,8 @@ dirs, the diff commands and this rule:
 > directory, never from an absolute path. Answer per solution: pass, or one
 > summary and one script file per bug.
 
-Do not tell them who built what, where the builders worked, or what you think.
+Do not tell them the task id, who built what, where the builders worked, or what
+you think.
 File what each returns, unchanged:
 
 - `verdict --task <id> --reviewer <1|2> --solution <A|B> --pass`
@@ -85,23 +86,28 @@ that reviewer once: it files a script that works, or passes the solution.
 - `failed`: stop, and take the bugs to the user.
 
 The triggers in `ROUTING.md` section 1 still apply to the winner. If one fires, such as
-`security-engineer`, invoke that agent before queueing. A fix is committed on `branch`,
-from a separate worktree, and the review did not cover it: give those commits to a
-fresh `sdlc-suite:code-reviewer` that did not write them.
+`security-engineer`, invoke that agent before queueing.
+
+The queue takes a task at exactly the commit the reviewers saw. A fix after `decide` is
+a change of its own: cut a branch for it (`git worktree add -b <fix> <dir> factory/<task>`),
+commit there, and give it to a fresh `sdlc-suite:code-reviewer` that did not write it.
+Give that reviewer `git diff <reviewed commit> <fix commit>`, not the task id. Never
+commit on `factory/<task>` itself.
 
 ## 6. Queue, reflect, report
 
-1. `queue add --task <id>`. If anything was committed on `branch` after `decide`, this is
-   refused until you add `--reviewed "<who reviewed those commits, and the verdict>"`;
-   the report lists them with that text.
-   Then `queue run`. It merges up to three queued changes on the target
-   (`--target <ref>`, default `origin/HEAD`) and runs all their checks. `ready` names the
-   branch to land. `kicked-back` returns the whole batch, also when a task's branch moved
-   after it was queued: relay the `reason`, fix it, and add the changes again.
+1. `queue add --task <id>`, and for a reviewed fix `queue add --branch <fix> --check
+   "<command>"` as well, so that both are in the same batch. Then `git fetch` and
+   `queue run`. It merges up to three queued changes on the target (`--target <ref>`,
+   default `origin/HEAD`) and runs all their checks. `ready` names the branch to land;
+   `unreviewed` names the entries added with `--branch`. `kicked-back` returns the whole
+   batch, also when a task's branch moved after it was queued: relay the `reason`, fix
+   it, and add the changes again.
 2. `reflect --task <id> --worked "<text>" --friction "<text>" --improvement "<text>"`
    with `--implemented` or `--queued`. Say what this run showed, not a platitude.
 3. `report --task <id>` prints the pull request body, with its `Process Reflection`.
-   Use it whole: refused claims, failed checks and forfeits stay in.
+   Use it whole: refused claims, failed checks and forfeits stay in. For a fix queued
+   with `--branch`, add below it who reviewed the fix and the verdict.
 
 The user merges. Never push or merge to the target yourself. Once merged, or dropped,
 run `queue close --batch <n>`, and `clean --task <id>` to delete the clones.

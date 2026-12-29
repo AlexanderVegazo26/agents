@@ -49,11 +49,23 @@
  *       -> "a batch closes once it is in its own target ..."
  *   - no ref that keeps a queued commit, or a task's base
  *       -> "a queued commit and the base of a task outlive the branches ..."
- *   - accepting commits made after the review, or leaving them out without a word, at
- *     `queue add` or once queued; --reviewed with nothing to review; a branch that
- *     lost reviewed commits; the task's branch queued as any other; a report that
- *     omits later commits, reviewed or not
- *       -> "a task lands as reviewed ..."
+ *   - queuing a task whose branch moved;
+ *     no kick-back once it moves; a report without the later commits
+ *       -> "a task is queued at exactly the reviewed commit ..."
+ *   - matching the --branch argument as typed; keeping its ^ or ~ suffix; asking git only
+ *     about the argument without its suffix
+ *       -> "a task branch cannot come in with --branch ..."
+ *   - no `unreviewed`, or every entry in it
+ *       -> "a fix cut from the winner lands beside it ..."
+ *   - no look at the target after the checks -> "a target that moves while the checks run ..."
+ *   - looking for the whole path of a review directory in a script
+ *       -> "a script that names a review directory by its real path ..."
+ *   - reading the user's configuration in the clones; no protocol.file.allow or
+ *     core.attributesFile over it -> "the git configuration of the user changes no result"
+ *   - no configuration of the user's for the fetch into a clone
+ *       -> "a repository of another owner, trusted by safe.directory ..."
+ *   - escaping `<` alone, or inside code spans too; collapsing the spaces of a check
+ *       -> "the report shows code spans and prose as they were typed"
  *   - a kicked-back batch that stays queued -> "a conflict or a red check kicks ..."
  *   - a report without the refused claims, or without a reflection
  *       -> "the report waits for the reflection, then hides nothing"
@@ -103,7 +115,10 @@ const lines = p => fs.existsSync(p) ? fs.readFileSync(p, 'utf8').trim().split('\
 
 /** Run the CLI and expect an exit status. JSON comes back parsed, a report as text. */
 function cli(status, root, ...args) {
-  const r = spawnSync(process.execPath, [CLI, ...args, '--root', root], { cwd: DIR, encoding: 'utf8', env: ENV })
+  return cliIn(ENV, status, root, ...args)
+}
+function cliIn(env, status, root, ...args) {
+  const r = spawnSync(process.execPath, [CLI, ...args, '--root', root], { cwd: DIR, encoding: 'utf8', env })
   assert.strictEqual(r.status, status, `${args.join(' ')} exited ${r.status}: ${r.stdout}${r.stderr}`)
   return args[0] === 'report' && status === 0 ? r.stdout : JSON.parse(r.stdout)
 }
@@ -519,32 +534,123 @@ await test('a queued commit and the base of a task outlive the branches they cam
   assert.strictEqual(cli(0, root, 'queue', 'run').status, 'ready')
 })
 
-await test('a task lands as reviewed: commits made later are refused until --reviewed answers for them', () => {
-  const { root, s, decision } = selected('--setup', 'touch ready', '--check', 'test -f ready')
-  const queue = (status, ...args) => cli(status, root, 'queue', 'add', '--task', s.task, ...args)
-  const fix = name => sh(root, `git checkout -q ${decision.branch} && echo x > ${name} && git add ${name} && git commit -qm "fix ${name}" && git checkout -q main`)
-  cli(0, root, 'reflect', '--task', s.task, '--worked', 'a', '--friction', 'b', '--improvement', 'c', '--queued')
-  queue(1, '--reviewed', 'there is nothing to review')
-  fix('one')
-  assert.match(queue(1).error, /did not cover:[^]*fix one/)
-  assert.match(cli(1, root, 'queue', 'add', '--branch', decision.branch, '--check', FAST).error, /queue it with --task/)
-  assert.match(cli(0, root, 'report', '--task', s.task), /fix one \(NOT reviewed/)
-  queue(0, '--reviewed', 'REVIEWER')
-  fix('two') // after it was queued
+/** Commit `name` on `on`, and go back to main. */
+const onBranch = (root, on, name) =>
+  sh(root, `git checkout -q ${on} && echo x > ${name} && git add ${name} && git commit -qm "add ${name}" && git checkout -q main`)
+const reflected = (root, task) => cli(0, root, 'reflect', '--task', task, '--worked', 'a', '--friction', 'b', '--improvement', 'c', '--queued')
+
+await test('a task is queued at exactly the reviewed commit, whatever moved its branch', () => {
+  const { root, s, decision: { branch: own, commit: reviewed } } = selected()
+  const queue = status => cli(status, root, 'queue', 'add', '--task', s.task)
+  reflected(root, s.task)
+  cli(2, root, 'queue', 'add', '--task', s.task, '--reviewed', 'someone')
+  onBranch(root, own, 'late')
+  assert.match(queue(1).error, new RegExp(`git branch -f ${own} ${reviewed}`))
+  const report = cli(0, root, 'report', '--task', s.task)
+  assert.ok(report.includes(`Reviewed: commit \`${reviewed}\``) && /add late \(not part of the reviewed change\)/.test(report), report)
+  assert.doesNotMatch(report, /not queued|was queued/i)
+  onBranch(root, 'main', 'other')
+  sh(root, `git checkout -q ${own} && git reset -q --hard ${reviewed} && git rebase -q main && git checkout -q main`)
+  queue(1)
+  sh(root, `git branch -f ${own} ${s.base}`)
+  queue(1)
+  sh(root, `git branch -q -D ${own}`)
+  queue(0)
+  sh(root, `git branch ${own} main`) // moved while queued
   assert.match(cli(1, root, 'queue', 'run').reason, /moved after it was queued/)
-  assert.match(queue(1).error, /fix two/)
-  queue(0, '--reviewed', 'REVIEWER')
-  assert.match(queue(1).error, /already queued/)
+})
+
+await test('a task branch cannot come in with --branch, however it is spelled', () => {
+  const { root, decision: { branch: own } } = selected()
+  const refused = name => assert.match(add(root, name, FAST, 1).error, /branch of a task/, name)
+  for (const name of [own, `heads/${own}`, `refs/heads/${own}`, `${own}^0`, `${own}~0`, `${own}@{0}`]) refused(name)
+  sh(root, `git checkout -q ${own}`)
+  for (const name of ['HEAD', '@']) refused(name)
+  sh(root, 'git checkout -q main')
+  refused('@{-1}')
+  sh(root, `git branch --track -q follows ${own}`)
+  refused('follows@{u}')
+  sh(root, 'git branch factory/0123abcd main')
+  add(root, 'factory/0123abcd') // of no task this store knows
+})
+
+await test('a fix cut from the winner lands beside it, and the queue lists it as unreviewed', () => {
+  const { root, s, decision: { branch: own } } = selected()
+  sh(root, `git branch fix ${own}`)
+  onBranch(root, 'fix', 'mended')
+  assert.deepStrictEqual(cli(0, root, 'queue', 'add', '--task', s.task).unreviewed, [])
+  assert.deepStrictEqual(add(root, 'fix').unreviewed, ['fix'])
+  assert.deepStrictEqual(cli(0, root, 'queue', 'status').unreviewed, ['fix'])
   const r = cli(0, root, 'queue', 'run')
-  assert.strictEqual(sh(root, `git ls-tree --name-only ${r.branch}`), 'HEAD\nbase.txt\none\nout.txt\nready\ntwo')
-  const text = cli(0, root, 'report', '--task', s.task)
-  for (const x of ['one', 'two']) assert.match(text, new RegExp(`fix ${x} \\(outside the blind review; reviewed: REVIEWER\\)`))
-  assert.doesNotMatch(text, /NOT reviewed/)
-  sh(root, `git branch -f ${decision.branch} ${decision.commit}`)
-  assert.match(queue(1).error, /no longer contains/, 'the fixes were dropped')
+  assert.deepStrictEqual(r.unreviewed, ['fix'])
+  assert.strictEqual(sh(root, `git ls-tree --name-only ${r.branch}`), 'HEAD\nbase.txt\nmended\nout.txt')
+  cli(0, root, 'queue', 'close', '--batch', String(r.batch))
+  add(root, 'fix', 'exit 7')
+  assert.deepStrictEqual(cli(1, root, 'queue', 'run').unreviewed, ['fix'])
+})
+
+await test('a target that moves while the checks run is a warning that names the tested commit', () => {
+  const root = repo()
+  branch(root, 'a')
+  const tested = sh(root, 'git rev-parse main')
+  add(root, 'a', `git -C '${root}' commit -q --allow-empty -m moved`)
+  assert.ok(cli(0, root, 'queue', 'run').warning?.includes(tested))
+})
+
+await test('a script that names a review directory by its real path is refused under a symlinked TMPDIR', () => {
+  const root = repo()
+  const [real, link] = [path.join(DIR, 'disk'), path.join(DIR, 'link')]
+  fs.mkdirSync(real)
+  fs.symlinkSync(real, link)
+  const run = (status, ...args) => cliIn({ ...ENV, TMPDIR: link }, status, root, ...args)
+  const s = run(0, 'start', '--brief', BRIEF, '--check', FAST)
+  s.builders.forEach(({ dir }, i) => { commit(dir, 'x\n'); run(0, 'submit', '--task', s.task, '--builder', String(i + 1)) })
+  const { solutions: { A } } = run(0, 'blind', '--task', s.task)
+  const script = file('real.sh', `cd ${fs.realpathSync(A.dir)} && exit 42\n`)
+  const r = run(1, 'verdict', '--task', s.task, '--reviewer', '1', '--solution', 'B', '--reject', '--summary', 's', '--repro', script)
+  assert.match(r.reason, /names a review directory/)
+})
+
+await test('the git configuration of the user changes no result', () => {
+  const root = repo()
+  branch(root, 'a')
+  const home = path.join(DIR, 'home')
+  fs.mkdirSync(path.join(home, 'git'), { recursive: true })
+  fs.writeFileSync(path.join(home, '.gitconfig'), '[merge]\n\tverifySignatures = true\n[protocol "file"]\n\tallow = never\n')
+  fs.writeFileSync(path.join(home, 'git', 'attributes'), '* binary\n') // no lines to count, and no merge of text
+  sh(root, 'git config merge.verifySignatures true && git config protocol.file.allow never')
+  const env = { ...ENV, HOME: home, XDG_CONFIG_HOME: home }
+  const run = (...args) => cliIn(env, 0, root, ...args)
+  const s = run('start', '--brief', BRIEF, '--check', FAST)
+  s.builders.forEach(({ dir }, i) => { commit(dir, 'x\n'); run('submit', '--task', s.task, '--builder', String(i + 1)) })
+  run('blind', '--task', s.task)
+  assert.deepStrictEqual(Object.values(run('status', '--task', s.task).reviews[0].solutions).map(x => x.lines), [1, 1])
+  run('queue', 'add', '--branch', 'a', '--check', FAST)
+  assert.strictEqual(run('queue', 'run').status, 'ready')
+})
+
+await test('a repository of another owner, trusted by safe.directory, can still be cloned', () => {
+  const root = repo()
+  const [home, bin] = [path.join(DIR, 'trusting'), path.join(DIR, 'other-owner')]
+  fs.mkdirSync(home)
+  fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(home, '.gitconfig'), '[safe]\n\tdirectory = *\n')
+  fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\ncase "$*" in *" fetch "*) export GIT_TEST_ASSUME_DIFFERENT_OWNER=1;; esac\nPATH=${PATH#*:} exec git "$@"\n', { mode: 0o755 })
+  cliIn({ ...ENV, HOME: home, XDG_CONFIG_HOME: home, PATH: `${bin}:${ENV.PATH}` }, 0, root, 'start', '--brief', BRIEF, '--check', FAST)
 })
 
 // --- reflection, report, clean, usage ------------------------------------------------------
+
+await test('the report shows code spans and prose as they were typed', () => {
+  const { root, s } = selected('--check', "printf '%s' 'a  `b`'")
+  cli(0, root, 'reflect', '--task', s.task, '--worked', 'the loop `i < n` in __init__.py, ``a ` <b>``',
+    '--friction', '# h | *e* <!-- c', '--improvement', 'a lone ` mark', '--implemented')
+  const text = cli(0, root, 'report', '--task', s.task)
+  for (const part of [
+    "Worked: the loop `i < n` in \\_\\_init\\_\\_.py, ``a ` <b>``", 'Friction: \\# h \\| \\*e\\* &lt;!-- c',
+    'a lone \\` mark', "`` printf '%s' 'a  `b`' ``",
+  ]) assert.ok(text.includes(part), `the report lacks ${part}:\n${text}`)
+})
 
 await test('the report waits for the reflection, then hides nothing', () => {
   const root = repo()

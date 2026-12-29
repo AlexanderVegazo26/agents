@@ -19,9 +19,8 @@
  *               neutral author, date and message, under a label drawn at random.
  *   Bugs        A rejection counts only when its script exits 42 twice, each time
  *               in a fresh clone. Any other claim is kept, and reported, as refused.
- *   Landing     What lands is what was reviewed. Commits made on a task's branch
- *               after that are refused until `--reviewed` says who read them, and
- *               the report lists them; the queue leaves nothing out in silence.
+ *   Landing     A task is queued at exactly the commit its reviewers saw. A later
+ *               fix is a branch of its own, and the queue lists it as unreviewed.
  *   The repo    It writes only git objects, `refs/factory/*`, `factory/*` branches
  *               and `<git common dir>/factory/`. It never pushes, and never writes
  *               the target branch, the working tree, the index or HEAD.
@@ -69,16 +68,19 @@ const fail = message => { throw new Stop(2, message) }
 
 // A hook exports GIT_DIR and friends, which would point every git call at its repository.
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)))
-// The user's hooks, signing and background gc have no business in these clones.
-const GIT_CONFIG = ['core.hooksPath=/dev/null', 'commit.gpgSign=false', 'gc.auto=0', 'maintenance.auto=false', 'protocol.version=2']
+// The user's git configuration must not change a result. These beat every configuration file,
+// also in the user's repository; outside it, `tryGit` reads no configuration of the user's at all.
+const GIT_CONFIG = ['core.hooksPath=/dev/null', 'core.attributesFile=/dev/null', 'commit.gpgSign=false', 'gc.auto=0',
+  'maintenance.auto=false', 'protocol.version=2', 'protocol.file.allow=always']
   .flatMap(c => ['-c', c])
+const NO_USER_CONFIG = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
 const FETCH = ['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules']
 
 let ROOT // where the user runs this
 let COMMON // its git common directory
 let STORE // the state: COMMON/factory
 
-function tryGit(cwd, args, env = {}) {
+function tryGit(cwd, args, env = cwd === ROOT ? {} : NO_USER_CONFIG) {
   const r = spawnSync('git', [...GIT_CONFIG, ...args],
     { cwd, encoding: 'utf8', maxBuffer: Infinity, env: { ...ENV, GIT_NO_REPLACE_OBJECTS: '1', ...env } })
   return r.error ? { status: null, stdout: '', stderr: r.error.message } : r // no such cwd, or no git
@@ -190,7 +192,8 @@ function clone(parent, kind, commits) {
   for (const key of ['user.name', 'user.email']) {
     git(dir, ['config', key, tryGit(ROOT, ['config', key]).stdout.trim() || 'factory'])
   }
-  git(dir, [...FETCH, '--update-shallow', COMMON, ...commits])
+  // With the user's configuration: it may be what lets git read their repository (safe.directory).
+  git(dir, [...FETCH, '--update-shallow', COMMON, ...commits], {})
   git(dir, ['reset', '-q', '--hard', commits[0]])
   return dir
 }
@@ -324,7 +327,7 @@ async function start(o) {
     ...job, phase: 'building', attempt: 1, round: 1, brief: briefCopy, baseline, builders,
     dirs: builders.map(b => b.dir), // every directory `clean` deletes
     submissions: [], forfeits: [], reviews: [], bugs: [], refused: [],
-    rootCause: null, decision: null, later: null, reflection: null,
+    rootCause: null, decision: null, reflection: null,
   }
   update(dir, state => { Object.assign(state, s) }, {})
   pin(s.task, s.base)
@@ -342,7 +345,7 @@ async function submit(o) {
   const commit = git(dir, [...here, 'rev-parse', '--verify', 'HEAD'])
   const result = (reason, checks = []) => ({ task: s.task, builder: Number(o.builder), accepted: !reason, commit, checks, ...(reason && { reason }) })
 
-  const dirty = git(dir, [...here, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'])
+  const dirty = git(dir, [...here, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'], {})
   if (dirty) return result(`uncommitted changes:\n${dirty}`)
   if (commit === s.base) return result('there is no commit beyond the base')
   git(ROOT, [...FETCH, path.join(dir, '.git'), commit])
@@ -383,7 +386,7 @@ function neutralCommit(s, commit) {
 
 /** Added plus deleted lines; git gives "-" for a binary file, which has none. */
 function changedLines(base, commit) {
-  return git(ROOT, ['diff-tree', '-r', '-M', '--numstat', base, commit, '--']).split('\n')
+  return git(ROOT, ['diff-tree', '-r', '-M', '-l0', '--numstat', base, commit, '--']).split('\n')
     .flatMap(line => line.split('\t', 2)).reduce((sum, n) => sum + (Number(n) || 0), 0)
 }
 
@@ -466,7 +469,8 @@ async function verdict(o) {
   const runs = {}
   let log = null
   let reason = null
-  if (Object.values(solutions).some(x => script.includes(x.dir))) {
+  // By its own name, which the path through a symlink and the real path share.
+  if (Object.values(solutions).some(x => script.includes(path.basename(x.dir)))) {
     reason = 'the script names a review directory, so it would test that one wherever it runs; load the code from the current directory'
   } else {
     log = newLog(taskDir(s.task), 'repro')
@@ -588,9 +592,11 @@ function clean(o) {
 
 // --- the report --------------------------------------------------------------------
 
-const oneLine = s => s.replace(/\s+/g, ' ').trim()
-/** Text from an agent, for Markdown: an unclosed `<!--` in it would hide the rest of the report. */
-const prose = s => oneLine(s).replace(/</g, '&lt;')
+const oneLine = s => s.replace(/\s*[\r\n]\s*/g, ' ').trim()
+const literal = s => s.replace(/[\\`*_~#|[\]]/g, '\\$&').replace(/</g, '&lt;')
+/** Text from an agent, for Markdown: its code spans as they are, every mark outside them shown as typed. */
+const prose = s => oneLine(s).split(/((?<!`)(`+)(?!`).*?(?<!`)\2(?!`))/) // text, span, its backticks, text...
+  .map((part, i) => [literal(part), part, ''][i % 3]).join('')
 
 function code(s) {
   const text = oneLine(s)
@@ -610,8 +616,11 @@ function report(o) {
   const named = (x, l) => `${l} (builder ${reviewOf(x).solutions[l].builder})`
   const exits = x => Object.entries(x.runs).map(([l, codes]) => `${l}: ${codes.join(', ')}`).join('; ') || 'not run'
   const claim = (x, result) => `${when(x)}, reviewer ${x.reviewer} on ${named(x, x.solution)}: ${prose(x.summary)} (exit codes ${exits(x)}; ${result})`
-  const { decision, later } = s
-  const unread = decision ? laterCommits(decision.branch, later?.commit ?? decision.commit).commits : []
+  const { decision } = s
+  const ref = decision && `refs/heads/${decision.branch}`
+  const later = ref && hasRef(ref)
+    ? git(ROOT, ['log', '--no-show-signature', '--format=%h %s', `${decision.commit}..${ref}`, '--']).split('\n').filter(Boolean)
+    : []
   const section = (title, items) => ['', `## ${title}`, '', ...(items.length ? items.map(i => `- ${i}`) : ['None.'])]
 
   return [
@@ -619,7 +628,7 @@ function report(o) {
     '',
     `Dual build \`${s.task}\` on base \`${s.base}\`: two isolated builders, two blind reviewers.`,
     s.decision
-      ? `Selected: solution ${s.decision.solution} by builder ${s.decision.builder}, commit \`${s.decision.commit}\`, branch \`${s.decision.branch}\`.`
+      ? `Selected: solution ${s.decision.solution} by builder ${s.decision.builder}, branch \`${s.decision.branch}\`. Reviewed: commit \`${s.decision.commit}\`.`
       : 'Failed: no solution survived the last attempt.',
     '',
     '## Success criteria',
@@ -632,10 +641,7 @@ function report(o) {
       const said = Object.entries(r.verdicts).flatMap(([n, v]) => Object.entries(v).map(([l, x]) => `reviewer ${n}: ${l} ${x}`)).join(', ')
       return `${when(r)}: ${built}. Verdicts: ${said || 'none'}.`
     })),
-    ...section('Commits after the review', [
-      ...(later?.commits ?? []).map(c => `${prose(c)} (outside the blind review; reviewed: ${prose(later.reviewed)})`),
-      ...unread.map(c => `${prose(c)} (NOT reviewed, and not queued)`),
-    ]),
+    ...section('Commits after the review', later.map(c => `${prose(c)} (not part of the reviewed change)`)),
     ...section('Reproduced bugs', s.bugs.map(b => claim(b, `blocked ${b.blocks.map(l => named(b, l)).join(' and ')}`))),
     ...section('Refused rejections', s.refused.map(r => claim(r, `refused: ${prose(r.reason)}`))),
     ...section('Failed checks', s.submissions.flatMap(x => x.checks.filter(c => c.exit !== 0)
@@ -662,44 +668,36 @@ function queueDir() {
 const loadQueue = () => load(queueDir()).data ?? QUEUE
 const updateQueue = change => update(queueDir(), change, QUEUE)
 const names = entries => entries.map(e => e.name)
+/** The entries added with `--branch`: the queue saw no review of those. */
+const unreviewed = entries => names(entries.filter(e => !e.task))
 
-/** Where a task's branch is now, and what was committed on it after `since`. A deleted branch has nothing new. */
-function laterCommits(branch, since) {
-  const ref = `refs/heads/${branch}`
-  if (!hasRef(ref)) return { tip: since, commits: [] }
-  const tip = resolveCommit(ref)
-  return { tip, commits: git(ROOT, ['log', '--no-show-signature', '--format=%h %s', `${since}..${tip}`, '--']).split('\n').filter(Boolean) }
-}
-
-/** A selected task as it stands: the reviewed commit, or the branch's tip once `--reviewed` answers for the rest. */
+/** A selected task at the commit its reviewers saw, whose branch must still be there or be gone. */
 function taskEntry(o) {
   const s = loadTask(o)
   need(s, 'selected')
   const { branch, commit } = s.decision
-  const { tip, commits } = laterCommits(branch, commit)
-  const known = s.later?.commit ?? commit
-  if (!isAncestor(known, tip)) refuse(`${branch} no longer contains ${known}, the last commit reviewed`)
-  if (commits.length && !o.reviewed && s.later?.commit !== tip) {
-    refuse(`${branch} has commits the review did not cover:\n${commits.join('\n')}\nhave them reviewed, then say by whom and with what verdict in --reviewed`)
+  const ref = `refs/heads/${branch}`
+  if (hasRef(ref) && resolveCommit(ref) !== commit) {
+    refuse(`${branch} is no longer at the reviewed commit ${commit}. Put the fix on its own branch (git branch <fix> ${branch}), ` +
+      `point ${branch} back (git branch -f ${branch} ${commit}), and queue the fix with --branch once it is reviewed`)
   }
-  if (o.reviewed) {
-    if (!commits.length) refuse(`nothing was committed on ${branch} after the review`)
-    updateTask(o, t => { t.later = { commit: tip, commits, reviewed: o.reviewed } })
-  }
-  return { name: s.task, task: true, ref: `refs/heads/${branch}`, commit: tip, setup: s.setup, checks: s.checks, timeout: s.timeout }
+  return { name: s.task, task: true, ref, commit, setup: s.setup, checks: s.checks, timeout: s.timeout }
 }
 
 function branchEntry(o) {
-  const [, task] = /(?:^|\/)factory\/([0-9a-f]{8})$/.exec(o.branch) ?? []
-  if (task && fs.existsSync(path.join(STORE, task))) refuse(`${o.branch} is the branch of a task; queue it with --task ${task}, which knows what was reviewed`)
   const ref = branchFirst(o.branch)
+  // Git names the branch behind `heads/x`, `HEAD` or `@{-1}`, but not behind `x^0` or `x~1`.
+  const spelled = ref.replace(/(?:[\^~]|(?<=.)@\{).*$/, '')
+  const fullName = x => tryGit(ROOT, ['rev-parse', '--verify', '--quiet', '--symbolic-full-name', '--end-of-options', x]).stdout.trim()
+  const full = fullName(ref) || fullName(branchFirst(spelled))
+  const [, task] = /(?:^|\/)factory\/([0-9a-f]{8})(?:\/|$)/.exec(full) ?? []
+  if (task && fs.existsSync(path.join(STORE, task))) refuse(`${o.branch} is the branch of a task; queue it with --task ${task}, which takes what was reviewed`)
   return { name: o.branch, task: false, ref, commit: resolveCommit(ref), setup: null, checks: o.check, timeout: DEFAULT_TIMEOUT }
 }
 
 function queueAdd(o) {
   if (Boolean(o.task) === Boolean(o.branch)) fail('give either --task or --branch')
   if (Boolean(o.branch) !== Boolean(o.check)) fail('--check goes with --branch, which needs at least one; a task brings its own')
-  if (o.reviewed && !o.task) fail('--reviewed goes with --task')
   const entry = o.task ? taskEntry(o) : branchEntry(o)
   // The ref keeps the commit if its branch is deleted. One per entry, so that releasing an old entry cannot free a new one.
   entry.hold = `refs/factory/queue/${crypto.randomUUID()}`
@@ -711,7 +709,7 @@ function queueAdd(o) {
       if (q.open && isAncestor(entry.commit, q.open.commit)) refuse(`${entry.name} is already in batch ${q.open.batch}, which is open`)
       if (q.queued.length >= MAX_QUEUED) refuse(`the queue holds at most ${MAX_QUEUED} changes`)
       q.queued.push(entry)
-      return { queued: names(q.queued) }
+      return { queued: names(q.queued), unreviewed: unreviewed(q.queued) }
     })
   } catch (e) {
     release(entry)
@@ -774,24 +772,27 @@ async function queueRun(o) {
     if (exit !== 0) reason = `a check exited ${exit} on the merged batch: ${job.check}`
   }
   // Looked at last, so that a commit made while the checks ran counts too.
+  const targetNow = tryGit(ROOT, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).stdout.trim()
   const moved = entries.filter(e => hasRef(e.ref) && resolveCommit(e.ref) !== e.commit)
   const task = moved.find(e => e.task)
-  if (task) reason ??= `the branch of task ${task.name} moved after it was queued, so this batch lacks what is on it now; queue it again`
+  if (task) reason ??= `the branch of task ${task.name} moved after it was queued; point it back at the reviewed commit ${task.commit}, put the fix on its own branch, and queue both`
 
   const batch = updateQueue(q => {
     if (q.open || JSON.stringify(q.queued.slice(0, entries.length)) !== JSON.stringify(entries)) refuse('another queue run took this batch')
     q.queued.splice(0, entries.length)
     do q.last++; while (hasRef(`refs/heads/factory/batch-${q.last}`))
-    const base = { batch: q.last, target: { ref, commit: target }, entries: names(entries), log }
+    const base = { batch: q.last, target: { ref, commit: target }, entries: names(entries), unreviewed: unreviewed(entries), log }
     if (reason) q.history.push({ status: 'kicked-back', ...base, reason })
     else q.open = { status: 'ready', ...base, commit, branch: `factory/batch-${q.last}` }
     return q.open ?? q.history.at(-1)
   })
   if (batch.status === 'ready') createBranch(batch.branch, batch.commit)
   entries.forEach(release)
-  return moved.length && !reason
-    ? { ...batch, warning: `${names(moved).join(', ')} moved after being queued; the batch has the commits that were queued` }
-    : batch
+  const warnings = reason ? [] : [
+    moved.length && `${names(moved).join(', ')} moved after being queued; the batch has the commits that were queued`,
+    targetNow !== target && `${ref} moved while the checks ran; the batch was tested on ${target}`,
+  ].filter(Boolean)
+  return warnings.length ? { ...batch, warning: warnings.join('. ') } : batch
 }
 
 function queueClose(o) {
@@ -806,7 +807,7 @@ function queueClose(o) {
 
 function queueStatus() {
   const { queued, open, history } = loadQueue()
-  return { queued: names(queued), open, history }
+  return { queued: names(queued), unreviewed: unreviewed(queued), open, history }
 }
 
 // --- the command line ------------------------------------------------------------------
@@ -822,7 +823,7 @@ const COMMANDS = {
   verdict: [verdict, ['task', 'reviewer', 'solution'], ['pass', 'reject', 'summary', 'repro']],
   decide: [decide, ['task'], []],
   restart: [restart, ['task', 'root-cause'], []],
-  'queue add': [queueAdd, [], ['task', 'reviewed', 'branch', 'check']],
+  'queue add': [queueAdd, [], ['task', 'branch', 'check']],
   'queue run': [queueRun, [], ['target']],
   'queue close': [queueClose, ['batch'], []],
   'queue status': [queueStatus, [], []],
