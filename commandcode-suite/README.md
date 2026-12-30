@@ -44,14 +44,14 @@ commandcode-suite/
 | Tree | Agents | Skills | Workflows | Commands |
 |---|---|---|---|---|
 | `.claude/` | 25 | 71 | 7 | — |
-| `sdlc-suite/` | 25 | 68 | 7 | 13 |
+| `sdlc-suite/` | 25 | 68 | 7 | 14 |
 | `commandcode-suite/` | 25 | 68 | 6 | 6 |
 | `.kimi-code/` | 25 | 76 | 6 | — |
 | `.copilot/` | 25 | 68 | — | — |
 | `.codex/` | 25 | 68 | — | — |
 | `.agents/` | — | 71 | — | — |
-| `.pi/` | — | — | — | 13 |
-| `.hermes/` | — | — | — | 12 |
+| `.pi/` | — | — | — | 14 |
+| `.hermes/` | — | — | — | 13 |
 
 `—` means the tree does not ship that artifact kind. `.agents/` is skills only.
 `.kimi-code/` skills include six workflow-launcher skills that exist only in that port.
