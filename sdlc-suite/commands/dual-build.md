@@ -35,7 +35,9 @@ or easily reverted change through the normal route instead, and say so.
 
 Put it in a file: the goal in one sentence on the first line, then the success
 criteria. Each criterion is a command that exits 0 only when the work is done. If
-you cannot write one, ask the user before starting.
+you cannot write one, ask the user before starting. Then read the brief for what it
+leaves open, above all what happens after the main path ends. Two builders fill the
+same gap in two ways, and both can be wrong.
 
 `start --brief <file> --check "<command>"` takes one `--check` per criterion, plus
 `--setup "npm ci"` when a fresh clone needs preparing and `--timeout <seconds>` for
@@ -48,7 +50,7 @@ Start two fresh implementer agents together, in one message:
 `sdlc-suite:software-engineer`, or the implementer that fits the change. Paste the
 same text into both prompts: the file `brief` points to, unchanged. Tell each one
 only its own `dir`, to work there and commit there, and: "do not look at any other
-agent's work". Name neither the other builder nor this repository's path.
+agent's work, do not list processes, and do not search the temp directory". Name neither the other builder nor this repository's path.
 
 When one reports done, run `submit --task <id> --builder <1|2>`. On a refusal, give
 that builder the `reason` and what the failing check's `log` says, then submit
@@ -101,7 +103,8 @@ commit on `factory/<task>` itself.
 ## 6. Queue, reflect, report
 
 1. `queue add --task <id>`, and for a reviewed fix `queue add --branch <fix> --check
-   "<command>"` as well, so that both are in the same batch. Then `git fetch` and
+   "<command>"` as well, so that both are in the same batch; add `--timeout <seconds>`
+   when its checks take more than 10 minutes. Then `git fetch` and
    `queue run`. It merges up to three queued changes on the target (`--target <ref>`,
    default `origin/HEAD`) and runs all their checks. `ready` names the branch to land;
    `unreviewed` names the entries added with `--branch`. `kicked-back` returns the whole

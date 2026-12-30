@@ -57,6 +57,7 @@
  *       -> "a task branch cannot come in with --branch ..."
  *   - no `unreviewed`, or every entry in it
  *       -> "a fix cut from the winner lands beside it ..."
+ *   - the default timeout for every branch -> "a branch brings its own timeout ..."
  *   - no look at the target after the checks -> "a target that moves while the checks run ..."
  *   - looking for the whole path of a review directory in a script
  *       -> "a script that names a review directory by its real path ..."
@@ -76,6 +77,7 @@
  *   - core.fsmonitor left to the builder -> "submit runs no file system monitor ..."
  *   - copying over a link, or into a linked directory -> "a repair does not write through ..."
  *   - no zero-width space after @, # or GH- -> "the report mentions no account ..."
+ *   - giving parseArgs an option and its value apart -> "a free text may start with a dash"
  *   - a free text between plain quotes in the command -> "the command keeps free text ..."
  *   - a kicked-back batch that stays queued -> "a conflict or a red check kicks ..."
  *   - a report without the refused claims, or without a reflection
@@ -603,6 +605,19 @@ await test('a fix cut from the winner lands beside it, and the queue lists it as
   assert.deepStrictEqual(cli(1, root, 'queue', 'run').unreviewed, ['fix'])
 })
 
+await test('a branch brings its own timeout to the queue', () => {
+  const root = repo()
+  sh(root, 'git checkout -q -b slow && echo s > s.txt && git add -A && git commit -qm slow && git checkout -q main')
+  const add = (status, ...more) => cli(status, root, 'queue', 'add', '--branch', 'slow', '--check', 'sleep 5', ...more)
+  add(2, '--timeout', '0')
+  add(0, '--timeout', '1')
+  assert.match(cli(1, root, 'queue', 'run').reason, /exited 124/)
+  add(0)
+  assert.strictEqual(cli(0, root, 'queue', 'run').status, 'ready')
+  const { s, root: other } = selected()
+  cli(2, other, 'queue', 'add', '--task', s.task, '--timeout', '5')
+})
+
 await test('a target that moves while the checks run is a warning that names the tested commit', () => {
   const root = repo()
   branch(root, 'a')
@@ -727,6 +742,15 @@ await test('the report mentions no account and links no issue', () => {
   const text = cli(0, root, 'report', '--task', s.task)
   assert.ok(!/@someone|#12|GH-12/.test(text), text)
   assert.ok(text.includes('`@prop` stays'))
+})
+
+await test('a free text may start with a dash', () => {
+  const root = repo(), s = start(root, '--check', FAST)
+  for (const [i, reason] of ['--timeout 0 is accepted', '- a list item'].entries()) {
+    cli(0, root, 'forfeit', '--task', s.task, '--builder', String(i + 1), '--reason', reason)
+  }
+  assert.deepStrictEqual(cli(0, root, 'status', '--task', s.task).forfeits.map(f => f.reason), ['--timeout 0 is accepted', '- a list item'])
+  cli(2, root, 'forfeit', '--task', s.task, '--builder', '1', '--reason')
 })
 
 await test('the command keeps free text off the command line', () => {

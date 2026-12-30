@@ -13,7 +13,7 @@ sdlc-suite/
 ├── agents/            agent definitions
 ├── skills/            skills (procedural knowledge agents load on demand)
 ├── workflows/          workflows (scripted multi-agent orchestration)
-├── commands/           slash commands: one per workflow, plus install-routing, init, improve and prototype
+├── commands/           slash commands: one per workflow, plus install-routing, init, improve, prototype and dual-build
 ├── ROUTING.md          the platform routing policy, shipped with the plugin
 ├── memory-template/   the per-project memory layout, ready to copy
 ├── autonomy.json      unattended-run policy (see USAGE.md)
@@ -393,6 +393,23 @@ A CI gate should treat anything other than 0 as not healthy. A bad entry inside 
 The tiers override the same way as `/sdlc-feature`'s. The stage keys are `diagnose`, `record` and `transcribe`, and `"tiers": "inherit"` pins nothing.
 
 **Not ported.** `commandcode-suite/` and `.kimi-code/` still run their hand-ported copy of the *previous* `sdlc-feature` (Requirements → Design → Build → Verify → Readiness, no tiers, no handoff files, no `planGaps`) and have no `sdlc-maintain`. This is a known, accepted divergence. pi and Hermes don't have this problem: their commands point at these same `sdlc-suite/workflows/*.js` scripts, with the tier caveat above.
+
+### `/dual-build` — two independent builders, blind review, one queue
+
+For a change whose blast radius justifies paying for it twice. Two implementers build the same brief in separate clones, two fresh reviewers judge the results as Solution A and Solution B, and one version lands. It is a command over a script, `tools/factory.mjs`, not a workflow, so it needs no port: Claude Code, pi and Hermes run the same file.
+
+The rules are in the script, not in the prompt:
+
+- **Isolation.** Each builder works in a clone with no remote and no path back to the other one. Checks run on a fresh clone of the commit, so a file left uncommitted cannot make them pass.
+- **Blindness.** Labels are drawn at random each round, and each solution is one commit with a neutral author, date and message. Nothing prints the mapping until the decision.
+- **Evidence.** A rejection blocks only when the script itself reproduces the bug, twice, from the reviewer's reproduction (exit code 42). It is then tried on the other solution too. A claim it cannot reproduce is kept in the report and blocks nothing; one without a script is not accepted.
+- **Limits.** Two review rounds, one restart, and the restart needs a stated root cause.
+- **Queue.** At most three changes per batch and one open batch. A red or conflicting batch is kicked back whole. A green one becomes a `factory/batch-<n>` branch: the script never pushes, merges into the target or touches your checkout.
+- **What was reviewed is what lands.** For a task the queue takes exactly the commit the reviewers saw. A later fix is a change of its own, with its own branch, checks and review.
+
+The report goes into the pull request with every reproduced bug, every refused rejection and a `Process Reflection`. A reproduction counts as evidence of a bug only as far as its script is right: the exit code proves the script ran to its verdict, not that the behavior it checks was required, so read the scripts of the bugs that decided a result.
+
+What the script cannot enforce: the agents share one machine and one user. A builder that lists processes or searches the temp directory can come across the other one, as happened once while this command was being built, so the builders are told to do neither.
 
 ### Quality patterns these encode
 

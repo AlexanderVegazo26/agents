@@ -304,11 +304,16 @@ async function newBuilders(job, dir) {
   return builders
 }
 
+function seconds(given = DEFAULT_TIMEOUT) {
+  const timeout = Number(given)
+  if (!(timeout > 0 && timeout <= MAX_TIMEOUT)) fail(`--timeout takes seconds, above 0 and up to ${MAX_TIMEOUT}`)
+  return timeout
+}
+
 async function start(o) {
   const brief = fs.readFileSync(o.brief, 'utf8')
   if (!brief.trim()) fail('the brief is empty')
-  const timeout = Number(o.timeout ?? DEFAULT_TIMEOUT)
-  if (!(timeout > 0 && timeout <= MAX_TIMEOUT)) fail(`--timeout takes seconds, above 0 and up to ${MAX_TIMEOUT}`)
+  const timeout = seconds(o.timeout)
   const workDir = path.resolve(o['work-dir'] ?? os.tmpdir())
   needRoomForBranches()
   if (commonDir(workDir) === COMMON) fail(`${workDir} is inside this repository, so a clone there would not be isolated from it`)
@@ -709,11 +714,12 @@ function branchEntry(o) {
   const full = fullName(ref) || fullName(branchFirst(spelled))
   const [, task] = /^refs\/(?:heads|remotes\/[^/]+)\/factory\/([0-9a-f]{8})(?:\/|$)/.exec(full) ?? []
   if (task && fs.existsSync(path.join(STORE, task))) refuse(`${o.branch} is the branch of a task; queue it with --task ${task}, which takes what was reviewed`)
-  return { name: o.branch, task: false, ref, commit: resolveCommit(ref), setup: null, checks: o.check, timeout: DEFAULT_TIMEOUT }
+  return { name: o.branch, task: false, ref, commit: resolveCommit(ref), setup: null, checks: o.check, timeout: seconds(o.timeout) }
 }
 
 function queueAdd(o) {
   if (Boolean(o.task) === Boolean(o.branch)) fail('give either --task or --branch')
+  if (o.task && o.timeout) fail('--timeout goes with --branch; a task brings its own')
   if (Boolean(o.branch) !== Boolean(o.check)) fail('--check goes with --branch, which needs at least one; a task brings its own')
   const entry = o.task ? taskEntry(o) : branchEntry(o)
   // The ref keeps the commit if its branch is deleted. One per entry, so that releasing an old entry cannot free a new one.
@@ -840,7 +846,7 @@ const COMMANDS = {
   verdict: [verdict, ['task', 'reviewer', 'solution'], ['pass', 'reject', 'summary', 'repro']],
   decide: [decide, ['task'], []],
   restart: [restart, ['task', 'root-cause'], []],
-  'queue add': [queueAdd, [], ['task', 'branch', 'check']],
+  'queue add': [queueAdd, [], ['task', 'branch', 'check', 'timeout']],
   'queue run': [queueRun, [], ['target']],
   'queue close': [queueClose, ['batch'], []],
   'queue status': [queueStatus, [], []],
@@ -856,9 +862,17 @@ function parse(argv) {
   const [handler, required, optional] = COMMANDS[name]
   const options = Object.fromEntries([...required, ...optional, 'root']
     .map(n => [n, { type: FLAGS.includes(n) ? 'boolean' : 'string', multiple: n === 'check' }]))
+  // parseArgs takes a value that starts with a dash, as a bug summary may, only when joined to its option.
+  const args = []
+  const given = argv.slice(name.split(' ').length)
+  while (given.length) {
+    const arg = given.shift()
+    const takesNext = arg.startsWith('--') && options[arg.slice(2)]?.type === 'string' && given.length
+    args.push(takesNext ? `${arg}=${given.shift()}` : arg)
+  }
   let o
   try {
-    o = parseArgs({ args: argv.slice(name.split(' ').length), options }).values
+    o = parseArgs({ args, options }).values
   } catch (e) {
     fail(e.message)
   }

@@ -15,6 +15,13 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Added
 
+- **`/dual-build` (plugin 3.1.0): two isolated builders, two blind reviewers, one landing queue.** `tools/factory.mjs`
+  enforces the process: clones that lead nowhere else, checks run on a fresh clone of the commit, random A/B labels, a
+  rejection that counts only when the script reproduces the bug twice, two review rounds and one restart, and a queue of
+  at most three changes that kicks a bad batch back whole and never pushes. A task lands at exactly the commit that was
+  reviewed. `orchestrator` 3.3.0 names it as the exception to one writer per file set. Built with its own process: both
+  solutions of the first attempt were rejected on reproduced bugs, because the brief did not say what happens to a commit
+  made after the decision.
 - `/change-scan` (`tools/change_scan.py`): lists a change's files, their roles and the
   routing triggers git alone can settle. The orchestrator runs it at intake.
 - `init.mjs --routing-only`, which `/install-routing` now runs in place of editing the file by hand.
