@@ -62,8 +62,14 @@
  *       -> "a script that names a review directory by its real path ..."
  *   - reading the user's configuration in the clones; no protocol.file.allow or
  *     core.attributesFile over it -> "the git configuration of the user changes no result"
- *   - no configuration of the user's for the fetch into a clone
+ *   - no safe.directory for the fetch into a clone
  *       -> "a repository of another owner, trusted by safe.directory ..."
+ *   - the user's configuration in the fetch into a clone
+ *       -> "fsck settings of the user do not reach the fetch into a clone"
+ *   - refusing any branch whose name ends in factory/<task> -> "a task branch cannot come in ..."
+ *   - counting lines in the user's repository; no i18n.logOutputEncoding over theirs
+ *       -> "the git configuration of the user changes no result"
+ *   - a way back that does not save the fix first -> "a task is queued at exactly ..."
  *   - escaping `<` alone, or inside code spans too; collapsing the spaces of a check
  *       -> "the report shows code spans and prose as they were typed"
  *   - a kicked-back batch that stays queued -> "a conflict or a red check kicks ..."
@@ -545,7 +551,7 @@ await test('a task is queued at exactly the reviewed commit, whatever moved its 
   reflected(root, s.task)
   cli(2, root, 'queue', 'add', '--task', s.task, '--reviewed', 'someone')
   onBranch(root, own, 'late')
-  assert.match(queue(1).error, new RegExp(`git branch -f ${own} ${reviewed}`))
+  assert.match(queue(1).error, new RegExp(`git branch <fix> ${own}.*git switch <fix>.*git update-ref refs/heads/${own} ${reviewed}`))
   const report = cli(0, root, 'report', '--task', s.task)
   assert.ok(report.includes(`Reviewed: commit \`${reviewed}\``) && /add late \(not part of the reviewed change\)/.test(report), report)
   assert.doesNotMatch(report, /not queued|was queued/i)
@@ -557,7 +563,7 @@ await test('a task is queued at exactly the reviewed commit, whatever moved its 
   sh(root, `git branch -q -D ${own}`)
   queue(0)
   sh(root, `git branch ${own} main`) // moved while queued
-  assert.match(cli(1, root, 'queue', 'run').reason, /moved after it was queued/)
+  assert.match(cli(1, root, 'queue', 'run').reason, /moved after it was queued\. Put the fix on its own branch.*then point it back/)
 })
 
 await test('a task branch cannot come in with --branch, however it is spelled', () => {
@@ -572,6 +578,9 @@ await test('a task branch cannot come in with --branch, however it is spelled', 
   refused('follows@{u}')
   sh(root, 'git branch factory/0123abcd main')
   add(root, 'factory/0123abcd') // of no task this store knows
+  sh(root, `git branch fix/${own} ${own} && git update-ref refs/remotes/origin/${own} ${own}`)
+  refused(`origin/${own}`)
+  add(root, `fix/${own}`) // not under factory/
 })
 
 await test('a fix cut from the winner lands beside it, and the queue lists it as unreviewed', () => {
@@ -616,9 +625,10 @@ await test('the git configuration of the user changes no result', () => {
   branch(root, 'a')
   const home = path.join(DIR, 'home')
   fs.mkdirSync(path.join(home, 'git'), { recursive: true })
-  fs.writeFileSync(path.join(home, '.gitconfig'), '[merge]\n\tverifySignatures = true\n[protocol "file"]\n\tallow = never\n')
+  fs.writeFileSync(path.join(home, '.gitconfig'), '[merge]\n\tverifySignatures = true\n[protocol "file"]\n\tallow = never\n[i18n]\n\tlogOutputEncoding = utf-16\n[diff "image"]\n\tbinary = true\n')
   fs.writeFileSync(path.join(home, 'git', 'attributes'), '* binary\n') // no lines to count, and no merge of text
-  sh(root, 'git config merge.verifySignatures true && git config protocol.file.allow never')
+  sh(root, 'echo "out.txt diff=image" > .gitattributes && git add -A && git commit -qm attributes')
+  sh(root, 'git config merge.verifySignatures true && git config protocol.file.allow never && git config diff.image.binary true')
   const env = { ...ENV, HOME: home, XDG_CONFIG_HOME: home }
   const run = (...args) => cliIn(env, 0, root, ...args)
   const s = run('start', '--brief', BRIEF, '--check', FAST)
@@ -629,13 +639,26 @@ await test('the git configuration of the user changes no result', () => {
   assert.strictEqual(run('queue', 'run').status, 'ready')
 })
 
+await test('fsck settings of the user do not reach the fetch into a clone', () => {
+  const root = repo()
+  const tree = sh(root, 'git rev-parse HEAD^{tree}')
+  const who = 'U <u@example.com> 1300000000 +051800' // a time zone that fsck rejects, as some old histories hold
+  const old = sh(root, `printf 'tree ${tree}\nauthor ${who}\ncommitter ${who}\n\nold\n' | git hash-object -t commit -w --literally --stdin`)
+  sh(root, `git reset -q --hard ${old}`)
+  const home = path.join(DIR, 'strict')
+  fs.mkdirSync(home)
+  fs.writeFileSync(path.join(home, '.gitconfig'), '[transfer]\n\tfsckObjects = true\n[fetch]\n\tfsckObjects = true\n')
+  cliIn({ ...ENV, HOME: home, XDG_CONFIG_HOME: home }, 0, root, 'start', '--brief', BRIEF, '--check', FAST)
+})
+
 await test('a repository of another owner, trusted by safe.directory, can still be cloned', () => {
   const root = repo()
   const [home, bin] = [path.join(DIR, 'trusting'), path.join(DIR, 'other-owner')]
   fs.mkdirSync(home)
   fs.mkdirSync(bin)
   fs.writeFileSync(path.join(home, '.gitconfig'), '[safe]\n\tdirectory = *\n')
-  fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\ncase "$*" in *" fetch "*) export GIT_TEST_ASSUME_DIFFERENT_OWNER=1;; esac\nPATH=${PATH#*:} exec git "$@"\n', { mode: 0o755 })
+  // A GIT_DIR that is given is not checked, so this stands for a clone of the user's own.
+  fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\ncase "$*" in *" fetch "*) export GIT_TEST_ASSUME_DIFFERENT_OWNER=1 GIT_DIR=$PWD/.git;; esac\nPATH=${PATH#*:} exec git "$@"\n', { mode: 0o755 })
   cliIn({ ...ENV, HOME: home, XDG_CONFIG_HOME: home, PATH: `${bin}:${ENV.PATH}` }, 0, root, 'start', '--brief', BRIEF, '--check', FAST)
 })
 

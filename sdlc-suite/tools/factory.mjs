@@ -71,7 +71,8 @@ const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GI
 // The user's git configuration must not change a result. These beat every configuration file,
 // also in the user's repository; outside it, `tryGit` reads no configuration of the user's at all.
 const GIT_CONFIG = ['core.hooksPath=/dev/null', 'core.attributesFile=/dev/null', 'commit.gpgSign=false', 'gc.auto=0',
-  'maintenance.auto=false', 'protocol.version=2', 'protocol.file.allow=always']
+  'maintenance.auto=false', 'protocol.version=2', 'protocol.file.allow=always',
+  'fetch.fsckObjects=false', 'i18n.logOutputEncoding=utf-8']
   .flatMap(c => ['-c', c])
 const NO_USER_CONFIG = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
 const FETCH = ['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules']
@@ -99,7 +100,7 @@ const isAncestor = (a, b) => tryGit(ROOT, ['merge-base', '--is-ancestor', a, b])
 const branchFirst = ref => hasRef(`refs/heads/${ref}`) ? `refs/heads/${ref}` : ref
 
 function commonDir(cwd) {
-  const r = tryGit(cwd, ['rev-parse', '--git-common-dir'])
+  const r = tryGit(cwd, ['rev-parse', '--git-common-dir'], {}) // as the user's own git sees it
   return r.status === 0 ? fs.realpathSync(path.resolve(cwd, r.stdout.trim())) : null
 }
 
@@ -192,8 +193,10 @@ function clone(parent, kind, commits) {
   for (const key of ['user.name', 'user.email']) {
     git(dir, ['config', key, tryGit(ROOT, ['config', key]).stdout.trim() || 'factory'])
   }
-  // With the user's configuration: it may be what lets git read their repository (safe.directory).
-  git(dir, [...FETCH, '--update-shallow', COMMON, ...commits], {})
+  // Their repository may have another owner. Git has read it for them already, so trust it here too.
+  // It has to be said to upload-pack itself; a `-c` on the fetch does not reach it.
+  const trusted = `git -c safe.directory='${COMMON.replaceAll("'", "'\\''")}' upload-pack`
+  git(dir, [...FETCH, '--update-shallow', `--upload-pack=${trusted}`, COMMON, ...commits])
   git(dir, ['reset', '-q', '--hard', commits[0]])
   return dir
 }
@@ -385,8 +388,8 @@ function neutralCommit(s, commit) {
 }
 
 /** Added plus deleted lines; git gives "-" for a binary file, which has none. */
-function changedLines(base, commit) {
-  return git(ROOT, ['diff-tree', '-r', '-M', '-l0', '--numstat', base, commit, '--']).split('\n')
+function changedLines(clone, base, commit) {
+  return git(clone, ['diff-tree', '-r', '-M', '-l0', '--numstat', base, commit, '--']).split('\n')
     .flatMap(line => line.split('\t', 2)).reduce((sum, n) => sum + (Number(n) || 0), 0)
 }
 
@@ -408,7 +411,7 @@ async function blind(o) {
     if (b.forfeited) continue
     const commit = neutralCommit(s, b.commit)
     const dir = await workspace(s, 'review', commit, newLog(taskDir(s.task), 'setup'))
-    solutions[label] = { builder: b.builder, dir, commit, lines: changedLines(s.base, commit) }
+    solutions[label] = { builder: b.builder, dir, commit, lines: changedLines(dir, s.base, commit) }
   }
   updateTask(o, t => {
     if (t.phase !== s.phase || JSON.stringify(t.builders) !== JSON.stringify(s.builders)) refuse('the task changed while the review was prepared; run blind again')
@@ -671,6 +674,10 @@ const names = entries => entries.map(e => e.name)
 /** The entries added with `--branch`: the queue saw no review of those. */
 const unreviewed = entries => names(entries.filter(e => !e.task))
 
+/** What to do about a task branch that moved. The order matters: first keep what is on it. */
+const restore = (branch, commit) => `Put the fix on its own branch (git branch <fix> ${branch}), leave ${branch} where it is checked out ` +
+  `(git switch <fix>), then point it back (git update-ref refs/heads/${branch} ${commit}), and queue the fix with --branch once it is reviewed`
+
 /** A selected task at the commit its reviewers saw, whose branch must still be there or be gone. */
 function taskEntry(o) {
   const s = loadTask(o)
@@ -678,8 +685,7 @@ function taskEntry(o) {
   const { branch, commit } = s.decision
   const ref = `refs/heads/${branch}`
   if (hasRef(ref) && resolveCommit(ref) !== commit) {
-    refuse(`${branch} is no longer at the reviewed commit ${commit}. Put the fix on its own branch (git branch <fix> ${branch}), ` +
-      `point ${branch} back (git branch -f ${branch} ${commit}), and queue the fix with --branch once it is reviewed`)
+    refuse(`${branch} is no longer at the reviewed commit ${commit}. ${restore(branch, commit)}`)
   }
   return { name: s.task, task: true, ref, commit, setup: s.setup, checks: s.checks, timeout: s.timeout }
 }
@@ -690,7 +696,7 @@ function branchEntry(o) {
   const spelled = ref.replace(/(?:[\^~]|(?<=.)@\{).*$/, '')
   const fullName = x => tryGit(ROOT, ['rev-parse', '--verify', '--quiet', '--symbolic-full-name', '--end-of-options', x]).stdout.trim()
   const full = fullName(ref) || fullName(branchFirst(spelled))
-  const [, task] = /(?:^|\/)factory\/([0-9a-f]{8})(?:\/|$)/.exec(full) ?? []
+  const [, task] = /^refs\/(?:heads|remotes\/[^/]+)\/factory\/([0-9a-f]{8})(?:\/|$)/.exec(full) ?? []
   if (task && fs.existsSync(path.join(STORE, task))) refuse(`${o.branch} is the branch of a task; queue it with --task ${task}, which takes what was reviewed`)
   return { name: o.branch, task: false, ref, commit: resolveCommit(ref), setup: null, checks: o.check, timeout: DEFAULT_TIMEOUT }
 }
@@ -775,7 +781,7 @@ async function queueRun(o) {
   const targetNow = tryGit(ROOT, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).stdout.trim()
   const moved = entries.filter(e => hasRef(e.ref) && resolveCommit(e.ref) !== e.commit)
   const task = moved.find(e => e.task)
-  if (task) reason ??= `the branch of task ${task.name} moved after it was queued; point it back at the reviewed commit ${task.commit}, put the fix on its own branch, and queue both`
+  if (task) reason ??= `the branch of task ${task.name} moved after it was queued. ${restore(task.ref.slice('refs/heads/'.length), task.commit)}; then queue the task again`
 
   const batch = updateQueue(q => {
     if (q.open || JSON.stringify(q.queued.slice(0, entries.length)) !== JSON.stringify(entries)) refuse('another queue run took this batch')
