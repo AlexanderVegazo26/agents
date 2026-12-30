@@ -28,6 +28,7 @@ Definitions must be LF. CRLF in the frontmatter silently unregisters an agent ("
 - Before calling a change done, use the `verify` skill (`.claude/skills/verify/`, hand-kept here and not part of the suite).
 - Definitions are read fresh on each invocation: an edit, or a mistake, takes effect at once.
 - Run the checks with `python scripts/test-agent`. The eval replay grades saved answers, so it does not show how an edited agent behaves; for that, run `node sdlc-suite/evals/routing.test.js --live --case <id>`, which spends the user's usage.
+- A change that every port or every workflow depends on (the generator, the runtime block, a hook, `ROUTING.md`) goes through `/dual-build`. Several finished branches land together through its queue: `node sdlc-suite/tools/factory.mjs queue add`, then `queue run`. A person merges.
 - `nawi/` is a separate repository with its own history, deliberately untracked here.
 
 <!-- ai-ops:begin -->

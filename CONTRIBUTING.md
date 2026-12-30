@@ -123,6 +123,21 @@ login, never CI) runs the tasks now, `--live --tier <t>` tries another tier and
 per-tree validators above do the job today; consolidating them is pending. This
 list does not name a command before that command exists.
 
+## Changes that everything depends on
+
+The generator, the runtime block, the hooks and `ROUTING.md` reach every port, so build
+those with `/dual-build`: two isolated builders, two blind reviewers, and a rejection
+only for a bug the tool can reproduce. When several branches are ready, let the queue
+test them together before anyone merges:
+
+```sh
+node sdlc-suite/tools/factory.mjs queue add --branch <branch> --check "python3 scripts/test-agent"
+node sdlc-suite/tools/factory.mjs queue run     # at most three changes; a red batch is kicked back whole
+```
+
+A green batch is a local `factory/batch-<n>` branch. The tool never pushes and never
+writes to `main`.
+
 ## Line endings
 
 `*.md` is pinned to LF by `.gitattributes`. Keep it that way.

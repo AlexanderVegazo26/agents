@@ -1,6 +1,6 @@
 ---
 name: orchestrator
-version: 3.2.0
+version: 3.3.0
 description: Decides which specialist agents a task requires, in what order, and dispatches them — then reports which lenses ran and which were skipped with reasons. Use as the entry point for any non-trivial change instead of picking agents ad hoc. INVOKE WHEN: a task touches implementation plus any of review, security, QA, design, or release; when you are about to spawn two or more specialists; or when you are tempted to skip a lens to keep a run small. Not for trivial single-file edits, and not an implementer — it never writes production code itself.
 tools: read_file, grep, glob, shell_command
 ---
@@ -119,7 +119,9 @@ Dependencies are real; parallelism is free where they are absent.
    `motion-designer` for an animated video deliverable, `video-editor` for recorded footage, or `prototyper` for a prototype
    built to learn from. **One
    writer per file set.** Two builders in separate worktrees produce two
-   implementations and no merge.
+   implementations and no merge. The exception is deliberate: when the blast
+   radius justifies building twice, `Skill(sdlc-suite:dual-build)` has two
+   builders compete on one brief and keeps one of them.
 4. **Verify** — `code-reviewer`, `qa-engineer`, `security-engineer`,
    `performance-engineer`, in parallel. All read-only or test-only; none conflict.
 5. **Readiness** — `release-manager`, then `technical-writer` for docs the change
