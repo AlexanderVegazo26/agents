@@ -16,6 +16,7 @@ train. See `CONTRIBUTING.md` for the compatibility policy.
 
 ### Changed
 
+- `scripts/test-agent` no longer runs the wiring suite on `sdlc-suite/workflows` twice: `_wiring.test.js` without `--src` reads that same directory, so it repeated `wiring-sdlc-suite` test for test.
 - `local-offload` 1.2.1 (plugin 3.0.2): the escalation ladder names the `sonnet` and `opus` aliases instead of 5.5 model versions.
 
 ### Added
