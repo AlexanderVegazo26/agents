@@ -15,6 +15,10 @@ It prints one JSON object. Exit 0 is done, 1 is a refusal or a negative result
 with exit 0: act on it. Never edit its state, and never work around a refusal: it is
 the rule doing its job.
 
+Write every free text (a bug summary, a reason, a reflection) to a file and pass it as
+`"$(cat <file>)"`, as shown below. Typed between quotes, the backticks of a text that
+quotes code would run in your shell.
+
 What the user gave:
 
 ```
@@ -48,7 +52,7 @@ agent's work". Name neither the other builder nor this repository's path.
 
 When one reports done, run `submit --task <id> --builder <1|2>`. On a refusal, give
 that builder the `reason` and what the failing check's `log` says, then submit
-again. If it cannot finish, run `forfeit --task <id> --builder <n> --reason "<why>"`.
+again. If it cannot finish, run `forfeit --task <id> --builder <n> --reason "$(cat <why>)"`.
 
 ## 4. Two blind reviewers
 
@@ -68,7 +72,7 @@ you think.
 File what each returns, unchanged:
 
 - `verdict --task <id> --reviewer <1|2> --solution <A|B> --pass`
-- `verdict --task <id> --reviewer <1|2> --solution <A|B> --reject --summary "<bug>" --repro <file>`
+- `verdict --task <id> --reviewer <1|2> --solution <A|B> --reject --summary "$(cat <bug>)" --repro <file>`
 
 The script reproduces each bug itself. On `recorded: false`, return the `reason` to
 that reviewer once: it files a script that works, or passes the solution.
@@ -81,7 +85,7 @@ that reviewer once: it files a script that works, or passes the solution.
 - `repair`: send each builder its own `bugs` and nothing else. It fixes them in the
   same `dir`. Then submit, blind and review again, with fresh reviewers.
 - `restart`: both solutions failed twice, so suspect the brief. Find the root cause
-  before `restart --task <id> --root-cause "<text>"`, which gives two new dirs for
+  before `restart --task <id> --root-cause "$(cat <cause>)"`, which gives two new dirs for
   two new builders. There is one restart per task.
 - `failed`: stop, and take the bugs to the user.
 
@@ -103,7 +107,8 @@ commit on `factory/<task>` itself.
    `unreviewed` names the entries added with `--branch`. `kicked-back` returns the whole
    batch, also when a task's branch moved after it was queued: relay the `reason`, fix
    it, and add the changes again.
-2. `reflect --task <id> --worked "<text>" --friction "<text>" --improvement "<text>"`
+2. `reflect --task <id> --worked "$(cat <worked>)" --friction "$(cat <friction>)"
+   --improvement "$(cat <improvement>)"`
    with `--implemented` or `--queued`. Say what this run showed, not a platitude.
 3. `report --task <id>` prints the pull request body, with its `Process Reflection`.
    Use it whole: refused claims, failed checks and forfeits stay in. For a fix queued

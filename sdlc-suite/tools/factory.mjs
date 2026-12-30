@@ -70,7 +70,8 @@ const fail = message => { throw new Stop(2, message) }
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)))
 // The user's git configuration must not change a result. These beat every configuration file,
 // also in the user's repository; outside it, `tryGit` reads no configuration of the user's at all.
-const GIT_CONFIG = ['core.hooksPath=/dev/null', 'core.attributesFile=/dev/null', 'commit.gpgSign=false', 'gc.auto=0',
+// A builder's own .git/config is not to be trusted either: no hook and no monitor of its runs here.
+const GIT_CONFIG = ['core.fsmonitor=false', 'core.hooksPath=/dev/null', 'core.attributesFile=/dev/null', 'commit.gpgSign=false', 'gc.auto=0',
   'maintenance.auto=false', 'protocol.version=2', 'protocol.file.allow=always',
   'fetch.fsckObjects=false', 'i18n.logOutputEncoding=utf-8']
   .flatMap(c => ['-c', c])
@@ -411,6 +412,10 @@ async function blind(o) {
     if (b.forfeited) continue
     const commit = neutralCommit(s, b.commit)
     const dir = await workspace(s, 'review', commit, newLog(taskDir(s.task), 'setup'))
+    // Beats a .gitattributes in the solution, where `-diff` or `binary` would hide a change from the
+    // reviewers' diff and from the count of changed lines.
+    fs.mkdirSync(path.join(dir, '.git', 'info'), { recursive: true })
+    fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* !diff\n')
     solutions[label] = { builder: b.builder, dir, commit, lines: changedLines(dir, s.base, commit) }
   }
   updateTask(o, t => {
@@ -427,9 +432,13 @@ async function blind(o) {
 
 /** The script goes inside the clone's .git: beside the code it loads from the current directory, in no diff. */
 function placeRepro(repro, clone, name) {
-  const file = path.join(clone, '.git', 'factory', name + path.extname(repro))
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.copyFileSync(repro, file)
+  const dir = path.join(clone, '.git', 'factory')
+  const file = path.join(dir, name + path.extname(repro))
+  // The clone may be a builder's: a link it left here must not carry the copy somewhere else.
+  if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(dir)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.rmSync(file, { force: true })
+  fs.copyFileSync(repro, file, fs.constants.COPYFILE_EXCL)
   return file
 }
 
@@ -596,7 +605,9 @@ function clean(o) {
 // --- the report --------------------------------------------------------------------
 
 const oneLine = s => s.replace(/\s*[\r\n]\s*/g, ' ').trim()
-const literal = s => s.replace(/[\\`*_~#|[\]]/g, '\\$&').replace(/</g, '&lt;')
+// GitHub looks for mentions and issue numbers after rendering, so no escape stops them; a zero-width space does.
+const unlinked = s => s.replace(/@(?=\w)|#(?=\d)|\bGH-(?=\d)/gi, '$&\u200b')
+const literal = s => unlinked(s).replace(/[\\`*_~#|[\]]/g, '\\$&').replace(/</g, '&lt;')
 /** Text from an agent, for Markdown: its code spans as they are, every mark outside them shown as typed. */
 const prose = s => oneLine(s).split(/((?<!`)(`+)(?!`).*?(?<!`)\2(?!`))/) // text, span, its backticks, text...
   .map((part, i) => [literal(part), part, ''][i % 3]).join('')

@@ -72,6 +72,11 @@
  *   - a way back that does not save the fix first -> "a task is queued at exactly ..."
  *   - escaping `<` alone, or inside code spans too; collapsing the spaces of a check
  *       -> "the report shows code spans and prose as they were typed"
+ *   - no `* !diff` in a review clone -> "a file marked -diff still counts ..."
+ *   - core.fsmonitor left to the builder -> "submit runs no file system monitor ..."
+ *   - copying over a link, or into a linked directory -> "a repair does not write through ..."
+ *   - no zero-width space after @, # or GH- -> "the report mentions no account ..."
+ *   - a free text between plain quotes in the command -> "the command keeps free text ..."
  *   - a kicked-back batch that stays queued -> "a conflict or a red check kicks ..."
  *   - a report without the refused claims, or without a reflection
  *       -> "the report waits for the reflection, then hides nothing"
@@ -673,6 +678,63 @@ await test('the report shows code spans and prose as they were typed', () => {
     "Worked: the loop `i < n` in \\_\\_init\\_\\_.py, ``a ` <b>``", 'Friction: \\# h \\| \\*e\\* &lt;!-- c',
     'a lone \\` mark', "`` printf '%s' 'a  `b`' ``",
   ]) assert.ok(text.includes(part), `the report lacks ${part}:\n${text}`)
+})
+
+await test('a file marked -diff still counts, and still shows, in the review', () => {
+  const root = repo(), s = start(root, '--check', FAST)
+  fs.writeFileSync(path.join(s.builders[1].dir, '.gitattributes'), '* -diff\n')
+  const { solutions, labels } = review(root, s, ['short\n', 'long\n'.repeat(50)])
+  const { dir, diff } = solutions[labels[1]]
+  assert.ok(sh(dir, diff).includes('+long'), 'the diff hides the change')
+  passAll(root, s.task)
+  assert.strictEqual(decide(root, s.task).builder, 1)
+})
+
+await test('submit runs no file system monitor that the builder configured', () => {
+  const root = repo(), s = start(root, '--check', FAST), { dir } = s.builders[0]
+  commit(dir, 'x\n')
+  const ran = path.join(DIR, 'monitor-ran')
+  fs.writeFileSync(path.join(dir, '.git', 'monitor'), `#!/bin/sh\ntouch '${ran}'\nexit 1\n`, { mode: 0o755 })
+  sh(dir, `git config core.fsmonitor '${dir}/.git/monitor'`)
+  submit(root, s.task, 1)
+  assert.ok(!fs.existsSync(ran))
+})
+
+await test('a repair does not write through a link the builder left', () => {
+  const precious = file('precious.txt', 'precious')
+  const elsewhere = path.join(DIR, 'elsewhere')
+  fs.mkdirSync(elsewhere)
+  for (const [link, target] of [['factory', elsewhere], ['factory/attempt-1-bug-1.sh', precious]]) {
+    const root = repo(), s = start(root, '--check', FAST)
+    const { labels } = review(root, s, ['bad 1\n', 'bad 2\n'])
+    for (const { dir } of s.builders) {
+      const at = path.join(dir, '.git', link)
+      fs.mkdirSync(path.dirname(at), { recursive: true })
+      fs.symlinkSync(target, at)
+    }
+    for (const l of labels) { reject(root, s.task, 1, l, BAD); pass(root, s.task, 2, l) }
+    const { repairs } = decide(root, s.task)
+    for (const { bugs } of repairs) assert.strictEqual(bugs.length, 2)
+    for (const { bugs } of repairs) for (const b of bugs) assert.strictEqual(fs.readFileSync(b.repro, 'utf8'), fs.readFileSync(BAD, 'utf8'))
+  }
+  assert.strictEqual(fs.readFileSync(precious, 'utf8'), 'precious')
+  assert.deepStrictEqual(fs.readdirSync(elsewhere), [])
+})
+
+await test('the report mentions no account and links no issue', () => {
+  const { root, s } = selected()
+  cli(0, root, 'reflect', '--task', s.task, '--worked', 'see @someone, #12 and GH-12', '--friction', 'x', '--improvement', '`@prop` stays', '--implemented')
+  const text = cli(0, root, 'report', '--task', s.task)
+  assert.ok(!/@someone|#12|GH-12/.test(text), text)
+  assert.ok(text.includes('`@prop` stays'))
+})
+
+await test('the command keeps free text off the command line', () => {
+  // In "<text>" the backticks of a bug summary would run in the caller's shell.
+  const command = fs.readFileSync(path.join(path.dirname(CLI), '..', 'commands', 'dual-build.md'), 'utf8')
+  const options = [...command.matchAll(/--(summary|reason|root-cause|worked|friction|improvement)\s+(\S+ \S+)/g)]
+  assert.ok(options.length >= 6)
+  for (const [, name, value] of options) assert.match(value, /^"\$\(cat <[\w-]+>\)"/, `--${name}`)
 })
 
 await test('the report waits for the reflection, then hides nothing', () => {
