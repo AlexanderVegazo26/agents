@@ -77,6 +77,7 @@
  *   - core.fsmonitor left to the builder -> "submit runs no file system monitor ..."
  *   - copying over a link, or into a linked directory -> "a repair does not write through ..."
  *   - no zero-width space after @, # or GH- -> "the report mentions no account ..."
+ *   - giving parseArgs an option and its value apart -> "a free text may start with a dash"
  *   - a free text between plain quotes in the command -> "the command keeps free text ..."
  *   - a kicked-back batch that stays queued -> "a conflict or a red check kicks ..."
  *   - a report without the refused claims, or without a reflection
@@ -741,6 +742,15 @@ await test('the report mentions no account and links no issue', () => {
   const text = cli(0, root, 'report', '--task', s.task)
   assert.ok(!/@someone|#12|GH-12/.test(text), text)
   assert.ok(text.includes('`@prop` stays'))
+})
+
+await test('a free text may start with a dash', () => {
+  const root = repo(), s = start(root, '--check', FAST)
+  for (const [i, reason] of ['--timeout 0 is accepted', '- a list item'].entries()) {
+    cli(0, root, 'forfeit', '--task', s.task, '--builder', String(i + 1), '--reason', reason)
+  }
+  assert.deepStrictEqual(cli(0, root, 'status', '--task', s.task).forfeits.map(f => f.reason), ['--timeout 0 is accepted', '- a list item'])
+  cli(2, root, 'forfeit', '--task', s.task, '--builder', '1', '--reason')
 })
 
 await test('the command keeps free text off the command line', () => {

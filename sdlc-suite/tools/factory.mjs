@@ -862,9 +862,17 @@ function parse(argv) {
   const [handler, required, optional] = COMMANDS[name]
   const options = Object.fromEntries([...required, ...optional, 'root']
     .map(n => [n, { type: FLAGS.includes(n) ? 'boolean' : 'string', multiple: n === 'check' }]))
+  // parseArgs takes a value that starts with a dash, as a bug summary may, only when joined to its option.
+  const args = []
+  const given = argv.slice(name.split(' ').length)
+  while (given.length) {
+    const arg = given.shift()
+    const takesNext = arg.startsWith('--') && options[arg.slice(2)]?.type === 'string' && given.length
+    args.push(takesNext ? `${arg}=${given.shift()}` : arg)
+  }
   let o
   try {
-    o = parseArgs({ args: argv.slice(name.split(' ').length), options }).values
+    o = parseArgs({ args, options }).values
   } catch (e) {
     fail(e.message)
   }
