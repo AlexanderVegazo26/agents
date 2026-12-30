@@ -96,6 +96,14 @@ const BUILD_MANIFEST_SCHEMA = {
       },
       description: 'A REPAIR names, per finding, the class the defect belongs to and each sibling case of that class with the test that covers it. Optional: an ordinary build leaves it out.',
     },
+    deferredSiblings: {
+      type: 'array',
+      items: {
+        type: 'object', required: ['finding', 'file', 'case', 'why'], additionalProperties: false,
+        properties: { finding: { type: 'string' }, file: { type: 'string' }, case: { type: 'string' }, why: { type: 'string' } },
+      },
+      description: 'A REPAIR lists here each sibling case it did NOT fix because its code lives in a file outside the change set this run built: the finding, that file, the case, and why it needs a fix. A person schedules it. Optional: an ordinary build leaves it out.',
+    },
   },
 }
 

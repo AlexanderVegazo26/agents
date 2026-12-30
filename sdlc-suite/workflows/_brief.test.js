@@ -75,6 +75,14 @@ test('the manifest schema admits siblingCases as an optional array of finding, c
   assert.deepStrictEqual(item.properties.cases.items.required, ['case', 'test'])
 })
 
+test('the manifest schema admits deferredSiblings as an optional array of finding, file, case and why', () => {
+  const s = b.BUILD_MANIFEST_SCHEMA
+  assert.ok(!s.required.includes('deferredSiblings'), 'an ordinary build must not have to report it')
+  const item = s.properties.deferredSiblings.items
+  assert.deepStrictEqual(item.required, ['finding', 'file', 'case', 'why'])
+  assert.strictEqual(item.additionalProperties, false)
+})
+
 test('each lens gets its own budget', () => {
   assert.strictEqual(b.LENS_BUDGETS.qa, 32_000)
   assert.strictEqual(b.LENS_BUDGETS.performance, 16_000)
