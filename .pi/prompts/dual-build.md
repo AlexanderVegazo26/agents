@@ -103,7 +103,8 @@ commit on `factory/<task>` itself.
 ## 6. Queue, reflect, report
 
 1. `queue add --task <id>`, and for a reviewed fix `queue add --branch <fix> --check
-   "<command>"` as well, so that both are in the same batch. Then `git fetch` and
+   "<command>"` as well, so that both are in the same batch; add `--timeout <seconds>`
+   when its checks take more than 10 minutes. Then `git fetch` and
    `queue run`. It merges up to three queued changes on the target (`--target <ref>`,
    default `origin/HEAD`) and runs all their checks. `ready` names the branch to land;
    `unreviewed` names the entries added with `--branch`. `kicked-back` returns the whole

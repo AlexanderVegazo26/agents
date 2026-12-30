@@ -125,17 +125,19 @@ list does not name a command before that command exists.
 
 ## Changes that everything depends on
 
-The generator, the runtime block, the hooks and `ROUTING.md` reach every port, so build
-those with `/dual-build`: two isolated builders, two blind reviewers, and a rejection
-only for a bug the tool can reproduce. When several branches are ready, let the queue
-test them together before anyone merges:
+A mistake in the generator, the runtime block, a hook or `ROUTING.md` reaches everyone
+who uses the suite, so build those with `/dual-build`: two isolated builders, two blind
+reviewers, and a rejection only for a bug the tool can reproduce. When several branches
+are ready, let the queue test them together before anyone merges:
 
 ```sh
-node sdlc-suite/tools/factory.mjs queue add --branch <branch> --check "python3 scripts/test-agent"
+git fetch
+node sdlc-suite/tools/factory.mjs queue add --branch <branch> --check "python3 scripts/test-agent" --timeout 7200
 node sdlc-suite/tools/factory.mjs queue run     # at most three changes; a red batch is kicked back whole
 ```
 
-A green batch is a local `factory/batch-<n>` branch. The tool never pushes and never
+The full run is slow, hence the timeout; `-k <name>` checks and CI are enough for a small
+change. A green batch is a local `factory/batch-<n>` branch. The tool never pushes and never
 writes to `main`.
 
 ## Line endings

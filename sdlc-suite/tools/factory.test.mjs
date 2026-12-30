@@ -57,6 +57,7 @@
  *       -> "a task branch cannot come in with --branch ..."
  *   - no `unreviewed`, or every entry in it
  *       -> "a fix cut from the winner lands beside it ..."
+ *   - the default timeout for every branch -> "a branch brings its own timeout ..."
  *   - no look at the target after the checks -> "a target that moves while the checks run ..."
  *   - looking for the whole path of a review directory in a script
  *       -> "a script that names a review directory by its real path ..."
@@ -601,6 +602,19 @@ await test('a fix cut from the winner lands beside it, and the queue lists it as
   cli(0, root, 'queue', 'close', '--batch', String(r.batch))
   add(root, 'fix', 'exit 7')
   assert.deepStrictEqual(cli(1, root, 'queue', 'run').unreviewed, ['fix'])
+})
+
+await test('a branch brings its own timeout to the queue', () => {
+  const root = repo()
+  sh(root, 'git checkout -q -b slow && echo s > s.txt && git add -A && git commit -qm slow && git checkout -q main')
+  const add = (status, ...more) => cli(status, root, 'queue', 'add', '--branch', 'slow', '--check', 'sleep 5', ...more)
+  add(2, '--timeout', '0')
+  add(0, '--timeout', '1')
+  assert.match(cli(1, root, 'queue', 'run').reason, /exited 124/)
+  add(0)
+  assert.strictEqual(cli(0, root, 'queue', 'run').status, 'ready')
+  const { s, root: other } = selected()
+  cli(2, other, 'queue', 'add', '--task', s.task, '--timeout', '5')
 })
 
 await test('a target that moves while the checks run is a warning that names the tested commit', () => {
