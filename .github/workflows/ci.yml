@@ -58,8 +58,8 @@ jobs:
   validate:
     name: Definitions and registry
     runs-on: ubuntu-latest
-    # scripts/test-agent runs the wiring suite three times (sdlc-suite, .claude,
-    # default tree). The CI-in-the-loop cases wait in real time — a launcher
+    # scripts/test-agent runs the wiring suite twice (sdlc-suite and .claude; until
+    # 2026-12-30 it also ran sdlc-suite again as the default tree). The CI-in-the-loop cases wait in real time — a launcher
     # deadline of 30 s, 15 s polls — so one pass no longer fits the old
     # 10-minute cap: on 2026-12-03 the job was cancelled at 10 minutes with
     # the first pass just finishing and nothing failed. Each wiring check has
